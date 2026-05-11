@@ -1,0 +1,23 @@
+id: 09d6179d9a5a
+node_type: manualTrigger
+full_type: n8n-nodes-base.manualTrigger
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Disparo Manual - Snapshot [RD] Buscar Deal por Email
+credential_types:
+file: nodes/manualtrigger/disparo-manual-snapshot-rd-buscar-deal-por-email-09d6179d9a5a.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Disparo Manual - Snapshot [RD] Buscar Deal por Email
+  lines: 428-438
+node:
+  name: Disparo Manual - Snapshot [RD] Buscar Deal por Email
+  type: manualTrigger
+  full_type: n8n-nodes-base.manualTrigger
+  typeVersion: 1
+  parameters:
+connections:
+  in:
+  out:
+    - node: Teste - Snapshot [RD] Mover Deal; type: set; kind: main; from_index: 0; to_index: 0

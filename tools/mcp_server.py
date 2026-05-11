@@ -1,0 +1,945 @@
+"""
+# `mcp_server.py`
+
+Servidor MCP local para expor as tools do projeto via stdio.
+
+## Comando mínimo
+```bash
+uv run --project . n8n-agent mcp
+```
+
+## Como funciona
+- Implementa JSON-RPC 2.0 newline-delimited em stdin/stdout.
+- Expõe wrappers seguros para `n8n_local`, `n8n_cloud`, `n8n_examples`, `n8n_project` e `paths`.
+- Captura stdout/stderr dos scripts internos e retorna tudo como conteúdo textual MCP.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Any, Callable
+
+
+KIT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(os.environ.get("N8N_AGENT_ROOT") or Path.cwd()).resolve()
+TOOLS_ROOT = KIT_ROOT / "tools"
+PYTHON = sys.executable
+
+from common.project_config import load_project_config, master_prompt_path, redact, resolve_project_credentials
+from common.project_mode import (
+    MODE_ENV,
+    clear_mode,
+    is_local_only,
+    mode_path,
+    read_mode,
+    write_mode,
+)
+from common.runtime import display_path
+from common.toon import dump as dump_toon
+
+
+SERVER_INSTRUCTIONS = """Use este MCP para workflows n8n JSON do projeto atual.
+Fluxo obrigatório: n8n_local_index ou n8n_local_search primeiro; depois n8n_local_get_node/get_connections usando lines/locations; nunca carregue um workflow JSON inteiro sem necessidade.
+Edições locais: n8n_local_edit_node é dry-run por padrão; só use apply=true depois de conferir o diff; rode n8n_local_validate nos arquivos alterados.
+Cloud: use n8n_cloud_status/list com scope=true para resolver IDs remotos e id_mismatch; compare com n8n_cloud_diff antes de pull/write. Só consulte a instância inteira quando o usuário pedir explicitamente. Push/create/activate não estão expostos por segurança.
+Local-only: se o usuário pedir para trabalhar só local neste chat, chame project_mode_set scope=session mode=local-only e não use n8n_cloud_*; só use allow_cloud=true quando o usuário pedir cloud/sync/pull/push/diff explicitamente.
+Exemplos: use n8n_examples_search/read antes de criar nodes desconhecidos ou community nodes; use n8n_examples_ingest para atualizar biblioteca a partir de workflows de referência.
+Use TOON como formato padrão. Peça confirmação antes de include_all, antes de tocar mais de 3 workflows, ou antes de qualquer mutação remota fora deste MCP.
+Prompt completo disponível via prompt MCP 'n8n_agent_context' e resource 'n8n-agent://prompts/context'."""
+
+PROMPT_RESOURCE_URI = "n8n-agent://prompts/context"
+
+
+Json = dict[str, Any]
+_SESSION_LOCAL_ONLY = False
+_SESSION_LOCAL_ONLY_REASON = ""
+
+
+def _read_initial_prompt() -> str:
+    candidates = [
+        master_prompt_path(PROJECT_ROOT),
+        KIT_ROOT / "prompts" / "PROMPT_INICIAL_N8N_AGENTE.md",
+        TOOLS_ROOT / "PROMPT_INICIAL_N8N_AGENTE.md",
+    ]
+    prompt_path = next((path for path in candidates if path.exists()), None)
+    if prompt_path is not None:
+        return prompt_path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        return resources.files("prompts").joinpath("PROMPT_INICIAL_N8N_AGENTE.md").read_text(encoding="utf-8")
+    except Exception:
+        paths = ", ".join(display_path(path) for path in candidates)
+        raise RuntimeError(f"Prompt inicial não encontrado. Procurado em: {paths}") from None
+
+
+def _schema(
+    properties: Json,
+    *,
+    required: list[str] | None = None,
+    description: str | None = None,
+) -> Json:
+    schema: Json = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = required
+    if description:
+        schema["description"] = description
+    return schema
+
+
+def _str(description: str, *, default: str | None = None, enum: list[str] | None = None) -> Json:
+    schema: Json = {"type": "string", "description": description}
+    if default is not None:
+        schema["default"] = default
+    if enum:
+        schema["enum"] = enum
+    return schema
+
+
+def _int(description: str, *, default: int | None = None) -> Json:
+    schema: Json = {"type": "integer", "description": description}
+    if default is not None:
+        schema["default"] = default
+    return schema
+
+
+def _bool(description: str, *, default: bool = False) -> Json:
+    return {"type": "boolean", "description": description, "default": default}
+
+
+def _array(description: str) -> Json:
+    return {"type": "array", "description": description, "items": {"type": "string"}}
+
+
+def _common_format() -> Json:
+    return _str("Formato de saída.", default="toon", enum=["toon", "json", "text"])
+
+
+def _append_common(args: Json, command: list[str]) -> None:
+    if args.get("format"):
+        command.extend(["--format", str(args["format"])])
+    if args.get("max_results") is not None:
+        command.extend(["--max-results", str(args["max_results"])])
+    if args.get("summary_only"):
+        command.append("--summary-only")
+    if args.get("include_all"):
+        command.append("--include-all")
+
+
+def _run_script(script: str, args: Json, extra: list[str]) -> str:
+    script_path = TOOLS_ROOT / script
+    if script_path.exists():
+        command = [PYTHON, str(script_path), *extra]
+    else:
+        module = script.removesuffix(".py").replace("/", ".")
+        command = [PYTHON, "-m", module, *extra]
+    _append_common(args, command)
+    env = os.environ.copy()
+    if _SESSION_LOCAL_ONLY:
+        env[MODE_ENV] = "1"
+    result = subprocess.run(
+        command,
+        cwd=PROJECT_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=int(args.get("timeout") or 180),
+    )
+    output = result.stdout.strip()
+    if result.stderr.strip():
+        output = f"{output}\n[stderr]\n{result.stderr.strip()}".strip()
+    if result.returncode != 0:
+        raise RuntimeError(output or f"Comando falhou com exit code {result.returncode}: {' '.join(command)}")
+    return output
+
+
+def _flag(command: list[str], flag: str, enabled: bool | None) -> None:
+    if enabled:
+        command.append(flag)
+
+
+def _opt(command: list[str], flag: str, value: Any) -> None:
+    if value is not None and value != "":
+        command.extend([flag, str(value)])
+
+
+def _repeat(command: list[str], flag: str, values: list[str] | None) -> None:
+    for value in values or []:
+        command.extend([flag, str(value)])
+
+
+def _allow_cloud(command: list[str], args: Json) -> None:
+    if args.get("allow_cloud"):
+        command.append("--allow-cloud")
+
+
+@dataclass(slots=True)
+class ToolDef:
+    name: str
+    description: str
+    input_schema: Json
+    handler: Callable[[Json], str]
+
+    def as_mcp(self) -> Json:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
+
+
+def _local_list(args: Json) -> str:
+    cmd: list[str] = []
+    _opt(cmd, "--name", args.get("name"))
+    _opt(cmd, "--folder", args.get("folder"))
+    _opt(cmd, "--sort-by", args.get("sort_by"))
+    _flag(cmd, "--with-credentials", args.get("with_credentials"))
+    return _run_script("n8n_local/list.py", args, cmd)
+
+
+def _local_index(args: Json) -> str:
+    cmd = [str(args["workflow"])]
+    _flag(cmd, "--no-routing", args.get("no_routing"))
+    _flag(cmd, "--no-sticky", args.get("no_sticky"))
+    _flag(cmd, "--only-ai", args.get("only_ai"))
+    _opt(cmd, "--by", args.get("by"))
+    return _run_script("n8n_local/index.py", args, cmd)
+
+
+def _local_get_node(args: Json) -> str:
+    cmd = [str(args["workflow"])]
+    if args.get("id"):
+        cmd.extend(["--id", str(args["id"])])
+    else:
+        cmd.extend(["--name", str(args["name"])])
+    _flag(cmd, "--params-only", args.get("params_only"))
+    _flag(cmd, "--connections-only", args.get("connections_only"))
+    _flag(cmd, "--raw-json", args.get("raw_json"))
+    return _run_script("n8n_local/get_node.py", args, cmd)
+
+
+def _local_get_connections(args: Json) -> str:
+    cmd = [str(args["workflow"])]
+    _opt(cmd, "--from", args.get("from_node"))
+    _opt(cmd, "--to", args.get("to_node"))
+    _opt(cmd, "--kind", args.get("kind"))
+    _flag(cmd, "--as-tree", args.get("as_tree"))
+    return _run_script("n8n_local/get_connections.py", args, cmd)
+
+
+def _local_search(args: Json) -> str:
+    cmd: list[str] = []
+    _opt(cmd, "--type", args.get("node_type"))
+    _opt(cmd, "--name-regex", args.get("name_regex"))
+    _opt(cmd, "--param-regex", args.get("param_regex"))
+    _opt(cmd, "--credential", args.get("credential"))
+    _opt(cmd, "--folder", args.get("folder"))
+    _flag(cmd, "--has-expression", args.get("has_expression"))
+    return _run_script("n8n_local/search.py", args, cmd)
+
+
+def _local_diff(args: Json) -> str:
+    cmd = [str(args["workflow"]), "--against", str(args.get("against") or "git")]
+    _opt(cmd, "--node", args.get("node"))
+    return _run_script("n8n_local/diff.py", args, cmd)
+
+
+def _local_edit_node(args: Json) -> str:
+    cmd = [str(args["workflow"])]
+    if args.get("id"):
+        cmd.extend(["--id", str(args["id"])])
+    elif args.get("name"):
+        cmd.extend(["--name", str(args["name"])])
+    _repeat(cmd, "--set", args.get("set_values"))
+    _repeat(cmd, "--set-json", args.get("set_json_values"))
+    _repeat(cmd, "--rename-node", args.get("rename_node"))
+    _repeat(cmd, "--set-credential", args.get("set_credential"))
+    _opt(cmd, "--patch-file", args.get("patch_file"))
+    _flag(cmd, "--enable", args.get("enable"))
+    _flag(cmd, "--disable", args.get("disable"))
+    _flag(cmd, "--apply", args.get("apply"))
+    return _run_script("n8n_local/edit_node.py", args, cmd)
+
+
+def _local_validate(args: Json) -> str:
+    cmd: list[str] = []
+    if args.get("workflow"):
+        cmd.append(str(args["workflow"]))
+    _flag(cmd, "--all", args.get("all"))
+    _opt(cmd, "--folder", args.get("folder"))
+    return _run_script("n8n_local/validate.py", args, cmd)
+
+
+def _cloud_list(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    _flag(cmd, "--scope", args.get("scope"))
+    _opt(cmd, "--name-regex", args.get("name_regex"))
+    _flag(cmd, "--active", args.get("active"))
+    _opt(cmd, "--tag", args.get("tag"))
+    return _run_script("n8n_cloud/list.py", args, cmd)
+
+
+def _cloud_status(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    _flag(cmd, "--scope", args.get("scope"))
+    _opt(cmd, "--filter", args.get("filter"))
+    return _run_script("n8n_cloud/status.py", args, cmd)
+
+
+def _cloud_diff(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    if args.get("scope"):
+        cmd.append("--scope")
+    else:
+        if not args.get("workflow_id"):
+            raise RuntimeError("Informe workflow_id ou scope=true.")
+        cmd.append(str(args["workflow_id"]))
+    _opt(cmd, "--against", args.get("against"))
+    _opt(cmd, "--node", args.get("node"))
+    return _run_script("n8n_cloud/diff.py", args, cmd)
+
+
+def _cloud_pull(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    if args.get("scope"):
+        cmd.append("--scope")
+    else:
+        if not args.get("workflow_id"):
+            raise RuntimeError("Informe workflow_id ou scope=true.")
+        cmd.append(str(args["workflow_id"]))
+        _opt(cmd, "--path", args.get("path"))
+    if not args.get("write"):
+        cmd.append("--dry-run")
+    _flag(cmd, "--keep-meta", args.get("keep_meta"))
+    return _run_script("n8n_cloud/pull.py", args, cmd)
+
+
+def _cloud_executions(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    _opt(cmd, "--workflow-id", args.get("workflow_id"))
+    _opt(cmd, "--status", args.get("status"))
+    _opt(cmd, "--limit", args.get("limit"))
+    _opt(cmd, "--detail", args.get("detail"))
+    return _run_script("n8n_cloud/executions.py", args, cmd)
+
+
+def _results_read(args: Json) -> str:
+    file_name = str(args.get("file") or "README.md")
+    path = (TOOLS_ROOT / "results" / file_name).resolve()
+    results_root = (TOOLS_ROOT / "results").resolve()
+    if results_root not in path.parents and path != results_root:
+        raise RuntimeError("Arquivo fora de tools/results não permitido.")
+    if not path.exists():
+        raise RuntimeError(f"Arquivo não encontrado: {path.relative_to(PROJECT_ROOT)}")
+    return path.read_text(encoding="utf-8", errors="ignore")
+
+
+def _mode_payload() -> Json:
+    project_mode = read_mode(PROJECT_ROOT)
+    env_local_only = str(os.environ.get(MODE_ENV) or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "local",
+        "local-only",
+    }
+    return {
+        "session_local_only": _SESSION_LOCAL_ONLY,
+        "session_reason": _SESSION_LOCAL_ONLY_REASON or None,
+        "project_local_only": bool(project_mode.get("localOnly")),
+        "project_mode": project_mode,
+        "env_local_only": env_local_only,
+        "effective_local_only": bool(_SESSION_LOCAL_ONLY or is_local_only(PROJECT_ROOT)),
+        "mode_file": mode_path(PROJECT_ROOT),
+    }
+
+
+def _project_mode_read(args: Json) -> str:
+    return dump_toon({"root": PROJECT_ROOT, "mode": _mode_payload()})
+
+
+def _project_mode_set(args: Json) -> str:
+    global _SESSION_LOCAL_ONLY, _SESSION_LOCAL_ONLY_REASON
+    mode = str(args.get("mode") or "local-only")
+    scope = str(args.get("scope") or "session")
+    reason = str(args.get("reason") or "").strip()
+    if mode not in {"local-only", "cloud-ok"}:
+        raise RuntimeError("mode deve ser local-only ou cloud-ok.")
+    if scope not in {"session", "project"}:
+        raise RuntimeError("scope deve ser session ou project.")
+    local_only = mode == "local-only"
+    if scope == "session":
+        _SESSION_LOCAL_ONLY = local_only
+        _SESSION_LOCAL_ONLY_REASON = reason if local_only else ""
+    else:
+        if local_only:
+            write_mode(PROJECT_ROOT, local_only=True, reason=reason or None)
+        else:
+            clear_mode(PROJECT_ROOT)
+    return dump_toon({"root": PROJECT_ROOT, "changed": {"scope": scope, "mode": mode}, "mode": _mode_payload()})
+
+
+def _project_instructions_read(args: Json) -> str:
+    mode = str(args.get("mode") or "summary")
+    project_summary = _project_config_read({"with_credentials_status": True})
+    if mode == "full":
+        return f"{_read_initial_prompt()}\n\n<project_runtime>\n{project_summary}\n</project_runtime>"
+    return f"{SERVER_INSTRUCTIONS}\n\nProjeto resolvido:\n{project_summary}"
+
+
+def _project_config_read(args: Json) -> str:
+    config = load_project_config(PROJECT_ROOT)
+    profile = str(args.get("profile") or config.get("activeProfile") or "default")
+    payload: Json = {
+        "root": PROJECT_ROOT,
+        "project_id": config.get("id"),
+        "name": config.get("name"),
+        "active_profile": profile,
+        "mode": _mode_payload(),
+        "config": redact({key: value for key, value in config.items() if not key.startswith("_")}),
+    }
+    if args.get("with_credentials_status"):
+        credentials = resolve_project_credentials(PROJECT_ROOT, profile=profile)
+        payload["credentials"] = {
+            "host_set": bool(credentials.get("host")),
+            "api_key_set": bool(credentials.get("api_key")),
+            "extra_secrets": sorted((credentials.get("secrets") or {}).keys()),
+        }
+    return dump_toon(payload)
+
+
+def _project_scope_read(args: Json) -> str:
+    return _run_script("n8n_project/scope.py", args, ["show"])
+
+
+def _examples_ingest(args: Json) -> str:
+    cmd: list[str] = []
+    for workflow in args.get("workflows") or []:
+        cmd.append(str(workflow))
+    _flag(cmd, "--all", args.get("all"))
+    _opt(cmd, "--folder", args.get("folder"))
+    _opt(cmd, "--out", args.get("out"))
+    _opt(cmd, "--type", args.get("node_type"))
+    _opt(cmd, "--name-regex", args.get("name_regex"))
+    _flag(cmd, "--keep-credential-names", args.get("keep_credential_names"))
+    return _run_script("n8n_examples/ingest.py", args, cmd)
+
+
+def _examples_search(args: Json) -> str:
+    cmd: list[str] = []
+    _opt(cmd, "--out", args.get("out"))
+    _opt(cmd, "--type", args.get("node_type"))
+    _opt(cmd, "--full-type", args.get("full_type"))
+    _opt(cmd, "--credential", args.get("credential"))
+    _opt(cmd, "--query", args.get("query"))
+    _flag(cmd, "--with-content", args.get("with_content"))
+    return _run_script("n8n_examples/search.py", args, cmd)
+
+
+def _examples_read(args: Json) -> str:
+    cmd = [str(args["ref"])]
+    _opt(cmd, "--out", args.get("out"))
+    return _run_script("n8n_examples/read.py", args, cmd)
+
+
+TOOLS: dict[str, ToolDef] = {
+    "n8n_local_list": ToolDef(
+        "n8n_local_list",
+        "Lista workflows JSON locais com metadata leve. Use antes de escolher arquivos.",
+        _schema(
+            {
+                "name": _str("Regex opcional no nome do workflow."),
+                "folder": _str("Subpasta opcional dentro de n8n-workflows."),
+                "with_credentials": _bool("Filtra workflows com credenciais."),
+                "sort_by": _str("Ordenação.", default="name", enum=["lines", "nodes", "name"]),
+                "max_results": _int("Máximo de resultados.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            }
+        ),
+        _local_list,
+    ),
+    "n8n_local_index": ToolDef(
+        "n8n_local_index",
+        "Gera workflow-map compacto com nodes, tipos, linhas e roteamento.",
+        _schema(
+            {
+                "workflow": _str("Arquivo, ID, nome ou trecho do workflow."),
+                "no_routing": _bool("Oculta roteamento."),
+                "no_sticky": _bool("Oculta sticky notes."),
+                "only_ai": _bool("Mostra só nodes AI."),
+                "by": _str("Ordenação dos nodes.", default="order", enum=["order", "name", "id"]),
+                "format": _common_format(),
+            },
+            required=["workflow"],
+        ),
+        _local_index,
+    ),
+    "n8n_local_get_node": ToolDef(
+        "n8n_local_get_node",
+        "Extrai um node por nome ou ID, com parâmetros, conexões e linhas.",
+        _schema(
+            {
+                "workflow": _str("Workflow alvo."),
+                "name": _str("Nome ou trecho do node."),
+                "id": _str("ID do node."),
+                "params_only": _bool("Retorna só parâmetros."),
+                "connections_only": _bool("Retorna só conexões."),
+                "raw_json": _bool("Retorna trecho cru do JSON do node."),
+                "format": _common_format(),
+            },
+            required=["workflow"],
+        ),
+        _local_get_node,
+    ),
+    "n8n_local_get_connections": ToolDef(
+        "n8n_local_get_connections",
+        "Lista conexões do workflow, com filtros por origem, destino e kind.",
+        _schema(
+            {
+                "workflow": _str("Workflow alvo."),
+                "from_node": _str("Filtra origem."),
+                "to_node": _str("Filtra destino."),
+                "kind": _str("Tipo de conexão, ex: main, ai_tool."),
+                "as_tree": _bool("Mostra árvore de roteamento."),
+                "format": _common_format(),
+            },
+            required=["workflow"],
+        ),
+        _local_get_connections,
+    ),
+    "n8n_local_search": ToolDef(
+        "n8n_local_search",
+        "Busca em massa por tipo, nome, regex em parâmetros, credencial ou expressão.",
+        _schema(
+            {
+                "node_type": _str("Tipo curto ou completo do node, ex: httpRequest."),
+                "name_regex": _str("Regex no nome do node. Se inválida, vira busca literal automaticamente."),
+                "param_regex": _str("Regex em strings de parameters. Se inválida, vira busca literal automaticamente."),
+                "credential": _str("Tipo de credencial usada."),
+                "has_expression": _bool("Filtra nodes com expressões."),
+                "folder": _str("Subpasta dentro de n8n-workflows."),
+                "include_all": _bool("Inclui pastas normalmente excluídas."),
+                "max_results": _int("Máximo de hits.", default=10),
+                "format": _common_format(),
+            }
+        ),
+        _local_search,
+    ),
+    "n8n_local_diff": ToolDef(
+        "n8n_local_diff",
+        "Diff estrutural local contra git ou outro JSON, com lados explícitos e linhas.",
+        _schema(
+            {
+                "workflow": _str("Workflow local."),
+                "against": _str("git ou caminho de outro JSON.", default="git"),
+                "node": _str("Foca em node específico."),
+                "format": _common_format(),
+            },
+            required=["workflow"],
+        ),
+        _local_diff,
+    ),
+    "n8n_local_edit_node": ToolDef(
+        "n8n_local_edit_node",
+        "Edita node local. Dry-run por padrão; use apply=true para gravar.",
+        _schema(
+            {
+                "workflow": _str("Workflow local."),
+                "name": _str("Nome ou trecho do node."),
+                "id": _str("ID do node."),
+                "set_values": _array("Lista de dotted-path=value como strings."),
+                "set_json_values": _array("Lista de dotted-path=<json> como strings."),
+                "rename_node": _array("Lista Old=New."),
+                "set_credential": _array("Lista credType=id:name."),
+                "patch_file": _str("Arquivo JSON merge patch para parameters."),
+                "enable": _bool("Remove disabled."),
+                "disable": _bool("Marca disabled."),
+                "apply": _bool("Grava no arquivo. Default false."),
+                "format": _common_format(),
+            },
+            required=["workflow"],
+        ),
+        _local_edit_node,
+    ),
+    "n8n_local_validate": ToolDef(
+        "n8n_local_validate",
+        "Valida um workflow local ou todos com all=true.",
+        _schema(
+            {
+                "workflow": _str("Workflow local. Opcional quando all=true."),
+                "all": _bool("Valida todos."),
+                "folder": _str("Subpasta dentro de n8n-workflows."),
+                "format": _common_format(),
+            }
+        ),
+        _local_validate,
+    ),
+    "n8n_cloud_list": ToolDef(
+        "n8n_cloud_list",
+        "Lista workflows remotos da API pública n8n.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "name_regex": _str("Regex no nome remoto. Se inválida, vira busca literal automaticamente."),
+                "active": _bool("Filtra ativos."),
+                "tag": _str("Filtra por tag."),
+                "scope": _bool("Limita ao cloudScope do projeto."),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "max_results": _int("Máximo de resultados.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            }
+        ),
+        _cloud_list,
+    ),
+    "n8n_cloud_status": ToolDef(
+        "n8n_cloud_status",
+        "Classifica local vs remoto em massa; detecta id_mismatch.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "scope": _bool("Limita ao cloudScope do projeto."),
+                "filter": _str("Filtra status.", enum=["in-sync", "local-newer", "remote-newer", "local-only", "remote-only"]),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "max_results": _int("Máximo de resultados.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            }
+        ),
+        _cloud_status,
+    ),
+    "n8n_cloud_diff": ToolDef(
+        "n8n_cloud_diff",
+        "Compara workflow remoto vs arquivo local sem tocar no disco.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "workflow_id": _str("ID remoto do workflow."),
+                "scope": _bool("Compara todos os workflows do cloudScope do projeto."),
+                "against": _str("Arquivo local para comparar."),
+                "node": _str("Foca em node específico."),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "format": _common_format(),
+            },
+        ),
+        _cloud_diff,
+    ),
+    "n8n_cloud_pull": ToolDef(
+        "n8n_cloud_pull",
+        "Baixa remoto. Dry-run por padrão; use write=true para escrever.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "workflow_id": _str("ID remoto do workflow."),
+                "scope": _bool("Baixa todos os workflows do cloudScope do projeto."),
+                "path": _str("Arquivo local destino."),
+                "write": _bool("Escreve no disco. Default false."),
+                "keep_meta": _bool("Mantém campos read-only."),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "format": _common_format(),
+            },
+        ),
+        _cloud_pull,
+    ),
+    "n8n_cloud_executions": ToolDef(
+        "n8n_cloud_executions",
+        "Lista execuções remotas ou detalha uma execução.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "workflow_id": _str("ID remoto do workflow."),
+                "status": _str("Status.", enum=["success", "error", "running"]),
+                "limit": _int("Limite.", default=10),
+                "detail": _str("ID de execução para detalhe."),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "format": _common_format(),
+            }
+        ),
+        _cloud_executions,
+    ),
+    "tools_results_read": ToolDef(
+        "tools_results_read",
+        "Lê outputs salvos em tools/results para exemplos de uso das tools.",
+        _schema({"file": _str("Arquivo dentro de tools/results.", default="README.md")}),
+        _results_read,
+    ),
+    "project_instructions_read": ToolDef(
+        "project_instructions_read",
+        "Retorna o protocolo de uso das tools; use mode=full para o prompt completo.",
+        _schema({"mode": _str("summary ou full.", default="summary", enum=["summary", "full"])}),
+        _project_instructions_read,
+    ),
+    "project_config_read": ToolDef(
+        "project_config_read",
+        "Mostra config n8n-agent resolvida sem revelar segredos.",
+        _schema(
+            {
+                "profile": _str("Perfil opcional."),
+                "with_credentials_status": _bool("Inclui status host/api_key/segredos sem valores."),
+            }
+        ),
+        _project_config_read,
+    ),
+    "project_scope_read": ToolDef(
+        "project_scope_read",
+        "Mostra o cloudScope resolvido do projeto sem consultar a API n8n.",
+        _schema({"format": _common_format()}),
+        _project_scope_read,
+    ),
+    "project_mode_read": ToolDef(
+        "project_mode_read",
+        "Mostra modo local-only/cloud-ok efetivo da sessão MCP e do projeto.",
+        _schema({}),
+        _project_mode_read,
+    ),
+    "project_mode_set": ToolDef(
+        "project_mode_set",
+        "Ativa/desativa local-only. Use scope=session para este chat MCP; scope=project grava .n8n-agent/mode.json.",
+        _schema(
+            {
+                "mode": _str("Modo desejado.", default="local-only", enum=["local-only", "cloud-ok"]),
+                "scope": _str("Escopo do modo.", default="session", enum=["session", "project"]),
+                "reason": _str("Motivo opcional."),
+            },
+            required=["mode"],
+        ),
+        _project_mode_set,
+    ),
+    "n8n_examples_ingest": ToolDef(
+        "n8n_examples_ingest",
+        "Extrai nodes de workflows e grava exemplos sanitizados em TOON na biblioteca do projeto.",
+        _schema(
+            {
+                "workflows": _array("Workflow(s) alvo. Opcional quando all=true."),
+                "all": _bool("Varrer todos workflows locais."),
+                "folder": _str("Subpasta dentro de workflowsDir/n8n-workflows."),
+                "out": _str("Diretório de exemplos. Default vem do n8n-agent.json."),
+                "node_type": _str("Filtra por tipo curto ou full type."),
+                "name_regex": _str("Regex no nome do node."),
+                "keep_credential_names": _bool("Mantém nomes reais de credenciais. IDs sempre viram placeholder."),
+                "max_results": _int("Máximo de exemplos na resposta.", default=10),
+                "format": _common_format(),
+            }
+        ),
+        _examples_ingest,
+    ),
+    "n8n_examples_search": ToolDef(
+        "n8n_examples_search",
+        "Busca exemplos de nodes salvos para orientar criação/edição de nodes desconhecidos.",
+        _schema(
+            {
+                "out": _str("Diretório de exemplos. Default vem do n8n-agent.json."),
+                "node_type": _str("Tipo curto ou full type."),
+                "full_type": _str("Trecho do full type, útil para community nodes."),
+                "credential": _str("Tipo de credential usado no node."),
+                "query": _str("Texto livre buscado nos metadados e conteúdo."),
+                "with_content": _bool("Inclui TOON completo dos exemplos encontrados."),
+                "max_results": _int("Máximo de hits.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            }
+        ),
+        _examples_search,
+    ),
+    "n8n_examples_read": ToolDef(
+        "n8n_examples_read",
+        "Lê um exemplo de node por ID ou caminho dentro da biblioteca.",
+        _schema(
+            {
+                "ref": _str("ID ou caminho do exemplo."),
+                "out": _str("Diretório de exemplos. Default vem do n8n-agent.json."),
+            },
+            required=["ref"],
+        ),
+        _examples_read,
+    ),
+}
+
+
+def _prompts_list() -> Json:
+    return {
+        "prompts": [
+            {
+                "name": "n8n_agent_context",
+                "description": "Prompt completo para agentes que editam workflows n8n deste projeto sem carregar JSONs inteiros.",
+                "arguments": [
+                    {
+                        "name": "mode",
+                        "description": "Use full para o prompt completo ou summary para o protocolo curto.",
+                        "required": False,
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def _prompts_get(params: Json) -> Json:
+    name = params.get("name")
+    if name != "n8n_agent_context":
+        raise RuntimeError(f"Prompt desconhecido: {name}")
+    arguments = params.get("arguments") or {}
+    mode = str(arguments.get("mode") or "full")
+    text = _project_instructions_read({"mode": mode})
+    return {
+        "description": "Contexto operacional para agents n8n do projeto atual.",
+        "messages": [
+            {
+                "role": "user",
+                "content": {"type": "text", "text": text},
+            }
+        ],
+    }
+
+
+def _resources_list() -> Json:
+    return {
+        "resources": [
+            {
+                "uri": PROMPT_RESOURCE_URI,
+                "name": "n8n_agent_context",
+                "description": "Prompt inicial completo usado pelos agentes n8n do projeto.",
+                "mimeType": "text/markdown",
+            }
+        ]
+    }
+
+
+def _resources_read(params: Json) -> Json:
+    uri = params.get("uri")
+    if uri != PROMPT_RESOURCE_URI:
+        raise RuntimeError(f"Resource desconhecido: {uri}")
+    return {
+        "contents": [
+            {
+                "uri": PROMPT_RESOURCE_URI,
+                "mimeType": "text/markdown",
+                "text": _project_instructions_read({"mode": "full"}),
+            }
+        ]
+    }
+
+
+def _response(message_id: Any, result: Any) -> Json:
+    return {"jsonrpc": "2.0", "id": message_id, "result": result}
+
+
+def _error(message_id: Any, code: int, message: str, data: Any = None) -> Json:
+    error: Json = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": message_id, "error": error}
+
+
+def _handle(message: Json) -> Json | None:
+    message_id = message.get("id")
+    method = message.get("method")
+    params = message.get("params") or {}
+
+    if method == "initialize":
+        protocol_version = params.get("protocolVersion") or "2025-03-26"
+        return _response(
+            message_id,
+            {
+                "protocolVersion": protocol_version,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "prompts": {"listChanged": False},
+                    "resources": {"listChanged": False},
+                },
+                "serverInfo": {"name": "n8n-agent-tools", "version": "0.1.0"},
+                "instructions": SERVER_INSTRUCTIONS,
+            },
+        )
+    if method == "notifications/initialized":
+        return None
+    if method == "ping":
+        return _response(message_id, {})
+    if method == "tools/list":
+        return _response(message_id, {"tools": [tool.as_mcp() for tool in TOOLS.values()]})
+    if method == "prompts/list":
+        return _response(message_id, _prompts_list())
+    if method == "prompts/get":
+        try:
+            return _response(message_id, _prompts_get(params))
+        except Exception as exc:
+            return _error(message_id, -32602, str(exc))
+    if method == "resources/list":
+        return _response(message_id, _resources_list())
+    if method == "resources/read":
+        try:
+            return _response(message_id, _resources_read(params))
+        except Exception as exc:
+            return _error(message_id, -32602, str(exc))
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if name not in TOOLS:
+            return _error(message_id, -32602, f"Tool desconhecida: {name}")
+        try:
+            text = TOOLS[name].handler(arguments)
+            return _response(
+                message_id,
+                {"content": [{"type": "text", "text": text}], "isError": False},
+            )
+        except Exception as exc:
+            return _response(
+                message_id,
+                {"content": [{"type": "text", "text": str(exc)}], "isError": True},
+            )
+    if message_id is None:
+        return None
+    return _error(message_id, -32601, f"Método não suportado: {method}")
+
+
+def _write(message: Json) -> None:
+    sys.stdout.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _write(_error(None, -32700, "JSON inválido", str(exc)))
+            continue
+        if isinstance(message, list):
+            responses = []
+            for item in message:
+                response = _handle(item)
+                if response is not None:
+                    responses.append(response)
+            if responses:
+                _write(responses)  # type: ignore[arg-type]
+            continue
+        response = _handle(message)
+        if response is not None:
+            _write(response)
+
+
+if __name__ == "__main__":
+    main()

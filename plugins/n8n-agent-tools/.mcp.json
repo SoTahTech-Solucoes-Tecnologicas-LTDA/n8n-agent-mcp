@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "n8n-agent-tools": {
+      "command": "n8n-agent",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "N8N_AGENT_ROOT": "."
+      }
+    }
+  }
+}

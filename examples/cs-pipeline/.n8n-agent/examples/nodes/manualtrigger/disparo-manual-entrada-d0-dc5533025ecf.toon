@@ -1,0 +1,22 @@
+id: dc5533025ecf
+node_type: manualTrigger
+full_type: n8n-nodes-base.manualTrigger
+source_workflow: [CS Pipeline] [Funil 1] - Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json
+source_node: Disparo Manual - Entrada D0
+credential_types:
+file: nodes/manualtrigger/disparo-manual-entrada-d0-dc5533025ecf.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json
+  node: Disparo Manual - Entrada D0
+  lines: 415-425
+node:
+  name: Disparo Manual - Entrada D0
+  type: manualTrigger
+  full_type: n8n-nodes-base.manualTrigger
+  typeVersion: 1
+  parameters:
+connections:
+  in:
+  out:

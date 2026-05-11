@@ -1,0 +1,3 @@
+dirs  = ["old", "cs-pipeline-de-sucesso-do-cliente-mocks"]
+files = ["estrutura.txt"]
+globs = ["**/*.bak", "context/copies-*"]

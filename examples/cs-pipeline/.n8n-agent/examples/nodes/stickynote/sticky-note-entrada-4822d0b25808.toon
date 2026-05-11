@@ -1,0 +1,23 @@
+id: 4822d0b25808
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Sticky Note - Entrada
+credential_types:
+file: nodes/stickynote/sticky-note-entrada-4822d0b25808.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Sticky Note - Entrada
+  lines: 4-16
+node:
+  name: Sticky Note - Entrada
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: Subworkflow unico para RD. Recebe o contrato, busca deal por email e decide entre criar, mover ou manter onde ja esta.
+connections:
+  in:
+  out:

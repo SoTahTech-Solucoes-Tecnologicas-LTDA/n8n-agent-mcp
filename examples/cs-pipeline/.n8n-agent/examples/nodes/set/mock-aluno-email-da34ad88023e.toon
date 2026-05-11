@@ -1,0 +1,33 @@
+id: da34ad88023e
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos
+source_file: n8n-workflows/cs-pipeline-hub-informations.json
+source_node: Mock Aluno Email
+credential_types:
+file: nodes/set/mock-aluno-email-da34ad88023e.toon
+source:
+  workflow: [CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos
+  file: n8n-workflows/cs-pipeline-hub-informations.json
+  node: Mock Aluno Email
+  lines: 198-212
+node:
+  name: Mock Aluno Email
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      
+        {
+          "email": "heitor.tasso@asimov.academy",
+          "origem_consulta": "",
+          "referencia_temporal": ""
+        }
+    options:
+connections:
+  in:
+    - node: When clicking ‘Execute workflow’; type: manualTrigger; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

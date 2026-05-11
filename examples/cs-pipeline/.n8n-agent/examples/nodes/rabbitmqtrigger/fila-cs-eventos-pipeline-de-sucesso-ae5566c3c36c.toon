@@ -1,0 +1,37 @@
+id: ae5566c3c36c
+node_type: rabbitmqTrigger
+full_type: n8n-nodes-base.rabbitmqTrigger
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Fila cs_eventos_pipeline_de_sucesso
+credential_types:
+  - rabbitmq
+file: nodes/rabbitmqtrigger/fila-cs-eventos-pipeline-de-sucesso-ae5566c3c36c.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Fila cs_eventos_pipeline_de_sucesso
+  lines: 17-49
+node:
+  name: Fila cs_eventos_pipeline_de_sucesso
+  type: rabbitmqTrigger
+  full_type: n8n-nodes-base.rabbitmqTrigger
+  typeVersion: 1
+  parameters:
+    queue: cs_eventos_pipeline_de_sucesso
+    options:
+      arguments:
+        argument:
+          - key: x-queue-type; value: quorum
+      acknowledge: executionFinishesSuccessfully
+      durable: true
+      jsonParseBody: true
+      parallelMessages: 15
+  credentials:
+    rabbitmq:
+      id: <rabbitmq-credential-id>
+      name: <rabbitmq-credential-name>
+connections:
+  in:
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

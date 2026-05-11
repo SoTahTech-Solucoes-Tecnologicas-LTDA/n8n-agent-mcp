@@ -1,0 +1,33 @@
+id: 67d7cca828fa
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Resultado - No Op
+credential_types:
+file: nodes/set/resultado-no-op-67d7cca828fa.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Resultado - No Op
+  lines: 257-271
+node:
+  name: Resultado - No Op
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "deal_id": {{ JSON.stringify(($('Seleciona Negociação CS').item.json.deal_id) ?? null) }},
+        "acao": "no_op_mesma_etapa",
+        "pipeline_destino": {{ JSON.stringify(($('Normaliza Campos').item.json.pipeline_destino) ?? null) }},
+        "etapa_destino": {{ JSON.stringify(($('Normaliza Campos').item.json.etapa_destino) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: Mesma Etapa?; type: if; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Operacao Base; type: set; kind: main; from_index: 0; to_index: 0

@@ -1,0 +1,48 @@
+id: bc76b478616b
+node_type: code
+full_type: n8n-nodes-base.code
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Seleciona Negociação CS
+credential_types:
+file: nodes/code/seleciona-negociacao-cs-bc76b478616b.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Seleciona Negociação CS
+  lines: 644-656
+node:
+  name: Seleciona Negociação CS
+  type: code
+  full_type: n8n-nodes-base.code
+  typeVersion: 2
+  parameters:
+    jsCode: |
+      const data = Array.isArray($input.first().json.data) ? $input.first().json.data : [];
+      const g = $('Globals CS').first().json;
+      const destino = $('Normaliza Campos').first().json.pipeline_destino;
+      const pipelinesCs = [
+        g.RD_PIPELINE_ONBOARDING,
+        g.RD_PIPELINE_ONGOING,
+        g.RD_PIPELINE_RECUPERACAO,
+        g.RD_PIPELINE_REEMBOLSO_CANCELAMENTO,
+      ].filter(Boolean);
+      
+      const dealsCs = data.filter((deal) => pipelinesCs.includes(deal.pipeline_id));
+      const dealDestino = dealsCs.find((deal) => deal.pipeline_id === destino) || null;
+      const dealSelecionado = dealDestino || dealsCs[0] || null;
+      
+      return {
+        deal_id: dealSelecionado?.id ?? null,
+        pipeline_id_atual: dealSelecionado?.pipeline_id ?? null,
+        stage_id_atual: dealSelecionado?.stage_id ?? null,
+        negocio_cs_localizado: Boolean(dealSelecionado),
+        negocios_encontrados: data.length,
+        negocios_cs_encontrados: dealsCs.length,
+        criterio_selecao: dealDestino ? 'pipeline_destino' : (dealSelecionado ? 'primeiro_pipeline_cs' : 'nenhum'),
+      };
+connections:
+  in:
+    - node: [RD] Buscar Negociação; type: httpRequest; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Negociação Localizada?; type: if; kind: main; from_index: 0; to_index: 0

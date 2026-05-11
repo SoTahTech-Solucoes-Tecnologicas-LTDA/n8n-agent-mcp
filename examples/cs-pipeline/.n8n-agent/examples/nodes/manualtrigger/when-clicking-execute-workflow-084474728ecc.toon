@@ -1,0 +1,23 @@
+id: 084474728ecc
+node_type: manualTrigger
+full_type: n8n-nodes-base.manualTrigger
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: When clicking ‘Execute workflow’
+credential_types:
+file: nodes/manualtrigger/when-clicking-execute-workflow-084474728ecc.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: When clicking ‘Execute workflow’
+  lines: 464-474
+node:
+  name: When clicking ‘Execute workflow’
+  type: manualTrigger
+  full_type: n8n-nodes-base.manualTrigger
+  typeVersion: 1
+  parameters:
+connections:
+  in:
+  out:
+    - node: Mock; type: set; kind: main; from_index: 0; to_index: 0

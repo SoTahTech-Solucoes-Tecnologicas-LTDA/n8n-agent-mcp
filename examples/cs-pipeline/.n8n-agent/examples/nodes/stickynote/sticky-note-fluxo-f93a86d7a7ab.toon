@@ -1,0 +1,23 @@
+id: f93a86d7a7ab
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+source_file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+source_node: Sticky Note - Fluxo
+credential_types:
+file: nodes/stickynote/sticky-note-fluxo-f93a86d7a7ab.toon
+source:
+  workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+  file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+  node: Sticky Note - Fluxo
+  lines: 17-29
+node:
+  name: Sticky Note - Fluxo
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: Depois da validacao, o workflow registra idempotencia e publica o evento na fila principal. Payload invalido vai para a fila de erro e evento duplicado para sem efeito colateral.
+connections:
+  in:
+  out:

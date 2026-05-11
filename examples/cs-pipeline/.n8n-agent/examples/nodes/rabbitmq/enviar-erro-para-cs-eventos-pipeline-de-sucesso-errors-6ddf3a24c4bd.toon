@@ -1,0 +1,35 @@
+id: 6ddf3a24c4bd
+node_type: rabbitmq
+full_type: n8n-nodes-base.rabbitmq
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+credential_types:
+  - rabbitmq
+file: nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-6ddf3a24c4bd.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+  lines: 212-241
+node:
+  name: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+  type: rabbitmq
+  full_type: n8n-nodes-base.rabbitmq
+  typeVersion: 1.1
+  parameters:
+    queue: ={{ $('Globals CS').item.json.FILA_ERROS }}
+    options:
+      durable: true
+      headers:
+        header:
+          - key: x-queue-type; value: quorum
+  credentials:
+    rabbitmq:
+      id: <rabbitmq-credential-id>
+      name: <rabbitmq-credential-name>
+connections:
+  in:
+    - node: Normaliza Erro; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Marcar Agenda como Erro; type: postgres; kind: main; from_index: 0; to_index: 0

@@ -1,0 +1,42 @@
+{
+  "name": "n8n-agent-tools",
+  "version": "0.1.0",
+  "description": "Skills and MCP wiring for token-efficient n8n workflow development.",
+  "author": {
+    "name": "SotahTech",
+    "email": "dev@sotahtech.com",
+    "url": "https://github.com/sotahtech"
+  },
+  "homepage": "https://github.com/sotahtech/n8n-agent-tools",
+  "repository": "https://github.com/sotahtech/n8n-agent-tools",
+  "license": "MIT",
+  "keywords": [
+    "n8n",
+    "mcp",
+    "workflow",
+    "automation"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "n8n Agent Tools",
+    "shortDescription": "Edit and sync n8n workflow JSON with local-first agent tools.",
+    "longDescription": "Adds n8n workflow skills plus an MCP server for local indexing, surgical node reads, dry-run edits, validation, cloud sync gates, credentials profiles, and TOON examples.",
+    "developerName": "SotahTech",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write",
+      "MCP"
+    ],
+    "websiteURL": "https://github.com/sotahtech/n8n-agent-tools",
+    "privacyPolicyURL": "https://github.com/sotahtech/n8n-agent-tools",
+    "termsOfServiceURL": "https://github.com/sotahtech/n8n-agent-tools",
+    "defaultPrompt": [
+      "Inspect this n8n workflow without opening the full JSON.",
+      "Work local-only on these n8n workflows.",
+      "Build node examples from my n8n workflows."
+    ],
+    "brandColor": "#2563EB"
+  }
+}

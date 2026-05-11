@@ -1,0 +1,38 @@
+id: eebdee0c4bc9
+node_type: postgres
+full_type: n8n-nodes-base.postgres
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Marcar como Publicado
+credential_types:
+  - postgres
+file: nodes/postgres/marcar-como-publicado-eebdee0c4bc9.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Marcar como Publicado
+  lines: 176-196
+node:
+  name: Marcar como Publicado
+  type: postgres
+  full_type: n8n-nodes-base.postgres
+  typeVersion: 2.6
+  parameters:
+    operation: executeQuery
+    query: |
+      UPDATE public.cs_agenda_marcos
+      SET status = 'publicado',
+          publicado_em = now(),
+          tentativas = tentativas + 1,
+          ultimo_erro = NULL
+      WHERE id = {{ $('Normaliza Campos').item.json.referencia_agenda_id }}
+      RETURNING id, status, publicado_em;
+    options:
+  credentials:
+    postgres:
+      id: <postgres-credential-id>
+      name: <postgres-credential-name>
+connections:
+  in:
+    - node: Enviar - OK - cs_eventos_pipeline_de_sucesso; type: rabbitmq; kind: main; from_index: 0; to_index: 0
+  out:

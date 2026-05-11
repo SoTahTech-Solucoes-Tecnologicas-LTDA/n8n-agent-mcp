@@ -1,0 +1,33 @@
+id: e11cd6009755
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Resultado - Criado
+credential_types:
+file: nodes/set/resultado-criado-e11cd6009755.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Resultado - Criado
+  lines: 287-301
+node:
+  name: Resultado - Criado
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "deal_id": {{ JSON.stringify(($json.data ? $json.data.id : null) ?? null) }},
+        "acao": "criado",
+        "pipeline_destino": {{ JSON.stringify(($('Normaliza Campos').item.json.pipeline_destino) ?? null) }},
+        "etapa_destino": {{ JSON.stringify(($('Normaliza Campos').item.json.etapa_destino) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: [RD] Criar Deal; type: httpRequest; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Operacao Base; type: set; kind: main; from_index: 0; to_index: 0

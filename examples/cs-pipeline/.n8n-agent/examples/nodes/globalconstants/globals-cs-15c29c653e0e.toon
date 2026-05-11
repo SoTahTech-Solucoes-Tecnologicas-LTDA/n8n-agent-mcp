@@ -1,0 +1,30 @@
+id: 15c29c653e0e
+node_type: globalConstants
+full_type: n8n-nodes-globals.globalConstants
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Globals CS
+credential_types:
+  - globalConstantsApi
+file: nodes/globalconstants/globals-cs-15c29c653e0e.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Globals CS
+  lines: 301-319
+node:
+  name: Globals CS
+  type: globalConstants
+  full_type: n8n-nodes-globals.globalConstants
+  typeVersion: 1
+  parameters:
+    putAllInOneKey: false
+  credentials:
+    globalConstantsApi:
+      id: <globalConstantsApi-credential-id>
+      name: <globalConstantsApi-credential-name>
+connections:
+  in:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Valida Campos; type: if; kind: main; from_index: 0; to_index: 0

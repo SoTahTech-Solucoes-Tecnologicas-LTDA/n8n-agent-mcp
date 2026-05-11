@@ -1,0 +1,735 @@
+{
+  "name": "[CS Pipeline] [Funil 1] - Onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "O Funil 1 agora funciona como orquestrador: valida o contrato de entrada, separa o marco correto e delega a regra detalhada de cada etapa para um subworkflow dedicado (D0, D3, D7, D15, D30 e D60).",
+        "height": 150,
+        "width": 480
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        256
+      ],
+      "id": "136284e7-02c8-427c-b9da-1b25870d5458",
+      "name": "Sticky Note - Orquestração"
+    },
+    {
+      "parameters": {
+        "content": "Os cenários de teste ficam em nós Set com pinData, um por marco. Isso deixa o mock editável direto na interface sem prender o dado no trigger principal.",
+        "height": 150,
+        "width": 460
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -624,
+        848
+      ],
+      "id": "06ba26f5-d6df-4ace-b481-1d763e118980",
+      "name": "Sticky Note - Testes"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -96,
+        608
+      ],
+      "id": "b1c6d222-fcde-4606-b509-9eebf19fbce3",
+      "name": "Quando Executado por Outro Workflow"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify(($json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($json.email) ?? null) }},\n  \"tipo_evento\": {{ JSON.stringify(($json.tipo_evento) ?? null) }},\n  \"nome\": {{ JSON.stringify(($json.nome) ?? null) }},\n  \"origem\": {{ JSON.stringify(($json.origem) ?? null) }},\n  \"telefone\": {{ JSON.stringify(($json.telefone) ?? null) }},\n  \"referencia_agenda_id\": {{ JSON.stringify(($json.referencia_agenda_id) ?? null) }},\n  \"agente_chatwoot_id\": {{ JSON.stringify(($json.agente_chatwoot_id) ?? null) }},\n  \"responsavel_id\": {{ JSON.stringify(($json.responsavel_id) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        144,
+        608
+      ],
+      "id": "a4e7ce8b-f94d-417c-9bbb-b181064480c7",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "4ff66f1f-8c30-4d3d-97a0-a91fcdb2d7d8",
+              "leftValue": "={{ $json.evento_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "52b89629-0200-41c0-b232-ae914b7a2b3c",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "fc3620b9-36eb-45df-a6de-253dcd605e13",
+              "leftValue": "={{ $json.tipo_evento }}",
+              "rightValue": "^(onboarding_d0|onboarding_d3|onboarding_d7|onboarding_d15|onboarding_d30|onboarding_d60)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        432,
+        608
+      ],
+      "id": "a58e5fca-7cca-47e4-a8ab-ff93d2a35651",
+      "name": "Valida Campos"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "1d0373f0-3290-4237-873e-ef010258f34d",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d0",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D0"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f280c89e-2df5-4e12-ad3d-c587c794680b",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d3",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D3"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "40a4fdf7-66a3-4c7d-8e3d-c8b9d6278348",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d7",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D7"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "4225d562-6c63-413d-b6b9-afd2a5b1bb15",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d15",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D15"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "bc3d5426-c400-4883-ad17-bbe5bd5fa85d",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d30",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D30"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "fe7dbb0d-3de4-4706-91b8-d4a0db6e6c7f",
+                    "leftValue": "={{ $json.tipo_evento }}",
+                    "rightValue": "onboarding_d60",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "D60"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        656,
+        448
+      ],
+      "id": "292ab9db-aada-479e-bd70-98e977578697",
+      "name": "Roteador por Marco"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D0 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        32
+      ],
+      "id": "85062ba8-4b7c-4050-9cc5-150625b6fd8c",
+      "name": "Executar D0"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D3 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        224
+      ],
+      "id": "673d29bc-07e1-450d-bce2-d061b5b4de38",
+      "name": "Executar D3"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D7 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        416
+      ],
+      "id": "9aff6cba-b073-43ae-b540-592344f364b2",
+      "name": "Executar D7"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D15 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        608
+      ],
+      "id": "197bf59d-c03c-48aa-b690-9526af2fa6ee",
+      "name": "Executar D15"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D30 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        800
+      ],
+      "id": "33ea435d-8411-498d-83b6-38ac1a46677d",
+      "name": "Executar D30"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D60 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        880,
+        992
+      ],
+      "id": "bb8ca0d3-ca1a-48cb-a966-37b7d3f97109",
+      "name": "Executar D60"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }},\n  \"email\": {{ $('Normaliza Campos').item.json.email }},\n  \"tipo_evento\": {{ $('Normaliza Campos').item.json.tipo_evento }},\n  \"referencia_agenda_id\": {{ $('Normaliza Campos').item.json.referencia_agenda_id }},\n  \"workflow_origem\": \"cs-pipeline-funil-1-onboarding\",\n  \"funil\": \"funil_1_onboarding\",\n  \"marco\": \"entrada\",\n  \"motivo\": \"entrada_invalida\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        656,
+        1184
+      ],
+      "id": "adff9631-d6c0-4028-845b-939736a3f2de",
+      "name": "Erro - Entrada Inválida"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_ERROS }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        1184
+      ],
+      "id": "afd8ca41-9f0b-4bb5-9eba-b64a2c33de6e",
+      "name": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        608
+      ],
+      "id": "168a18b5-707e-42c8-bac5-88af773d4410",
+      "name": "Disparo Manual - Entrada D0"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001001\",\n    \"email\": \"teste.funil1.d0@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d0\",\n    \"nome\": \"Aluno D0\",\n    \"origem\": \"hotmart_purchase_approved\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": null\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        32
+      ],
+      "id": "ab61a8d7-ba87-46be-adae-841c463486aa",
+      "name": "Teste - Entrada D0"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001003\",\n    \"email\": \"teste.funil1.d3@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d3\",\n    \"nome\": \"Aluno D3\",\n    \"origem\": \"funil_1_d0\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": 13\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        224
+      ],
+      "id": "5af25d41-5a24-4099-9fe8-f8f8ccfe6502",
+      "name": "Teste - Entrada D3"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001007\",\n    \"email\": \"teste.funil1.d7@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d7\",\n    \"nome\": \"Aluno D7\",\n    \"origem\": \"funil_1_d3\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": 17\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        416
+      ],
+      "id": "b3187054-911b-4b47-8972-6edad01a3484",
+      "name": "Teste - Entrada D7"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001015\",\n    \"email\": \"teste.funil1.d15@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d15\",\n    \"nome\": \"Aluno D15\",\n    \"origem\": \"funil_1_d7\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": 21\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        800
+      ],
+      "id": "c6d71b48-ed9d-4177-b03d-713466034fa9",
+      "name": "Teste - Entrada D15"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001030\",\n    \"email\": \"teste.funil1.d30@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d30\",\n    \"nome\": \"Aluno D30\",\n    \"origem\": \"funil_1_d15\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": 30\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        992
+      ],
+      "id": "68656060-17da-4139-8109-176583cc3db7",
+      "name": "Teste - Entrada D30"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001060\",\n    \"email\": \"teste.funil1.d60@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d60\",\n    \"nome\": \"Aluno D60\",\n    \"origem\": \"funil_1_d30_sem_conclusao\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": 60\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -96,
+        1184
+      ],
+      "id": "95126130-18e3-4e10-90e4-479a6fc6ce3d",
+      "name": "Teste - Entrada D60"
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        288,
+        608
+      ],
+      "id": "5574e5d1-83b5-4f3d-8f0d-2ea913eb57fe",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Quando Executado por Outro Workflow": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Campos": {
+      "main": [
+        [
+          {
+            "node": "Roteador por Marco",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Erro - Entrada Inválida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Erro - Entrada Inválida": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors": {
+      "main": [
+        []
+      ]
+    },
+    "Roteador por Marco": {
+      "main": [
+        [
+          {
+            "node": "Executar D0",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar D3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar D7",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar D15",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar D30",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar D60",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disparo Manual - Entrada D0": {
+      "main": [
+        []
+      ]
+    },
+    "Teste - Entrada D0": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Entrada D3": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Entrada D7": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Entrada D15": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Entrada D30": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Entrada D60": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Valida Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "c962bf25-8fc7-4451-bc06-e9ad10eec689",
+  "id": "kVy7YNkk1uxqAI1s",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "tags": []
+}

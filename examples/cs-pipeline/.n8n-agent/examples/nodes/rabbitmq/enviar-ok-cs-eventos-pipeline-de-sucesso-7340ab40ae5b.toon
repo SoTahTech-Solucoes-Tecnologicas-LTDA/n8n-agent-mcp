@@ -1,0 +1,34 @@
+id: 7340ab40ae5b
+node_type: rabbitmq
+full_type: n8n-nodes-base.rabbitmq
+source_workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+source_file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+source_node: Enviar - OK - cs_eventos_pipeline_de_sucesso
+credential_types:
+  - rabbitmq
+file: nodes/rabbitmq/enviar-ok-cs-eventos-pipeline-de-sucesso-7340ab40ae5b.toon
+source:
+  workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+  file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+  node: Enviar - OK - cs_eventos_pipeline_de_sucesso
+  lines: 210-239
+node:
+  name: Enviar - OK - cs_eventos_pipeline_de_sucesso
+  type: rabbitmq
+  full_type: n8n-nodes-base.rabbitmq
+  typeVersion: 1.1
+  parameters:
+    queue: ={{ $('Globals CS').item.json.FILA_PRINCIPAL }}
+    options:
+      durable: true
+      headers:
+        header:
+          - key: x-queue-type; value: quorum
+  credentials:
+    rabbitmq:
+      id: <rabbitmq-credential-id>
+      name: <rabbitmq-credential-name>
+connections:
+  in:
+    - node: Contrato da Fila; type: set; kind: main; from_index: 0; to_index: 0
+  out:

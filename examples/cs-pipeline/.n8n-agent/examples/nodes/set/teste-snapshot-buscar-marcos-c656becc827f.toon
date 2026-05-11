@@ -1,0 +1,36 @@
+id: c656becc827f
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Teste - Snapshot Buscar Marcos
+credential_types:
+file: nodes/set/teste-snapshot-buscar-marcos-c656becc827f.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Teste - Snapshot Buscar Marcos
+  lines: 263-277
+node:
+  name: Teste - Snapshot Buscar Marcos
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "id": 17,
+        "evento_id": "7c0a6230-d856-48af-9f6e-1f6f7a3ed965",
+        "email": "aluno.agendado@asimov.academy",
+        "tipo_evento": "onboarding_d3",
+        "nome": "Aluno Agendado",
+        "origem": "scheduler_diario",
+        "telefone": null
+      }
+    options:
+connections:
+  in:
+    - node: Disparo Manual; type: manualTrigger; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

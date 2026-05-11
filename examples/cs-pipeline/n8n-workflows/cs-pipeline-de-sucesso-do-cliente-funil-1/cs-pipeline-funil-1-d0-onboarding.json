@@ -1,0 +1,648 @@
+{
+  "name": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "D0 cria ou move o card de onboarding no RD, envia a primeira mensagem e agenda o marco D3. Este subworkflow recebe o contrato já validado pelo orquestrador do Funil 1.",
+        "height": 150,
+        "width": 460
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        1104
+      ],
+      "id": "15bb3aab-2032-4d26-9f72-a4b6aecae664",
+      "name": "Sticky Note - Escopo"
+    },
+    {
+      "parameters": {
+        "content": "Se RD ou Chatwoot falharem, o erro já sai daqui para a fila de erros com motivo específico do bloco D0.",
+        "height": 150,
+        "width": 460
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        1024
+      ],
+      "id": "e49e89c6-9ad7-42e7-abc9-c8616d116f07",
+      "name": "Sticky Note - Falhas"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -720,
+        1472
+      ],
+      "id": "af0a85e0-d9ef-40d3-a020-36f79f31a0c4",
+      "name": "Quando Executado por Outro Workflow"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"email\": {{ JSON.stringify($('Normaliza Campos').item.json.email) }},\n  \"nome\": {{ JSON.stringify($('Normaliza Campos').item.json.nome) }},\n  \"pipeline_destino\": {{ JSON.stringify($json.RD_PIPELINE_ONBOARDING) }},\n  \"etapa_destino\": {{ JSON.stringify($json.RD_STAGE_ONBOARDING) }},\n  \"tags\": {{ JSON.stringify([]) }},\n  \"campos_custom\": {{ JSON.stringify({ [$('Globals CS').item.json.CAMPO_STATUS_AUTOMACAO]: \"onboarding_d0\" }) }},\n  \"responsavel_id\": {{ JSON.stringify($('Resolve Agente').item.json.agente_rd_id) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        128,
+        1296
+      ],
+      "id": "bd796f87-dc94-4e7c-a7f5-dc4cccd53677",
+      "name": "Contrato - RD - D0 Onboarding"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_SUB_RD }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        288,
+        1296
+      ],
+      "id": "d35a7619-964a-47e8-94f3-a7365a3b8950",
+      "name": "RD - D0 Onboarding"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "b3e0eb20-ad64-4b0a-b655-f3d1614d429d",
+              "leftValue": "={{ $json.acao }}",
+              "rightValue": "^(criado|movido|no_op_mesma_etapa)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        1296
+      ],
+      "id": "f435e0ca-3f6d-484a-9f22-335eef50fed9",
+      "name": "RD OK? - D0"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify($('Normaliza Campos').item.json.evento_id) }},\n  \"email\": {{ JSON.stringify($('Normaliza Campos').item.json.email) }},\n  \"nome\": {{ JSON.stringify($('Normaliza Campos').item.json.nome) }},\n  \"telefone\": {{ JSON.stringify($('Normaliza Campos').item.json.telefone) }},\n  \"template\": {{ JSON.stringify($('Globals CS').item.json.TEMPLATE_ONBOARDING_MSG1) }},\n  \"produto\": {{ JSON.stringify(null) }},\n  \"evo_instance\": {{ JSON.stringify($('Globals CS').item.json.EVOLUTION_INSTANCE_CS) }},\n  \"tag\": {{ JSON.stringify($('Globals CS').item.json.TAG_CHATWOOT_ONBOARDING) }},\n  \"responsavel_id\": {{ JSON.stringify($('Resolve Agente').item.json.agente_chatwoot_id) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        656,
+        1200
+      ],
+      "id": "930a8a89-08e2-4a27-92e5-57d23f60b83d",
+      "name": "Contrato - Chatwoot - D0 Msg1"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_SUB_CHATWOOT }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        832,
+        1200
+      ],
+      "id": "d8c70cfe-5e9a-4caa-91dd-08fdafeeaabf",
+      "name": "Chatwoot - D0 Msg1"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($('Normaliza Campos').item.json.email) ?? null) }},\n  \"tipo_evento\": {{ JSON.stringify(($('Normaliza Campos').item.json.tipo_evento) ?? null) }},\n  \"referencia_agenda_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.referencia_agenda_id) ?? null) }},\n  \"workflow_origem\": \"cs-pipeline-funil-1-onboarding\",\n  \"funil\": \"funil_1_onboarding\",\n  \"marco\": \"onboarding_d0\",\n  \"motivo\": \"rd_card_erro\",\n  \"subworkflow_erro\": {{ JSON.stringify(($json.mensagem_erro) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        1488
+      ],
+      "id": "1d70c4e6-9451-427f-9a55-2dc65e7dc57b",
+      "name": "Erro - RD D0"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "7ad65511-afee-4197-9994-91bfca09dc26",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "enviado",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1008,
+        1200
+      ],
+      "id": "f57fa5ef-fff8-4142-bb9a-bfdd108eb359",
+      "name": "Chatwoot OK? - D0"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_ERROS }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1424,
+        1392
+      ],
+      "id": "dc61b4e4-092a-46b0-a5ac-6f721f62e8de",
+      "name": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH base AS (\n  SELECT\n    '{{ $('Normaliza Campos').item.json.evento_id }}'::uuid AS evento_id,\n    '{{ $('Normaliza Campos').item.json.email.replace(/'/g, \"''\") }}'::text AS email,\n    NULLIF('{{ String(($('Normaliza Campos').item.json.nome || \"\")).replace(/'/g, \"''\") }}', '')::text AS nome,\n    NULLIF('{{ String(($('Normaliza Campos').item.json.telefone || \"\")).replace(/'/g, \"''\") }}', '')::text AS telefone,\n    COALESCE(\n      (SELECT disparar_em FROM public.cs_agenda_marcos WHERE id = {{ $('Normaliza Campos').item.json.referencia_agenda_id !== null && $('Normaliza Campos').item.json.referencia_agenda_id !== undefined && Number.isFinite(Number($('Normaliza Campos').item.json.referencia_agenda_id)) ? Number($('Normaliza Campos').item.json.referencia_agenda_id) : 'NULL' }}),\n      CURRENT_DATE\n    ) AS data_base\n), novo AS (\n  INSERT INTO public.cs_agenda_marcos (\n    evento_id,\n    email,\n    tipo_evento,\n    disparar_em,\n    status,\n    tentativas,\n    payload_evento\n  )\n  SELECT\n    evento_id,\n    email,\n    'onboarding_d3',\n    data_base + 3,\n    'pendente',\n    0,\n    jsonb_strip_nulls(jsonb_build_object(\n      'nome', nome,\n      'origem', 'funil_1_d0',\n      'telefone', telefone,\n      'agendado_por', 'cs-pipeline-funil-1-onboarding',\n      'evento_origem', '{{ $('Normaliza Campos').item.json.tipo_evento }}',\n          'agente_chatwoot_id', {{ $('Resolve Agente').item.json.agente_chatwoot_id }},\n          'responsavel_id', '{{ $('Resolve Agente').item.json.agente_rd_id }}',\n      'referencia_agenda_id', {{ $('Normaliza Campos').item.json.referencia_agenda_id !== null && $('Normaliza Campos').item.json.referencia_agenda_id !== undefined && Number.isFinite(Number($('Normaliza Campos').item.json.referencia_agenda_id)) ? Number($('Normaliza Campos').item.json.referencia_agenda_id) : 'NULL' }}\n    ))\n  FROM base\n  ON CONFLICT (evento_id, tipo_evento, disparar_em) DO NOTHING\n  RETURNING id AS referencia_agenda_id, evento_id::text, email, tipo_evento, disparar_em, status, payload_evento, 'criado'::text AS acao\n)\nSELECT\n  referencia_agenda_id,\n  evento_id,\n  email,\n  tipo_evento,\n  COALESCE(payload_evento->>'nome', NULL) AS nome,\n  COALESCE(payload_evento->>'origem', NULL) AS origem,\n  COALESCE(payload_evento->>'telefone', NULL) AS telefone,\n  NULLIF(payload_evento->>'agente_chatwoot_id', '')::integer AS agente_chatwoot_id,\n  COALESCE(NULLIF(payload_evento->>'responsavel_id', ''), NULLIF(payload_evento->>'agente_rd_id', '')) AS responsavel_id,\n  disparar_em::text,\n  status,\n  acao\nFROM novo\nUNION ALL\nSELECT\n  a.id AS referencia_agenda_id,\n  a.evento_id::text,\n  a.email,\n  a.tipo_evento,\n  COALESCE(a.payload_evento->>'nome', NULL) AS nome,\n  COALESCE(a.payload_evento->>'origem', NULL) AS origem,\n  COALESCE(a.payload_evento->>'telefone', NULL) AS telefone,\n  NULLIF(a.payload_evento->>'agente_chatwoot_id', '')::integer AS agente_chatwoot_id,\n  COALESCE(NULLIF(a.payload_evento->>'responsavel_id', ''), NULLIF(a.payload_evento->>'agente_rd_id', '')) AS responsavel_id,\n  a.disparar_em::text,\n  a.status,\n  'existente'::text AS acao\nFROM public.cs_agenda_marcos a, base\nWHERE a.evento_id = base.evento_id\n  AND a.tipo_evento = 'onboarding_d3'\n  AND a.disparar_em = base.data_base + 3\n  AND NOT EXISTS (SELECT 1 FROM novo)\nLIMIT 1;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        1104
+      ],
+      "id": "f557cadb-53c9-4d20-94c6-2ec988f12db2",
+      "name": "Agenda - D3",
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($('Normaliza Campos').item.json.email) ?? null) }},\n  \"tipo_evento\": {{ JSON.stringify(($('Normaliza Campos').item.json.tipo_evento) ?? null) }},\n  \"referencia_agenda_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.referencia_agenda_id) ?? null) }},\n  \"workflow_origem\": \"cs-pipeline-funil-1-onboarding\",\n  \"funil\": \"funil_1_onboarding\",\n  \"marco\": \"onboarding_d0\",\n  \"motivo\": \"chatwoot_template_erro\",\n  \"subworkflow_erro\": {{ JSON.stringify(($json.mensagem_erro) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        1296
+      ],
+      "id": "1f07092c-a530-46d9-80b7-a4ebf34ecc92",
+      "name": "Erro - Chat D0"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"status\": \"encaminhado_para_erro\",\n  \"funil\": \"funil_1_onboarding\",\n  \"motivo\": {{ JSON.stringify(($json.motivo) ?? null) }},\n  \"evento_id\": {{ JSON.stringify(($json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($json.email) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1584,
+        1392
+      ],
+      "id": "d40b6397-a004-4884-9c3d-94248583cd72",
+      "name": "Resultado - Erro"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"status\": \"processado\",\n  \"funil\": \"funil_1_onboarding\",\n  \"marco\": \"onboarding_d0\",\n  \"proximo_marco\": \"onboarding_d3\",\n  \"rd_acao\": {{ JSON.stringify(($('RD - D0 Onboarding').item.json.acao) ?? null) }},\n  \"template\": {{ JSON.stringify(($vars.TEMPLATE_ONBOARDING_MSG1) ?? null) }},\n\n  \"evento_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($('Normaliza Campos').item.json.email) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1360,
+        1104
+      ],
+      "id": "b44e0d02-b41d-4d52-a509-68518549b48c",
+      "name": "Resultado - D0"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify(($json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($json.email) ?? null) }},\n  \"tipo_evento\": {{ JSON.stringify(($json.tipo_evento) ?? null) }},\n  \"nome\": {{ JSON.stringify(($json.nome) ?? null) }},\n  \"origem\": {{ JSON.stringify(($json.origem) ?? null) }},\n  \"telefone\": {{ JSON.stringify(($json.telefone) ?? null) }},\n  \"referencia_agenda_id\": {{ JSON.stringify(($json.referencia_agenda_id) ?? null) }},\n  \"agente_chatwoot_id\": {{ JSON.stringify(($json.agente_chatwoot_id) ?? null) }},\n  \"responsavel_id\": {{ JSON.stringify(($json.responsavel_id) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -528,
+        1376
+      ],
+      "id": "cabe3de2-e08d-4127-9cef-eb50441b5126",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        -384,
+        1392
+      ],
+      "id": "b9e0a9e4-8237-49e3-a476-ba4bc1ee601e",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"evento_id\": \"00000000-0000-4000-8000-000000001001\",\n    \"email\": \"teste.funil1.d0@asimov.academy\",\n    \"tipo_evento\": \"onboarding_d0\",\n    \"nome\": \"Aluno D0\",\n    \"origem\": \"hotmart_purchase_approved\",\n    \"telefone\": \"41991036555\",\n    \"referencia_agenda_id\": null\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -720,
+        1280
+      ],
+      "id": "3b55eac1-480a-46f8-9d81-d5e72ead3e46",
+      "name": "Mock"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        1280
+      ],
+      "id": "bb4dd416-6a16-48b0-a525-de53cd79fad0",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "bd9ff5ef-ea86-41b2-8ac1-5144f55ec9ff",
+              "leftValue": "={{ $json.evento_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "d6b9bffd-b8e0-47d3-b4c5-5c2a3a5c806a",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -224,
+        1392
+      ],
+      "id": "98610277-a137-4554-aa0a-1fae4c054714",
+      "name": "Valida Campos"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"status\": \"erro\",\n  \"evento_id\": {{ JSON.stringify(($('Normaliza Campos').item.json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($('Normaliza Campos').item.json.email) ?? null) }},\n  \"fonte_execucao\": \"erro_validacao\",\n  \"mensagem_erro\": \"entrada_invalida\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -32,
+        1488
+      ],
+      "id": "c58a9739-06cb-41f2-9a96-4f2ff24ad897",
+      "name": "Resposta Entrada Invalida"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH entrada AS (\n  SELECT NULLIF('{{ String(($('Normaliza Campos').item.json.agente_chatwoot_id ?? \"\")).replace(/'/g, \"''\") }}', '') AS agente_chatwoot_id_raw\n), agente AS (\n  SELECT COALESCE(agente_chatwoot_id_raw::integer, cs_get_next_agente()) AS agente_chatwoot_id\n  FROM entrada\n)\nSELECT\n  agente_chatwoot_id,\n  CASE agente_chatwoot_id\n    WHEN {{ $('Globals CS').item.json.CHATWOOT_AGENTE_GABRIEL_ID }} THEN '{{ $('Globals CS').item.json.RD_AGENTE_GABRIEL_ID }}'\n    WHEN {{ $('Globals CS').item.json.CHATWOOT_AGENTE_YNARA_ID }} THEN '{{ $('Globals CS').item.json.RD_AGENTE_YNARA_ID }}'\n    WHEN {{ $('Globals CS').item.json.CHATWOOT_AGENTE_DANILE_ID }} THEN '{{ $('Globals CS').item.json.RD_AGENTE_DANILE_ID }}'\n    ELSE '{{ $('Globals CS').item.json.RD_AGENTE_GABRIEL_ID }}'\n  END AS agente_rd_id\nFROM agente;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -32,
+        1296
+      ],
+      "id": "2fabd28a-4c2b-46de-be35-dd1df5cdd2b3",
+      "name": "Resolve Agente",
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "RD - D0 Onboarding": {
+      "main": [
+        [
+          {
+            "node": "RD OK? - D0",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RD OK? - D0": {
+      "main": [
+        [
+          {
+            "node": "Contrato - Chatwoot - D0 Msg1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Erro - RD D0",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chatwoot - D0 Msg1": {
+      "main": [
+        [
+          {
+            "node": "Chatwoot OK? - D0",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chatwoot OK? - D0": {
+      "main": [
+        [
+          {
+            "node": "Agenda - D3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Erro - Chat D0",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agenda - D3": {
+      "main": [
+        [
+          {
+            "node": "Resultado - D0",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Erro - RD D0": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Erro - Chat D0": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors": {
+      "main": [
+        [
+          {
+            "node": "Resultado - Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quando Executado por Outro Workflow": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contrato - RD - D0 Onboarding": {
+      "main": [
+        [
+          {
+            "node": "RD - D0 Onboarding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contrato - Chatwoot - D0 Msg1": {
+      "main": [
+        [
+          {
+            "node": "Chatwoot - D0 Msg1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Valida Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Mock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mock": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Campos": {
+      "main": [
+        [
+          {
+            "node": "Resolve Agente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta Entrada Invalida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Agente": {
+      "main": [
+        [
+          {
+            "node": "Contrato - RD - D0 Onboarding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "dbad988c-5228-4029-a326-9d1e1b524e3f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "id": "QfQOFkt7DgU5NgfI",
+  "tags": []
+}

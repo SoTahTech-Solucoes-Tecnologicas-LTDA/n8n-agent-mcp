@@ -1,0 +1,23 @@
+id: 4dd072d6ad0e
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Sticky Note - Trigger
+credential_types:
+file: nodes/stickynote/sticky-note-trigger-4dd072d6ad0e.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Sticky Note - Trigger
+  lines: 4-16
+node:
+  name: Sticky Note - Trigger
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: O scheduler acorda uma vez por dia, le a agenda de marcos e transforma registros pendentes em mensagens na fila unica. O workflow ja fixa o timezone em America/Sao_Paulo e guarda um Set de snapshot para homologacao.
+connections:
+  in:
+  out:

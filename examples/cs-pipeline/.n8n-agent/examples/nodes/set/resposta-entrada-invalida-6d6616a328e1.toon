@@ -1,0 +1,37 @@
+id: 6d6616a328e1
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Resposta Entrada Invalida
+credential_types:
+file: nodes/set/resposta-entrada-invalida-6d6616a328e1.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Resposta Entrada Invalida
+  lines: 413-427
+node:
+  name: Resposta Entrada Invalida
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "deal_id": {{ JSON.stringify((null) ?? null) }},
+        "acao": "erro",
+        "pipeline_destino": {{ JSON.stringify($json.pipeline_destino) }},
+        "etapa_destino": {{ JSON.stringify($json.etapa_destino) }},
+        "tags_enviadas": {{ JSON.stringify(([]) ?? null) }},
+        "campos_custom_enviados": {{ JSON.stringify(({}) ?? null) }},
+        "fonte_execucao": "erro_validacao",
+        "mensagem_erro": {{ JSON.stringify(($json.mensagem_erro || "entrada_invalida") ?? null) }},
+        "erros_validacao": {{ JSON.stringify(($json.erros_validacao || []) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: Entrada Válida?; type: if; kind: main; from_index: 1; to_index: 0
+  out:

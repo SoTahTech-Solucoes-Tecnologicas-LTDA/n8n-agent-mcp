@@ -1,0 +1,23 @@
+id: 76bc983ed371
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+source_file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+source_node: Sticky Note - Entrada
+credential_types:
+file: nodes/stickynote/sticky-note-entrada-76bc983ed371.toon
+source:
+  workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+  file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+  node: Sticky Note - Entrada
+  lines: 4-16
+node:
+  name: Sticky Note - Entrada
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: Recebe o webhook da Hotmart e cria um contrato interno minimo. A normalizacao aqui serve apenas para centralizar as referencias do payload de entrada.
+connections:
+  in:
+  out:

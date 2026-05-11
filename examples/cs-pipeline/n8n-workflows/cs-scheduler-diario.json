@@ -1,0 +1,440 @@
+{
+  "name": "[CS Pipeline] [Scheduler] - Diario",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "O scheduler acorda uma vez por dia, le a agenda de marcos e transforma registros pendentes em mensagens na fila unica. O workflow ja fixa o timezone em America/Sao_Paulo e guarda um Set de snapshot para homologacao."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        592,
+        272
+      ],
+      "id": "77d28dc2-80cb-4412-8b9c-34f8274af0e9",
+      "name": "Sticky Note - Trigger"
+    },
+    {
+      "parameters": {
+        "content": "Cada linha valida segue para a fila principal. Registros invalidos vao para a fila de erro e o status da agenda e marcado como erro para reprocessamento consciente."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        912,
+        336
+      ],
+      "id": "05ac5a49-36b4-4740-b22b-69235287b9f1",
+      "name": "Sticky Note - Fluxo"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        400,
+        688
+      ],
+      "id": "44de3508-fa8a-46f7-98e7-134efa2b9d85",
+      "name": "Disparo Manual"
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        400,
+        496
+      ],
+      "id": "46fb33d3-d001-461a-ade3-7145f8586380",
+      "name": "Cron Diario 14h"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id,\n  evento_id::text AS evento_id,\n  email,\n  tipo_evento,\n  COALESCE(payload_evento->>'nome', NULL) AS nome,\n  COALESCE(payload_evento->>'origem', NULL) AS origem,\n  COALESCE(payload_evento->>'telefone', NULL) AS telefone,\n  NULLIF(payload_evento->>'agente_chatwoot_id', '')::integer AS agente_chatwoot_id,\n  COALESCE(NULLIF(payload_evento->>'responsavel_id', ''), NULLIF(payload_evento->>'agente_rd_id', '')) AS responsavel_id\nFROM public.cs_agenda_marcos\nWHERE status = 'pendente'\n  AND disparar_em <= CURRENT_DATE\nORDER BY disparar_em ASC, id ASC;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        624,
+        496
+      ],
+      "id": "532f6e0f-67ac-4470-8e1a-d47cb1f641b9",
+      "name": "Buscar Marcos para Publicar",
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"referencia_agenda_id\": {{ JSON.stringify(($json.id) ?? null) }},\n  \"evento_id\": {{ JSON.stringify(($json.evento_id) ?? null) }},\n  \"email\": {{ JSON.stringify(($json.email) ?? null) }},\n  \"tipo_evento\": {{ JSON.stringify(($json.tipo_evento) ?? null) }},\n  \"nome\": {{ JSON.stringify(($json.nome) ?? null) }},\n  \"origem\": {{ JSON.stringify(($json.origem) ?? null) }},\n  \"telefone\": {{ JSON.stringify(($json.telefone) ?? null) }},\n  \"agente_chatwoot_id\": {{ JSON.stringify(($json.agente_chatwoot_id) ?? null) }},\n  \"responsavel_id\": {{ JSON.stringify(($json.responsavel_id) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        800,
+        592
+      ],
+      "id": "1fcf3477-7bee-49a8-a582-5eb395a6266c",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "d8cd2fc8-2732-4d95-80ec-220b43e20cf7",
+              "leftValue": "={{ $('Normaliza Campos').item.json.evento_id }}",
+              "rightValue": "^[0-9a-fA-F-]{36}$",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "9689d72d-a130-4464-91be-28ed2588457d",
+              "leftValue": "={{ $('Normaliza Campos').item.json.email }}",
+              "rightValue": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "801a36fd-43e2-4e4e-862f-4dd3e1ec5328",
+              "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+              "rightValue": "^(onboarding_d0|onboarding_d3|onboarding_d7|onboarding_d15|onboarding_d30|onboarding_d60|ongoing_entrada|ongoing_30d|recuperacao_entrada|recuperacao_30d|reembolso_entrada)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1104,
+        592
+      ],
+      "id": "be2d91b0-1a47-442b-b96c-680b6b6f23d0",
+      "name": "Valida Campos"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_PRINCIPAL }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1296,
+        496
+      ],
+      "id": "7f546057-4296-4852-b07c-b55defcb27a4",
+      "name": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.cs_agenda_marcos\nSET status = 'publicado',\n    publicado_em = now(),\n    tentativas = tentativas + 1,\n    ultimo_erro = NULL\nWHERE id = {{ $('Normaliza Campos').item.json.referencia_agenda_id }}\nRETURNING id, status, publicado_em;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1520,
+        496
+      ],
+      "id": "7dbf195f-fadc-41ba-b42d-2a59224d075f",
+      "name": "Marcar como Publicado",
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"referencia_agenda_id\": {{ $('Normaliza Campos').item.json.referencia_agenda_id }},\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }},\n  \"email\": {{ $('Normaliza Campos').item.json.email }},\n  \"tipo_evento\": {{ $('Normaliza Campos').item.json.tipo_evento }},\n  \"workflow_origem\": \"cs-scheduler-diario\",\n  \"motivo\": \"registro_agenda_invalido\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1296,
+        688
+      ],
+      "id": "4e2fe203-6bc6-490e-9772-c068ce8136ed",
+      "name": "Normaliza Erro"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_ERROS }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1520,
+        688
+      ],
+      "id": "54e091ab-1eaa-4d0f-a471-17a1cbc1d33d",
+      "name": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.cs_agenda_marcos\nSET status = 'erro',\n    tentativas = tentativas + 1,\n    ultimo_erro = 'registro_agenda_invalido'\nWHERE id = {{ $('Normaliza Erro').item.json.referencia_agenda_id }}\nRETURNING id, status, ultimo_erro;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1744,
+        688
+      ],
+      "id": "9dec724d-3a45-436f-9709-7bc3f1aced0c",
+      "name": "Marcar Agenda como Erro",
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"id\": 17,\n  \"evento_id\": \"7c0a6230-d856-48af-9f6e-1f6f7a3ed965\",\n  \"email\": \"aluno.agendado@asimov.academy\",\n  \"tipo_evento\": \"onboarding_d3\",\n  \"nome\": \"Aluno Agendado\",\n  \"origem\": \"scheduler_diario\",\n  \"telefone\": null\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        624,
+        688
+      ],
+      "id": "c6482996-db5b-4294-92f6-a9d0fe9d5f66",
+      "name": "Teste - Snapshot Buscar Marcos"
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        944,
+        592
+      ],
+      "id": "2b75ff55-edcd-442e-ab6f-84582b443c47",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Disparo Manual": {
+      "main": [
+        [
+          {
+            "node": "Teste - Snapshot Buscar Marcos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cron Diario 14h": {
+      "main": [
+        [
+          {
+            "node": "Buscar Marcos para Publicar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Marcos para Publicar": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Campos": {
+      "main": [
+        [
+          {
+            "node": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normaliza Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - OK - cs_eventos_pipeline_de_sucesso": {
+      "main": [
+        [
+          {
+            "node": "Marcar como Publicado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar como Publicado": {
+      "main": [
+        []
+      ]
+    },
+    "Normaliza Erro": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors": {
+      "main": [
+        [
+          {
+            "node": "Marcar Agenda como Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar Agenda como Erro": {
+      "main": [
+        []
+      ]
+    },
+    "Teste - Snapshot Buscar Marcos": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Valida Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "1c9dc00d-d4d8-40d2-a8bf-40c1a42798f6",
+  "id": "C8nhHdtKldbcnOCP",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "tags": []
+}

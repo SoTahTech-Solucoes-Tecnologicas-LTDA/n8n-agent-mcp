@@ -1,0 +1,37 @@
+id: 8a94586841ea
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Teste - Snapshot [RD] Criar Deal
+credential_types:
+file: nodes/set/teste-snapshot-rd-criar-deal-8a94586841ea.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Teste - Snapshot [RD] Criar Deal
+  lines: 454-468
+node:
+  name: Teste - Snapshot [RD] Criar Deal
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      {
+        "email": "teste.funil1.d0@asimov.academy",
+        "nome": "Aluno D0 Teste",
+        "pipeline_destino": "693861de2c4aaa0015bfaa54",
+        "etapa_destino": "693861de2c4aaa0015bfaa56",
+        "tags": [],
+        "campos_custom": {
+          "status_automacao": "onboarding_d0"
+        },
+        "responsavel_id": "696f854a58b4a20013dff220"
+      }
+    options:
+connections:
+  in:
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

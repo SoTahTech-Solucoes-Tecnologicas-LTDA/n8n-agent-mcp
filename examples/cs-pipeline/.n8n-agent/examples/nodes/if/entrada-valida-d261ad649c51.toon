@@ -1,0 +1,42 @@
+id: d261ad649c51
+node_type: if
+full_type: n8n-nodes-base.if
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Entrada Válida?
+credential_types:
+file: nodes/if/entrada-valida-d261ad649c51.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Entrada Válida?
+  lines: 58-91
+node:
+  name: Entrada Válida?
+  type: if
+  full_type: n8n-nodes-base.if
+  typeVersion: 2.3
+  parameters:
+    conditions:
+      options:
+        caseSensitive: true
+        leftValue: ""
+        typeValidation: strict
+        version: 3
+      conditions:
+        -
+          id: entrada-valida
+          leftValue: ={{ $json.entrada_valida }}
+          rightValue: ""
+          operator:
+            type: boolean
+            operation: true
+            singleValue: true
+      combinator: and
+    options:
+connections:
+  in:
+    - node: Valida Campos; type: code; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: [RD] Buscar Contato; type: httpRequest; kind: main; from_index: 0; to_index: 0
+    - node: Resposta Entrada Invalida; type: set; kind: main; from_index: 1; to_index: 0

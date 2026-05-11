@@ -1,0 +1,107 @@
+# Sync Cloud e Versionamento
+
+Use este contexto quando a tarefa envolver pull, push, diff, create ou organização local de workflows.
+
+## Decisão padrão
+
+Use `n8n-agent cloud/*` como motor principal. Ele usa a API pública `/api/v1` do n8n e trabalha direto com JSON.
+
+`n8nac` pode ser útil para schema/test-plan em fluxos TypeScript, mas não é dependência obrigatória deste kit.
+
+## Onde workflows ficam
+
+O diretório vem de `n8n-agent.json`:
+
+```json
+{
+  "workflowsDir": "workflows"
+}
+```
+
+Se não existir config, o default atual é `n8n-workflows`.
+
+Nome local padrão:
+
+```text
+Workflow Name -> workflow-name.json
+```
+
+Regras: minúsculo, sem caracteres especiais, espaços como `-`. Se houver colisão entre workflows remotos, acrescentar prefixo do ID remoto.
+
+## Pastas da nuvem
+
+A API pública do n8n não expõe folders. Não tente criar ou mover pastas por API key.
+
+Para organização local, use:
+
+- `sync.layout = "flat"`
+- `sync.layout = "by_tag"`
+- `sync.layout = "by_profile"`
+- `sync.pathRules` por regex de nome
+
+Para escopo remoto por projeto, use `.n8n-agent/cloud-scope.json`:
+
+```json
+{
+  "mode": "manifest",
+  "tags": ["Projeto X"],
+  "nameRegex": "^\\[Projeto X\\]",
+  "workflowIds": [],
+  "includeInactive": true
+}
+```
+
+Use `--scope` em operações em massa. Sem `--scope`, a CLI deixa explícito que está consultando `all_remote`.
+
+## Fluxo antes de editar
+
+```bash
+n8n-agent cloud status --scope --profile prod
+n8n-agent cloud diff <workflow-id> --profile prod
+```
+
+Se remoto estiver mais novo, pergunte antes de pull.
+
+## Modo local-only
+
+Quando o usuário pedir para trabalhar só com o estado local, bloqueie cloud:
+
+```bash
+n8n-agent project mode local-only --reason "trabalho local divergente do remoto"
+```
+
+Enquanto ativo, comandos `n8n-agent cloud/*` falham antes de consultar a API. Para liberar:
+
+```bash
+n8n-agent project mode cloud-ok
+```
+
+Use `--allow-cloud` apenas em uma chamada específica quando o usuário pedir explicitamente consulta ou sync remoto.
+
+## Fluxo de edição
+
+```bash
+n8n-agent local index workflows/<workflow>.json
+n8n-agent local get-node workflows/<workflow>.json --name "<node>"
+n8n-agent local edit-node workflows/<workflow>.json --name "<node>" --set parameters.foo=bar
+n8n-agent local edit-node workflows/<workflow>.json --name "<node>" --set parameters.foo=bar --apply
+n8n-agent local validate workflows/<workflow>.json
+```
+
+## Publicação
+
+```bash
+n8n-agent cloud push workflows/<workflow>.json --profile prod
+```
+
+Não ative workflow sem pedido explícito.
+
+## Estado local
+
+O kit mantém estado por profile em:
+
+```text
+.n8n-agent/state/<profile>.json
+```
+
+Esse arquivo ajuda a mapear workflow remoto para arquivo local sem depender só do `id` dentro do JSON. Não versionar.

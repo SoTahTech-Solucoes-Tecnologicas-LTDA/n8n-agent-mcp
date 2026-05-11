@@ -1,0 +1,44 @@
+id: 4b420281d0b9
+node_type: httpRequest
+full_type: n8n-nodes-base.httpRequest
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: [RD] Buscar Negociação
+credential_types:
+  - oAuth2Api
+file: nodes/httprequest/rd-buscar-negociacao-4b420281d0b9.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: [RD] Buscar Negociação
+  lines: 558-609
+node:
+  name: [RD] Buscar Negociação
+  type: httpRequest
+  full_type: n8n-nodes-base.httpRequest
+  typeVersion: 4.2
+  parameters:
+    url: =https://api.rd.services/crm/v2/deals
+    authentication: genericCredentialType
+    genericAuthType: oAuth2Api
+    sendQuery: true
+    queryParameters:
+      parameters:
+        - name: filter; value: =contact_id:{{ $json.id_contato_rdcrm }}
+        - name: page[number]; value: 1
+        - name: page[size]; value: 25
+    sendHeaders: true
+    headerParameters:
+      parameters:
+        - name: Content-Type; value: application/json
+        - name: accept; value: application/json
+    options:
+  credentials:
+    oAuth2Api:
+      id: <oAuth2Api-credential-id>
+      name: <oAuth2Api-credential-name>
+connections:
+  in:
+    - node: Campos Contato CRM; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Seleciona Negociação CS; type: code; kind: main; from_index: 0; to_index: 0

@@ -1,0 +1,464 @@
+{
+  "name": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Recebe o webhook da Hotmart e cria um contrato interno minimo. A normalizacao aqui serve apenas para centralizar as referencias do payload de entrada."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -384,
+        336
+      ],
+      "id": "d34ffd03-7d8d-476f-ae7d-37d8002aa076",
+      "name": "Sticky Note - Entrada"
+    },
+    {
+      "parameters": {
+        "content": "Depois da validacao, o workflow registra idempotencia e publica o evento na fila principal. Payload invalido vai para a fila de erro e evento duplicado para sem efeito colateral."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        80,
+        432
+      ],
+      "id": "6971c38b-42b4-4176-8a09-a1f2f8a91395",
+      "name": "Sticky Note - Fluxo"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "56638dc8-2f28-4405-8d1a-c78198833f28",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -224,
+        720
+      ],
+      "id": "57c974a5-08c2-4202-9e08-f31cd6d261e3",
+      "name": "Webhook - Compra Aprovada",
+      "webhookId": "56638dc8-2f28-4405-8d1a-c78198833f28"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -448,
+        528
+      ],
+      "id": "e03130f5-2aea-45be-a572-37536930acaa",
+      "name": "Disparo Manual - Teste"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"headers\": {\n    \"content-type\": \"application/json\"\n  },\n  \"body\": {\n    \"data\": {\n      \"product\": {\n        \"name\": \"Formacao Engenheiro de Agentes de IA\",\n        \"id\": 6380300\n      },\n      \"purchase\": {\n        \"transaction\": \"HP0345241525\",\n        \"status\": \"APPROVED\"\n      },\n      \"buyer\": {\n        \"name\": \"Mariana Coelho\",\n        \"first_name\": \"Mariana\",\n        \"checkout_phone\": \"41991036555\",\n        \"email\": \"marianametas@gmail.com\"\n      }\n    },\n    \"id\": \"8f5def0c-0e3c-4e96-a28c-c22150b01b46\",\n    \"event\": \"PURCHASE_APPROVED\",\n    \"version\": \"2.0.0\"\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -224,
+        528
+      ],
+      "id": "06ac10cc-14a6-4ecc-adec-7cdf74ec37e4",
+      "name": "Teste - Payload Compra Aprovada"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ JSON.stringify(($json.body.id) ?? null) }},\n  \"email\": {{ JSON.stringify(($json.body.data.buyer.email) ?? null) }},\n  \"nome\": {{ JSON.stringify(($json.body.data.buyer.name || $json.body.data.buyer.first_name || null) ?? null) }},\n  \"telefone\": {{ JSON.stringify(($json.body.data.buyer.checkout_phone) ?? null) }},\n  \"origem\": \"hotmart_purchase_approved\",\n  \"tipo_evento\": \"onboarding_d0\",\n  \"evento_hotmart\": {{ JSON.stringify(($json.body.event) ?? null) }},\n  \"payload_original\": {{ JSON.stringify(($json.body) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        0,
+        624
+      ],
+      "id": "756a8b7f-5965-40a2-93e6-14045f492454",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6b2797ca-d963-459e-84f0-22940f0d0b3b",
+              "leftValue": "={{ $('Normaliza Campos').item.json.evento_id }}",
+              "rightValue": "^[0-9a-fA-F-]{36}$",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "6f75ceaf-c31f-4676-b1e5-25041a3c525d",
+              "leftValue": "={{ $('Normaliza Campos').item.json.email }}",
+              "rightValue": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "50c0bc7c-e41f-49ff-8da8-1ca12a80cb50",
+              "leftValue": "={{ $('Normaliza Campos').item.json.evento_hotmart }}",
+              "rightValue": "PURCHASE_APPROVED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        288,
+        624
+      ],
+      "id": "a6b7680b-c916-4b9b-a7cb-42c58ebf6796",
+      "name": "Valida Campos"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.cs_eventos_processados (\n  evento_id,\n  email,\n  origem,\n  tipo_evento,\n  payload_original\n) VALUES (\n  '{{ $('Normaliza Campos').item.json.evento_id }}'::uuid,\n  '{{ $('Normaliza Campos').item.json.email.replace(/'/g, \"''\") }}',\n  '{{ $('Normaliza Campos').item.json.origem.replace(/'/g, \"''\") }}',\n  '{{ $('Normaliza Campos').item.json.tipo_evento.replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($('Normaliza Campos').item.json.payload_original).replace(/'/g, \"''\") }}'::jsonb\n)\nON CONFLICT (evento_id) DO NOTHING\nRETURNING evento_id::text AS evento_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        496,
+        544
+      ],
+      "id": "7cd0dffd-77d6-4c58-a2c4-26eb21b6919e",
+      "name": "Registra Idempotencia",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "cfQlqSudMxWahC1D",
+          "name": "Postgres - Digital Ocean - database01 - n8n_data"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6d4e514a-0b76-4cb4-a5fe-fdb8d720fab2",
+              "leftValue": "={{ $json.evento_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        736,
+        544
+      ],
+      "id": "2c01a79f-c9d9-4c1c-ab2c-ac493950f65a",
+      "name": "Evento Novo?"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }},\n  \"email\": {{ $('Normaliza Campos').item.json.email }},\n  \"tipo_evento\": {{ $('Normaliza Campos').item.json.tipo_evento }},\n  \"nome\": {{ $('Normaliza Campos').item.json.nome }},\n  \"telefone\": {{ $('Normaliza Campos').item.json.telefone }},\n  \"origem\": {{ $('Normaliza Campos').item.json.origem }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        960,
+        448
+      ],
+      "id": "94133906-509b-46d3-a989-ca252577cca5",
+      "name": "Contrato da Fila"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_PRINCIPAL }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1184,
+        448
+      ],
+      "id": "da9cebc7-6863-42f4-a54b-d357a008620f",
+      "name": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"status\": \"duplicado_descartado\",\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        960,
+        640
+      ],
+      "id": "e13c14b3-2c82-4624-8187-cbbfc0365de9",
+      "name": "Resultado - Duplicado"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }},\n  \"email\": {{ $('Normaliza Campos').item.json.email }},\n  \"tipo_evento\": {{ $('Normaliza Campos').item.json.tipo_evento }},\n  \"workflow_origem\": \"cs-pipeline-hotmart-webhook-compra-aprovada\",\n  \"motivo\": \"payload_invalido\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        496,
+        720
+      ],
+      "id": "6808180c-d294-430a-bb3b-d540dc9f6597",
+      "name": "Normaliza Erro"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_ERROS }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        720
+      ],
+      "id": "3ba4c3fc-a38b-42da-9728-4b71c85e7024",
+      "name": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        144,
+        624
+      ],
+      "id": "502ae94c-8e2b-4e3f-af43-c9838fd6b49d",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Compra Aprovada": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disparo Manual - Teste": {
+      "main": [
+        [
+          {
+            "node": "Teste - Payload Compra Aprovada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Payload Compra Aprovada": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Campos": {
+      "main": [
+        [
+          {
+            "node": "Registra Idempotencia",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normaliza Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registra Idempotencia": {
+      "main": [
+        [
+          {
+            "node": "Evento Novo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evento Novo?": {
+      "main": [
+        [
+          {
+            "node": "Contrato da Fila",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resultado - Duplicado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contrato da Fila": {
+      "main": [
+        [
+          {
+            "node": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - OK - cs_eventos_pipeline_de_sucesso": {
+      "main": [
+        []
+      ]
+    },
+    "Normaliza Erro": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Valida Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b1281212-bc18-44c5-b841-1656dbac1e20",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "id": "Rom9915HxcfDm6JH",
+  "tags": []
+}

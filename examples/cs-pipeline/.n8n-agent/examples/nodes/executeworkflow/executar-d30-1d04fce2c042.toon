@@ -1,0 +1,26 @@
+id: 1d04fce2c042
+node_type: executeWorkflow
+full_type: n8n-nodes-base.executeWorkflow
+source_workflow: [CS Pipeline] [Funil 1] - Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json
+source_node: Executar D30
+credential_types:
+file: nodes/executeworkflow/executar-d30-1d04fce2c042.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json
+  node: Executar D30
+  lines: 338-353
+node:
+  name: Executar D30
+  type: executeWorkflow
+  full_type: n8n-nodes-base.executeWorkflow
+  typeVersion: 1
+  parameters:
+    workflowId: ={{ $('Globals CS').item.json.WF_ID_FUNIL_1_D30 }}
+    options:
+      waitForSubWorkflow: true
+connections:
+  in:
+    - node: Roteador por Marco; type: switch; kind: main; from_index: 4; to_index: 0
+  out:

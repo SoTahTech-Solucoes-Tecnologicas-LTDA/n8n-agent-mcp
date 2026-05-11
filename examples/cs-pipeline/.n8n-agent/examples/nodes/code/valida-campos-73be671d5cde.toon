@@ -1,0 +1,80 @@
+id: 73be671d5cde
+node_type: code
+full_type: n8n-nodes-base.code
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Valida Campos
+credential_types:
+file: nodes/code/valida-campos-73be671d5cde.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Valida Campos
+  lines: 657-669
+node:
+  name: Valida Campos
+  type: code
+  full_type: n8n-nodes-base.code
+  typeVersion: 2
+  parameters:
+    jsCode: |
+      const entrada = $('Normaliza Campos').first().json;
+      const g = $('Globals CS').first().json;
+      const erros = [];
+      
+      const email = entrada.email;
+      const pipeline = entrada.pipeline_destino;
+      const etapa = entrada.etapa_destino;
+      
+      if (typeof email !== 'string' || !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
+        erros.push('email_invalido');
+      }
+      
+      if (!pipeline) {
+        erros.push('pipeline_destino_obrigatorio');
+      }
+      
+      if (!etapa) {
+        erros.push('etapa_destino_obrigatoria');
+      }
+      
+      if (!Array.isArray(entrada.tags)) {
+        erros.push('tags_deve_ser_array');
+      }
+      
+      if (!entrada.campos_custom || typeof entrada.campos_custom !== 'object' || Array.isArray(entrada.campos_custom)) {
+        erros.push('campos_custom_deve_ser_objeto');
+      }
+      
+      const semTodo = (valor) => valor && !String(valor).startsWith('TODO_');
+      const paresPermitidos = {};
+      
+      const adiciona = (pipelineId, stageIds) => {
+        if (semTodo(pipelineId)) {
+          const stages = stageIds.filter(semTodo);
+          if (stages.length > 0) paresPermitidos[pipelineId] = stages;
+        }
+      };
+      
+      adiciona(g.RD_PIPELINE_ONBOARDING, [g.RD_STAGE_ONBOARDING, g.RD_STAGE_ADOCAO]);
+      adiciona(g.RD_PIPELINE_ONGOING, [g.RD_STAGE_ONGOING_BASE]);
+      adiciona(g.RD_PIPELINE_RECUPERACAO, [g.RD_STAGE_RECUPERACAO_BASE, g.RD_STAGE_ALUNOS_PERDIDOS]);
+      adiciona(g.RD_PIPELINE_REEMBOLSO_CANCELAMENTO, [g.RD_STAGE_REEMBOLSO_ENTRADA]);
+      
+      const etapasPermitidas = paresPermitidos[pipeline] || [];
+      if (pipeline && etapa && !etapasPermitidas.includes(etapa)) {
+        erros.push('pipeline_etapa_incompativel');
+      }
+      
+      return {
+        ...entrada,
+        entrada_valida: erros.length === 0,
+        erros_validacao: erros,
+        mensagem_erro: erros[0] ?? null,
+        etapas_permitidas_pipeline_destino: etapasPermitidas,
+      };
+connections:
+  in:
+    - node: Globals CS; type: globalConstants; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Entrada Válida?; type: if; kind: main; from_index: 0; to_index: 0

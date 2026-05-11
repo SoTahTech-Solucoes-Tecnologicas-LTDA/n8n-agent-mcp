@@ -1,0 +1,44 @@
+[project]
+name = "n8n-agent-tools"
+version = "0.1.0"
+description = "Global CLI and MCP tools for token-efficient n8n workflow work."
+requires-python = ">=3.11"
+dependencies = [
+  "requests>=2.31",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+]
+
+[project.scripts]
+n8n-agent = "n8n_agent.cli:main"
+n8n-agent-mcp = "mcp_server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = [
+  "common",
+  "n8n_agent",
+  "n8n_agent.templates",
+  "n8n_agent.templates.context",
+  "n8n_cloud",
+  "n8n_examples",
+  "n8n_local",
+  "n8n_project",
+  "paths",
+  "prompts",
+]
+py-modules = ["mcp_server"]
+
+[tool.setuptools.package-dir]
+"" = "tools"
+prompts = "prompts"
+
+[tool.setuptools.package-data]
+n8n_agent = ["templates/context/*.md"]
+prompts = ["*.md"]

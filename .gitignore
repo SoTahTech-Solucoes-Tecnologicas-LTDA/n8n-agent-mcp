@@ -1,0 +1,36 @@
+# Python / build
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+
+# Local credentials / overrides
+.env
+*.local.json
+n8n-agent.local.json
+tools/.env
+tools/exclude.toml
+**/env.json
+!**/env.example.json
+**/n8nac-config.json
+
+# Agent/runtime state
+.n8n-agent/state/
+.n8n-agent/tmp/
+.n8n-agent/mode.json
+**/.n8n-agent/state/
+**/.n8n-agent/tmp/
+**/.n8n-agent/mode.json
+
+# Tool/runtime outputs
+playwright-report/
+test-results/
+.pytest_cache/
+
+# OS/editor
+.DS_Store
+.claude/
+.idea/
+.vscode/

@@ -1,0 +1,24 @@
+id: 16f257e327dd
+node_type: executeWorkflowTrigger
+full_type: n8n-nodes-base.executeWorkflowTrigger
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Quando Executado por Outro Workflow
+credential_types:
+file: nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-16f257e327dd.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Quando Executado por Outro Workflow
+  lines: 34-46
+node:
+  name: Quando Executado por Outro Workflow
+  type: executeWorkflowTrigger
+  full_type: n8n-nodes-base.executeWorkflowTrigger
+  typeVersion: 1.1
+  parameters:
+    inputSource: passthrough
+connections:
+  in:
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

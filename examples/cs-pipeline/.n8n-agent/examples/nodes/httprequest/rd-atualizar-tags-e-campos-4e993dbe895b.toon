@@ -1,0 +1,49 @@
+id: 4e993dbe895b
+node_type: httpRequest
+full_type: n8n-nodes-base.httpRequest
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: [RD] Atualizar Tags e Campos
+credential_types:
+  - oAuth2Api
+file: nodes/httprequest/rd-atualizar-tags-e-campos-4e993dbe895b.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: [RD] Atualizar Tags e Campos
+  lines: 361-397
+node:
+  name: [RD] Atualizar Tags e Campos
+  type: httpRequest
+  full_type: n8n-nodes-base.httpRequest
+  typeVersion: 4.2
+  parameters:
+    method: PUT
+    url: =https://api.rd.services/crm/v2/deals/{{ $('Operacao Base').item.json.deal_id }}
+    authentication: genericCredentialType
+    genericAuthType: oAuth2Api
+    sendHeaders: true
+    headerParameters:
+      parameters:
+        - name: Content-Type; value: application/json
+    sendBody: true
+    specifyBody: json
+    jsonBody: |
+      ={
+        "data": {
+          "tags": {{ $('Normaliza Campos').item.json.tags.toJsonString() }},
+          "custom_fields": {{ $('Normaliza Campos').item.json.campos_custom.toJsonString() }}
+        }
+      }
+    options:
+  credentials:
+    oAuth2Api:
+      id: <oAuth2Api-credential-id>
+      name: <oAuth2Api-credential-name>
+  retryOnFail: true
+  maxTries: 5
+connections:
+  in:
+    - node: Tem Tags ou Campos?; type: if; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Resposta Final; type: set; kind: main; from_index: 0; to_index: 0

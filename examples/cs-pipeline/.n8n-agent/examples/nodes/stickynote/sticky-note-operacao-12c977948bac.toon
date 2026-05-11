@@ -1,0 +1,23 @@
+id: 12c977948bac
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Sticky Note - Operacao
+credential_types:
+file: nodes/stickynote/sticky-note-operacao-12c977948bac.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Sticky Note - Operacao
+  lines: 17-29
+node:
+  name: Sticky Note - Operacao
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: Nada de mock em runtime. O subworkflow usa nodes reais no fluxo principal e snapshots em Set separados para homologacao.
+connections:
+  in:
+  out:

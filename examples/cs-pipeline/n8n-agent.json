@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "cs-pipeline-reference",
+  "id": "cs-pipeline-reference",
+  "activeProfile": "prod",
+  "workflowsDir": "n8n-workflows",
+  "prompts": {
+    "master": "../../prompts/PROMPT_INICIAL_N8N_AGENTE.md",
+    "contextFiles": [
+      "context/n8n-agent/*.md",
+      "context/*.md"
+    ]
+  },
+  "examples": {
+    "dir": ".n8n-agent/examples"
+  },
+  "sync": {
+    "layout": "flat",
+    "pathRules": [
+      {
+        "match": "Funil 1",
+        "path": "cs-pipeline-de-sucesso-do-cliente-funil-1"
+      }
+    ]
+  },
+  "profiles": {
+    "prod": {
+      "host": "https://n8n.example.com",
+      "apiKeyEnv": "N8N_API_KEY"
+    }
+  }
+}

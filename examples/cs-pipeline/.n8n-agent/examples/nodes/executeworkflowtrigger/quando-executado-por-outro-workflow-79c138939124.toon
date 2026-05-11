@@ -1,0 +1,24 @@
+id: 79c138939124
+node_type: executeWorkflowTrigger
+full_type: n8n-nodes-base.executeWorkflowTrigger
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Quando Executado por Outro Workflow
+credential_types:
+file: nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-79c138939124.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Quando Executado por Outro Workflow
+  lines: 30-42
+node:
+  name: Quando Executado por Outro Workflow
+  type: executeWorkflowTrigger
+  full_type: n8n-nodes-base.executeWorkflowTrigger
+  typeVersion: 1.1
+  parameters:
+    inputSource: passthrough
+connections:
+  in:
+  out:
+    - node: Normaliza Campos; type: set; kind: main; from_index: 0; to_index: 0

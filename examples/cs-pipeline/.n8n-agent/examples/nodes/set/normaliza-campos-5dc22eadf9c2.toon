@@ -1,0 +1,37 @@
+id: 5dc22eadf9c2
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Normaliza Campos
+credential_types:
+file: nodes/set/normaliza-campos-5dc22eadf9c2.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Normaliza Campos
+  lines: 430-444
+node:
+  name: Normaliza Campos
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "x-delivery-count": {{ $json.properties.headers['x-delivery-count'] ?? null }},
+        "evento_id": {{ $json.content.evento_id }},
+        "email": {{ $json.content.email }},
+        "tipo_evento": {{ $json.content.tipo_evento }},
+        "nome": {{ $json.content.nome }},
+        "telefone": {{ $json.content.telefone }},
+        "origem": {{ $json.content.origem }}
+      }
+    options:
+connections:
+  in:
+    - node: Fila cs_eventos_pipeline_de_sucesso; type: rabbitmqTrigger; kind: main; from_index: 0; to_index: 0
+    - node: Mock; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Globals CS; type: globalConstants; kind: main; from_index: 0; to_index: 0

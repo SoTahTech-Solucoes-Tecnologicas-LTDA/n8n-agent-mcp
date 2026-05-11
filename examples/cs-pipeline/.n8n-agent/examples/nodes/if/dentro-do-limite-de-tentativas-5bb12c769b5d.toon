@@ -1,0 +1,49 @@
+id: 5bb12c769b5d
+node_type: if
+full_type: n8n-nodes-base.if
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Dentro do Limite de Tentativas?
+credential_types:
+file: nodes/if/dentro-do-limite-de-tentativas-5bb12c769b5d.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Dentro do Limite de Tentativas?
+  lines: 50-92
+node:
+  name: Dentro do Limite de Tentativas?
+  type: if
+  full_type: n8n-nodes-base.if
+  typeVersion: 2.2
+  parameters:
+    conditions:
+      options:
+        caseSensitive: true
+        leftValue: ""
+        typeValidation: strict
+        version: 2
+      conditions:
+        -
+          id: <redacted>
+          leftValue: ={{ $('Normaliza Campos').item.json["x-delivery-count"] }}
+          rightValue: 2
+          operator:
+            type: number
+            operation: lte
+        -
+          id: <redacted>
+          leftValue: ={{ $('Normaliza Campos').item.json["x-delivery-count"] }}
+          rightValue: ""
+          operator:
+            type: number
+            operation: notExists
+            singleValue: true
+      combinator: or
+    options:
+connections:
+  in:
+    - node: Globals CS; type: globalConstants; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Valida Contrato; type: if; kind: main; from_index: 0; to_index: 0
+    - node: Normaliza Erro; type: set; kind: main; from_index: 1; to_index: 0

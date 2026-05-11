@@ -1,0 +1,1349 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "id": "bc76b478616b",
+      "node_type": "code",
+      "full_type": "n8n-nodes-base.code",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Seleciona Negociação CS",
+      "credential_types": [],
+      "file": "nodes/code/seleciona-negociacao-cs-bc76b478616b.toon"
+    },
+    {
+      "id": "73be671d5cde",
+      "node_type": "code",
+      "full_type": "n8n-nodes-base.code",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/code/valida-campos-73be671d5cde.toon"
+    },
+    {
+      "id": "4a26bf107ee4",
+      "node_type": "cron",
+      "full_type": "n8n-nodes-base.cron",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Cron Diario 14h",
+      "credential_types": [],
+      "file": "nodes/cron/cron-diario-14h-4a26bf107ee4.toon"
+    },
+    {
+      "id": "ed511b991156",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Executar Funil 1",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-funil-1-ed511b991156.toon"
+    },
+    {
+      "id": "cc4564c80675",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Executar Funil 2",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-funil-2-cc4564c80675.toon"
+    },
+    {
+      "id": "325b1dafff24",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Executar Funil 3",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-funil-3-325b1dafff24.toon"
+    },
+    {
+      "id": "62f93e990ce6",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Executar Funil 4",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-funil-4-62f93e990ce6.toon"
+    },
+    {
+      "id": "1b93098473ec",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Chatwoot - D0 Msg1",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/chatwoot-d0-msg1-1b93098473ec.toon"
+    },
+    {
+      "id": "c348a0c3db2e",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "RD - D0 Onboarding",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/rd-d0-onboarding-c348a0c3db2e.toon"
+    },
+    {
+      "id": "5b91429f8540",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D0",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d0-5b91429f8540.toon"
+    },
+    {
+      "id": "bf034a34d910",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D15",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d15-bf034a34d910.toon"
+    },
+    {
+      "id": "3f976a7c05b8",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D3",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d3-3f976a7c05b8.toon"
+    },
+    {
+      "id": "1d04fce2c042",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D30",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d30-1d04fce2c042.toon"
+    },
+    {
+      "id": "859a3d4fba77",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D60",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d60-859a3d4fba77.toon"
+    },
+    {
+      "id": "a0f895f21748",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Executar D7",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/executar-d7-a0f895f21748.toon"
+    },
+    {
+      "id": "0eed347e6d7c",
+      "node_type": "executeWorkflow",
+      "full_type": "n8n-nodes-base.executeWorkflow",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Call '[WP Hub] Authentication'",
+      "credential_types": [],
+      "file": "nodes/executeworkflow/call-wp-hub-authentication-0eed347e6d7c.toon"
+    },
+    {
+      "id": "16f257e327dd",
+      "node_type": "executeWorkflowTrigger",
+      "full_type": "n8n-nodes-base.executeWorkflowTrigger",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Quando Executado por Outro Workflow",
+      "credential_types": [],
+      "file": "nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-16f257e327dd.toon"
+    },
+    {
+      "id": "3cff04655164",
+      "node_type": "executeWorkflowTrigger",
+      "full_type": "n8n-nodes-base.executeWorkflowTrigger",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Quando Executado por Outro Workflow",
+      "credential_types": [],
+      "file": "nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-3cff04655164.toon"
+    },
+    {
+      "id": "7647ba624973",
+      "node_type": "executeWorkflowTrigger",
+      "full_type": "n8n-nodes-base.executeWorkflowTrigger",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Quando Executado por Outro Workflow",
+      "credential_types": [],
+      "file": "nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-7647ba624973.toon"
+    },
+    {
+      "id": "79c138939124",
+      "node_type": "executeWorkflowTrigger",
+      "full_type": "n8n-nodes-base.executeWorkflowTrigger",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Quando Executado por Outro Workflow",
+      "credential_types": [],
+      "file": "nodes/executeworkflowtrigger/quando-executado-por-outro-workflow-79c138939124.toon"
+    },
+    {
+      "id": "a84708ee2ccc",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-a84708ee2ccc.toon"
+    },
+    {
+      "id": "15c29c653e0e",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-15c29c653e0e.toon"
+    },
+    {
+      "id": "c7addabd5997",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-c7addabd5997.toon"
+    },
+    {
+      "id": "bf85387f7fc7",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-bf85387f7fc7.toon"
+    },
+    {
+      "id": "00722fb521c0",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-00722fb521c0.toon"
+    },
+    {
+      "id": "28259beab87e",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-28259beab87e.toon"
+    },
+    {
+      "id": "6b233e3fae70",
+      "node_type": "globalConstants",
+      "full_type": "n8n-nodes-globals.globalConstants",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Globals CS",
+      "credential_types": [
+        "globalConstantsApi"
+      ],
+      "file": "nodes/globalconstants/globals-cs-6b233e3fae70.toon"
+    },
+    {
+      "id": "25e9b40e936f",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "[Hub] Buscar Aluno",
+      "credential_types": [],
+      "file": "nodes/httprequest/hub-buscar-aluno-25e9b40e936f.toon"
+    },
+    {
+      "id": "4e993dbe895b",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Atualizar Tags e Campos",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-atualizar-tags-e-campos-4e993dbe895b.toon"
+    },
+    {
+      "id": "2f636484245b",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Buscar Contato",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-buscar-contato-2f636484245b.toon"
+    },
+    {
+      "id": "4b420281d0b9",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Buscar Negociação",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-buscar-negociacao-4b420281d0b9.toon"
+    },
+    {
+      "id": "379a5e5e2403",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Criar Contato",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-criar-contato-379a5e5e2403.toon"
+    },
+    {
+      "id": "db28b3c7d3fe",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Criar Deal",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-criar-deal-db28b3c7d3fe.toon"
+    },
+    {
+      "id": "bebbeb5289f8",
+      "node_type": "httpRequest",
+      "full_type": "n8n-nodes-base.httpRequest",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "[RD] Mover Deal",
+      "credential_types": [
+        "oAuth2Api"
+      ],
+      "file": "nodes/httprequest/rd-mover-deal-bebbeb5289f8.toon"
+    },
+    {
+      "id": "5bb12c769b5d",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Dentro do Limite de Tentativas?",
+      "credential_types": [],
+      "file": "nodes/if/dentro-do-limite-de-tentativas-5bb12c769b5d.toon"
+    },
+    {
+      "id": "661e55848a59",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Valida Contrato",
+      "credential_types": [],
+      "file": "nodes/if/valida-contrato-661e55848a59.toon"
+    },
+    {
+      "id": "0beb972d647f",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Chatwoot OK? - D0",
+      "credential_types": [],
+      "file": "nodes/if/chatwoot-ok-d0-0beb972d647f.toon"
+    },
+    {
+      "id": "9f0ddf15ff6d",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "RD OK? - D0",
+      "credential_types": [],
+      "file": "nodes/if/rd-ok-d0-9f0ddf15ff6d.toon"
+    },
+    {
+      "id": "a4b98218040a",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/if/valida-campos-a4b98218040a.toon"
+    },
+    {
+      "id": "2944ee8b617c",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/if/valida-campos-2944ee8b617c.toon"
+    },
+    {
+      "id": "8db157ad93b3",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/if/valida-campos-8db157ad93b3.toon"
+    },
+    {
+      "id": "f494dd9711cb",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Evento Novo?",
+      "credential_types": [],
+      "file": "nodes/if/evento-novo-f494dd9711cb.toon"
+    },
+    {
+      "id": "567a1fddef35",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/if/valida-campos-567a1fddef35.toon"
+    },
+    {
+      "id": "0ef2f43e0cf5",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Valida Campos",
+      "credential_types": [],
+      "file": "nodes/if/valida-campos-0ef2f43e0cf5.toon"
+    },
+    {
+      "id": "daee64f94398",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Contato Localizado?",
+      "credential_types": [],
+      "file": "nodes/if/contato-localizado-daee64f94398.toon"
+    },
+    {
+      "id": "d261ad649c51",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Entrada Válida?",
+      "credential_types": [],
+      "file": "nodes/if/entrada-valida-d261ad649c51.toon"
+    },
+    {
+      "id": "2eedbbc624c2",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Mesma Etapa?",
+      "credential_types": [],
+      "file": "nodes/if/mesma-etapa-2eedbbc624c2.toon"
+    },
+    {
+      "id": "3ab7b9a15335",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Negociação Localizada?",
+      "credential_types": [],
+      "file": "nodes/if/negociacao-localizada-3ab7b9a15335.toon"
+    },
+    {
+      "id": "c4991a3ba59b",
+      "node_type": "if",
+      "full_type": "n8n-nodes-base.if",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Tem Tags ou Campos?",
+      "credential_types": [],
+      "file": "nodes/if/tem-tags-ou-campos-c4991a3ba59b.toon"
+    },
+    {
+      "id": "084474728ecc",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "When clicking ‘Execute workflow’",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/when-clicking-execute-workflow-084474728ecc.toon"
+    },
+    {
+      "id": "7aaf69d6b1ba",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "When clicking ‘Execute workflow’",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/when-clicking-execute-workflow-7aaf69d6b1ba.toon"
+    },
+    {
+      "id": "dc5533025ecf",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Disparo Manual - Entrada D0",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/disparo-manual-entrada-d0-dc5533025ecf.toon"
+    },
+    {
+      "id": "edfd396d1851",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "When clicking ‘Execute workflow’",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/when-clicking-execute-workflow-edfd396d1851.toon"
+    },
+    {
+      "id": "a962a90c2a48",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Disparo Manual - Teste",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/disparo-manual-teste-a962a90c2a48.toon"
+    },
+    {
+      "id": "0fcf7ed8aa49",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Disparo Manual",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/disparo-manual-0fcf7ed8aa49.toon"
+    },
+    {
+      "id": "09d6179d9a5a",
+      "node_type": "manualTrigger",
+      "full_type": "n8n-nodes-base.manualTrigger",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Disparo Manual - Snapshot [RD] Buscar Deal por Email",
+      "credential_types": [],
+      "file": "nodes/manualtrigger/disparo-manual-snapshot-rd-buscar-deal-por-email-09d6179d9a5a.toon"
+    },
+    {
+      "id": "72c2ee1a6c68",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Agenda - D3",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/agenda-d3-72c2ee1a6c68.toon"
+    },
+    {
+      "id": "826b16280b60",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Resolve Agente",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/resolve-agente-826b16280b60.toon"
+    },
+    {
+      "id": "c196d2002f88",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Registra Idempotencia",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/registra-idempotencia-c196d2002f88.toon"
+    },
+    {
+      "id": "aea400c8a7ad",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Buscar Marcos para Publicar",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/buscar-marcos-para-publicar-aea400c8a7ad.toon"
+    },
+    {
+      "id": "980869d9a04d",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Marcar Agenda como Erro",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/marcar-agenda-como-erro-980869d9a04d.toon"
+    },
+    {
+      "id": "eebdee0c4bc9",
+      "node_type": "postgres",
+      "full_type": "n8n-nodes-base.postgres",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Marcar como Publicado",
+      "credential_types": [
+        "postgres"
+      ],
+      "file": "nodes/postgres/marcar-como-publicado-eebdee0c4bc9.toon"
+    },
+    {
+      "id": "2cdf846fc514",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-2cdf846fc514.toon"
+    },
+    {
+      "id": "9008a2befdc2",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-9008a2befdc2.toon"
+    },
+    {
+      "id": "94fcfc5ac7de",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-94fcfc5ac7de.toon"
+    },
+    {
+      "id": "53605021c477",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-53605021c477.toon"
+    },
+    {
+      "id": "7340ab40ae5b",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-ok-cs-eventos-pipeline-de-sucesso-7340ab40ae5b.toon"
+    },
+    {
+      "id": "6ddf3a24c4bd",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-6ddf3a24c4bd.toon"
+    },
+    {
+      "id": "dc6e49ea9f3c",
+      "node_type": "rabbitmq",
+      "full_type": "n8n-nodes-base.rabbitmq",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Enviar - OK - cs_eventos_pipeline_de_sucesso",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmq/enviar-ok-cs-eventos-pipeline-de-sucesso-dc6e49ea9f3c.toon"
+    },
+    {
+      "id": "ae5566c3c36c",
+      "node_type": "rabbitmqTrigger",
+      "full_type": "n8n-nodes-base.rabbitmqTrigger",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Fila cs_eventos_pipeline_de_sucesso",
+      "credential_types": [
+        "rabbitmq"
+      ],
+      "file": "nodes/rabbitmqtrigger/fila-cs-eventos-pipeline-de-sucesso-ae5566c3c36c.toon"
+    },
+    {
+      "id": "8e5c28ebdd0a",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Mock",
+      "credential_types": [],
+      "file": "nodes/set/mock-8e5c28ebdd0a.toon"
+    },
+    {
+      "id": "5dc22eadf9c2",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-5dc22eadf9c2.toon"
+    },
+    {
+      "id": "16da64f049bd",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Normaliza Erro",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-erro-16da64f049bd.toon"
+    },
+    {
+      "id": "4fe484f4159e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Contrato - Chatwoot - D0 Msg1",
+      "credential_types": [],
+      "file": "nodes/set/contrato-chatwoot-d0-msg1-4fe484f4159e.toon"
+    },
+    {
+      "id": "effd646da928",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Contrato - RD - D0 Onboarding",
+      "credential_types": [],
+      "file": "nodes/set/contrato-rd-d0-onboarding-effd646da928.toon"
+    },
+    {
+      "id": "a7fc5886093c",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Erro - Chat D0",
+      "credential_types": [],
+      "file": "nodes/set/erro-chat-d0-a7fc5886093c.toon"
+    },
+    {
+      "id": "fe1c6e3be54c",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Erro - RD D0",
+      "credential_types": [],
+      "file": "nodes/set/erro-rd-d0-fe1c6e3be54c.toon"
+    },
+    {
+      "id": "5524233423c3",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Mock",
+      "credential_types": [],
+      "file": "nodes/set/mock-5524233423c3.toon"
+    },
+    {
+      "id": "ced1c2e10188",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-ced1c2e10188.toon"
+    },
+    {
+      "id": "3300d939b9ff",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Resposta Entrada Invalida",
+      "credential_types": [],
+      "file": "nodes/set/resposta-entrada-invalida-3300d939b9ff.toon"
+    },
+    {
+      "id": "dbee481e17bc",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Resultado - D0",
+      "credential_types": [],
+      "file": "nodes/set/resultado-d0-dbee481e17bc.toon"
+    },
+    {
+      "id": "9f41384577fa",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Resultado - Erro",
+      "credential_types": [],
+      "file": "nodes/set/resultado-erro-9f41384577fa.toon"
+    },
+    {
+      "id": "24a173011873",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Erro - Entrada Inválida",
+      "credential_types": [],
+      "file": "nodes/set/erro-entrada-invalida-24a173011873.toon"
+    },
+    {
+      "id": "1a6ff8d23126",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-1a6ff8d23126.toon"
+    },
+    {
+      "id": "c92cae763821",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D0",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d0-c92cae763821.toon"
+    },
+    {
+      "id": "3de263ee7a0e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D15",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d15-3de263ee7a0e.toon"
+    },
+    {
+      "id": "14ea17dedeac",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D3",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d3-14ea17dedeac.toon"
+    },
+    {
+      "id": "735650f6eb53",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D30",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d30-735650f6eb53.toon"
+    },
+    {
+      "id": "e8c315bfad6e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D60",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d60-e8c315bfad6e.toon"
+    },
+    {
+      "id": "652aa33abd7e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Teste - Entrada D7",
+      "credential_types": [],
+      "file": "nodes/set/teste-entrada-d7-652aa33abd7e.toon"
+    },
+    {
+      "id": "da34ad88023e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Mock Aluno Email",
+      "credential_types": [],
+      "file": "nodes/set/mock-aluno-email-da34ad88023e.toon"
+    },
+    {
+      "id": "944b9250488d",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-944b9250488d.toon"
+    },
+    {
+      "id": "be959fb7dcec",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Normaliza Resposta",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-resposta-be959fb7dcec.toon"
+    },
+    {
+      "id": "9d0c8d70671d",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Resposta Entrada Invalida",
+      "credential_types": [],
+      "file": "nodes/set/resposta-entrada-invalida-9d0c8d70671d.toon"
+    },
+    {
+      "id": "6b4c8f3279c7",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Teste - Snapshot [Hub] Buscar Aluno",
+      "credential_types": [],
+      "file": "nodes/set/teste-snapshot-hub-buscar-aluno-6b4c8f3279c7.toon"
+    },
+    {
+      "id": "4852cee22f8b",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Contrato da Fila",
+      "credential_types": [],
+      "file": "nodes/set/contrato-da-fila-4852cee22f8b.toon"
+    },
+    {
+      "id": "e916fbc6bf4c",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-e916fbc6bf4c.toon"
+    },
+    {
+      "id": "e92bc9ac3206",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Normaliza Erro",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-erro-e92bc9ac3206.toon"
+    },
+    {
+      "id": "f3ce91a058c7",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Resultado - Duplicado",
+      "credential_types": [],
+      "file": "nodes/set/resultado-duplicado-f3ce91a058c7.toon"
+    },
+    {
+      "id": "b455920487b7",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Teste - Payload Compra Aprovada",
+      "credential_types": [],
+      "file": "nodes/set/teste-payload-compra-aprovada-b455920487b7.toon"
+    },
+    {
+      "id": "8ea488b83d72",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-8ea488b83d72.toon"
+    },
+    {
+      "id": "e62a63e5f38d",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Normaliza Erro",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-erro-e62a63e5f38d.toon"
+    },
+    {
+      "id": "c656becc827f",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Teste - Snapshot Buscar Marcos",
+      "credential_types": [],
+      "file": "nodes/set/teste-snapshot-buscar-marcos-c656becc827f.toon"
+    },
+    {
+      "id": "cd0470a281da",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Campos Contato CRM",
+      "credential_types": [],
+      "file": "nodes/set/campos-contato-crm-cd0470a281da.toon"
+    },
+    {
+      "id": "eadedd1e9b45",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Normaliza Campos",
+      "credential_types": [],
+      "file": "nodes/set/normaliza-campos-eadedd1e9b45.toon"
+    },
+    {
+      "id": "9a173ad3c07e",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Operacao Base",
+      "credential_types": [],
+      "file": "nodes/set/operacao-base-9a173ad3c07e.toon"
+    },
+    {
+      "id": "6d6616a328e1",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Resposta Entrada Invalida",
+      "credential_types": [],
+      "file": "nodes/set/resposta-entrada-invalida-6d6616a328e1.toon"
+    },
+    {
+      "id": "e154f1e81686",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Resposta Final",
+      "credential_types": [],
+      "file": "nodes/set/resposta-final-e154f1e81686.toon"
+    },
+    {
+      "id": "e11cd6009755",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Resultado - Criado",
+      "credential_types": [],
+      "file": "nodes/set/resultado-criado-e11cd6009755.toon"
+    },
+    {
+      "id": "43d56fa287d4",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Resultado - Movido",
+      "credential_types": [],
+      "file": "nodes/set/resultado-movido-43d56fa287d4.toon"
+    },
+    {
+      "id": "67d7cca828fa",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Resultado - No Op",
+      "credential_types": [],
+      "file": "nodes/set/resultado-no-op-67d7cca828fa.toon"
+    },
+    {
+      "id": "8a94586841ea",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Teste - Snapshot [RD] Criar Deal",
+      "credential_types": [],
+      "file": "nodes/set/teste-snapshot-rd-criar-deal-8a94586841ea.toon"
+    },
+    {
+      "id": "445c0d484b24",
+      "node_type": "set",
+      "full_type": "n8n-nodes-base.set",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Teste - Snapshot [RD] Mover Deal",
+      "credential_types": [],
+      "file": "nodes/set/teste-snapshot-rd-mover-deal-445c0d484b24.toon"
+    },
+    {
+      "id": "f42a7db06b5d",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Sticky Note - Roteamento",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-roteamento-f42a7db06b5d.toon"
+    },
+    {
+      "id": "b024bbc3974d",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Sticky Note - Escopo",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-escopo-b024bbc3974d.toon"
+    },
+    {
+      "id": "56fc6c4ed9b0",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Funil 1] - D0 Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json",
+      "source_node": "Sticky Note - Falhas",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-falhas-56fc6c4ed9b0.toon"
+    },
+    {
+      "id": "9c7afb78203f",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Sticky Note - Orquestração",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-orquestracao-9c7afb78203f.toon"
+    },
+    {
+      "id": "98d7a64c9708",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Sticky Note - Testes",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-testes-98d7a64c9708.toon"
+    },
+    {
+      "id": "7dfb9809f235",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Sticky Note - Consulta",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-consulta-7dfb9809f235.toon"
+    },
+    {
+      "id": "ca9d1d6b302b",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos",
+      "source_file": "n8n-workflows/cs-pipeline-hub-informations.json",
+      "source_node": "Sticky Note - Entrada",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-entrada-ca9d1d6b302b.toon"
+    },
+    {
+      "id": "76bc983ed371",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Sticky Note - Entrada",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-entrada-76bc983ed371.toon"
+    },
+    {
+      "id": "f93a86d7a7ab",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Sticky Note - Fluxo",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-fluxo-f93a86d7a7ab.toon"
+    },
+    {
+      "id": "5c741fa77a00",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Sticky Note - Fluxo",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-fluxo-5c741fa77a00.toon"
+    },
+    {
+      "id": "4dd072d6ad0e",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Scheduler] - Diario",
+      "source_file": "n8n-workflows/cs-scheduler-diario.json",
+      "source_node": "Sticky Note - Trigger",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-trigger-4dd072d6ad0e.toon"
+    },
+    {
+      "id": "4822d0b25808",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Sticky Note - Entrada",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-entrada-4822d0b25808.toon"
+    },
+    {
+      "id": "12c977948bac",
+      "node_type": "stickyNote",
+      "full_type": "n8n-nodes-base.stickyNote",
+      "source_workflow": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+      "source_file": "n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json",
+      "source_node": "Sticky Note - Operacao",
+      "credential_types": [],
+      "file": "nodes/stickynote/sticky-note-operacao-12c977948bac.toon"
+    },
+    {
+      "id": "0ae32a99db1a",
+      "node_type": "switch",
+      "full_type": "n8n-nodes-base.switch",
+      "source_workflow": "[CS Pipeline] [Dispatcher] - Fila Unica",
+      "source_file": "n8n-workflows/cs-dispatcher.json",
+      "source_node": "Roteador por tipo_evento",
+      "credential_types": [],
+      "file": "nodes/switch/roteador-por-tipo-evento-0ae32a99db1a.toon"
+    },
+    {
+      "id": "35ceeb2a07f4",
+      "node_type": "switch",
+      "full_type": "n8n-nodes-base.switch",
+      "source_workflow": "[CS Pipeline] [Funil 1] - Onboarding",
+      "source_file": "n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-onboarding.json",
+      "source_node": "Roteador por Marco",
+      "credential_types": [],
+      "file": "nodes/switch/roteador-por-marco-35ceeb2a07f4.toon"
+    },
+    {
+      "id": "eeae2388819c",
+      "node_type": "webhook",
+      "full_type": "n8n-nodes-base.webhook",
+      "source_workflow": "[CS Pipeline] [Hotmart Webhook] - Compra Aprovada",
+      "source_file": "n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json",
+      "source_node": "Webhook - Compra Aprovada",
+      "credential_types": [],
+      "file": "nodes/webhook/webhook-compra-aprovada-eeae2388819c.toon"
+    }
+  ]
+}

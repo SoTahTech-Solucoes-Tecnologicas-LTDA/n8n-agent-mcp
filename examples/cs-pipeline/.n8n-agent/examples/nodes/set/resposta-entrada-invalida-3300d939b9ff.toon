@@ -1,0 +1,33 @@
+id: 3300d939b9ff
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Resposta Entrada Invalida
+credential_types:
+file: nodes/set/resposta-entrada-invalida-3300d939b9ff.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Resposta Entrada Invalida
+  lines: 388-402
+node:
+  name: Resposta Entrada Invalida
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "status": "erro",
+        "evento_id": {{ JSON.stringify(($('Normaliza Campos').item.json.evento_id) ?? null) }},
+        "email": {{ JSON.stringify(($('Normaliza Campos').item.json.email) ?? null) }},
+        "fonte_execucao": "erro_validacao",
+        "mensagem_erro": "entrada_invalida"
+      }
+    options:
+connections:
+  in:
+    - node: Valida Campos; type: if; kind: main; from_index: 1; to_index: 0
+  out:

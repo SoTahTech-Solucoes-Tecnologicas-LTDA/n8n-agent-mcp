@@ -1,0 +1,35 @@
+id: e62a63e5f38d
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Normaliza Erro
+credential_types:
+file: nodes/set/normaliza-erro-e62a63e5f38d.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Normaliza Erro
+  lines: 197-211
+node:
+  name: Normaliza Erro
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "referencia_agenda_id": {{ $('Normaliza Campos').item.json.referencia_agenda_id }},
+        "evento_id": {{ $('Normaliza Campos').item.json.evento_id }},
+        "email": {{ $('Normaliza Campos').item.json.email }},
+        "tipo_evento": {{ $('Normaliza Campos').item.json.tipo_evento }},
+        "workflow_origem": "cs-scheduler-diario",
+        "motivo": "registro_agenda_invalido"
+      }
+    options:
+connections:
+  in:
+    - node: Valida Campos; type: if; kind: main; from_index: 1; to_index: 0
+  out:
+    - node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors; type: rabbitmq; kind: main; from_index: 0; to_index: 0

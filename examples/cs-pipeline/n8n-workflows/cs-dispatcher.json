@@ -1,0 +1,665 @@
+{
+  "name": "[CS Pipeline] [Dispatcher] - Fila Unica",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Nao colocar regra de negocio de funil aqui. Se algo vier invalido ou exceder tentativas, vai para a fila de erro com motivo explicito."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        336,
+        1184
+      ],
+      "id": "3fc90678-4e25-4ecf-a994-bad1e74a538d",
+      "name": "Sticky Note - Roteamento"
+    },
+    {
+      "parameters": {
+        "queue": "cs_eventos_pipeline_de_sucesso",
+        "options": {
+          "arguments": {
+            "argument": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          },
+          "acknowledge": "executionFinishesSuccessfully",
+          "durable": true,
+          "jsonParseBody": true,
+          "parallelMessages": 15
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmqTrigger",
+      "typeVersion": 1,
+      "position": [
+        16,
+        1408
+      ],
+      "id": "d821be3a-05cb-4354-88ec-3a3248d04210",
+      "name": "Fila cs_eventos_pipeline_de_sucesso",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d3f4e4aa-76c4-4ce0-80ef-693eb5338655",
+              "leftValue": "={{ $('Normaliza Campos').item.json[\"x-delivery-count\"] }}",
+              "rightValue": 2,
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              }
+            },
+            {
+              "id": "84c73eb9-a750-4f5f-847c-e64eb878d2b8",
+              "leftValue": "={{ $('Normaliza Campos').item.json[\"x-delivery-count\"] }}",
+              "rightValue": "",
+              "operator": {
+                "type": "number",
+                "operation": "notExists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        1408
+      ],
+      "id": "5beab6b4-c5f2-4a8b-a770-101af15ada12",
+      "name": "Dentro do Limite de Tentativas?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8d6b4d6a-b650-4470-8c8d-b9d72c947559",
+              "leftValue": "={{ $('Normaliza Campos').item.json.evento_id }}",
+              "rightValue": "^[0-9a-fA-F-]{36}$",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "ad553503-a44d-48b1-b799-c8c37e9f778e",
+              "leftValue": "={{ $('Normaliza Campos').item.json.email }}",
+              "rightValue": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            },
+            {
+              "id": "df4c7c9d-f9b6-4e7d-98ad-3d7d9a41084a",
+              "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+              "rightValue": "^(onboarding_d0|onboarding_d3|onboarding_d7|onboarding_d15|onboarding_d30|onboarding_d60|ongoing_entrada|ongoing_30d|recuperacao_entrada|recuperacao_30d|reembolso_entrada)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        704,
+        1264
+      ],
+      "id": "06b89e67-64a6-4d8b-9957-697f5fca91b3",
+      "name": "Valida Contrato"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "048d6ee4-667d-4f7c-b0e1-8264006e1d4a",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d0",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "8223885c-e84c-406c-86bd-62e6de685978",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d3",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "a37ee5af-9825-4018-a429-77c8decb59f0",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d7",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "01c73ea5-985a-4379-8d7d-a274276d9506",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d15",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "2e791fc9-e719-49cc-8dad-fc72be2bf603",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d30",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "bff3df9d-ee14-44e4-a74f-e9d3574b2ab7",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "onboarding_d60",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Funil 1"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "1b5560c5-a65c-4b0d-bb34-46f6a9f25760",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "ongoing_entrada",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "4a912f4a-cae9-4d53-82e9-997abcf3da4f",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "ongoing_30d",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Funil 2"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "82758731-bf13-489c-8c2b-32b2e632fdb6",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "recuperacao_entrada",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "ffc849f5-9a3e-43d0-88bc-e8ced224ae3c",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "recuperacao_30d",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "Funil 3"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f71f5913-7f54-4d8b-9f3f-db5f77ca1b98",
+                    "leftValue": "={{ $('Normaliza Campos').item.json.tipo_evento }}",
+                    "rightValue": "reembolso_entrada",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Funil 4"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        928,
+        1184
+      ],
+      "id": "d6141a4f-1a06-4420-9ad6-959c862a04e0",
+      "name": "Roteador por tipo_evento"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_1 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1152,
+        928
+      ],
+      "id": "febc46e9-aa18-4500-b663-c6a50aba64cb",
+      "name": "Executar Funil 1"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_2 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1152,
+        1120
+      ],
+      "id": "0591aafc-c8ab-4757-a3f3-b96b312275b5",
+      "name": "Executar Funil 2"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_3 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1152,
+        1312
+      ],
+      "id": "f76bddcd-8bd1-44c7-97e8-7202d01ca0b0",
+      "name": "Executar Funil 3"
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $('Globals CS').item.json.WF_ID_FUNIL_4 }}",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1152,
+        1504
+      ],
+      "id": "4052c2e9-9b89-4320-853e-09550120cd8b",
+      "name": "Executar Funil 4"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"evento_id\": {{ $('Normaliza Campos').item.json.evento_id }},\n  \"email\": {{ $('Normaliza Campos').item.json.email }},\n  \"tipo_evento\": {{ $('Normaliza Campos').item.json.tipo_evento }},\n  \"origem\": {{ $('Normaliza Campos').item.json.origem }},\n  \"evento_hotmart\": {{ JSON.stringify(($('Fila cs_eventos_pipeline_de_sucesso').item.json.evento_hotmart) ?? null) }},\n  \"workflow_origem\": \"cs-dispatcher\",\n  \"motivo\": \"contrato_invalido_ou_excesso_tentativas\",\n  \"delivery_count\": {{ JSON.stringify(($('Fila cs_eventos_pipeline_de_sucesso').item.json.properties && $('Fila cs_eventos_pipeline_de_sucesso').item.json.properties.headers ? $('Fila cs_eventos_pipeline_de_sucesso').item.json.properties.headers['x-delivery-count'] : 0) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        928,
+        1696
+      ],
+      "id": "e6ca9928-4d56-47b8-97be-fb1c6a61d56e",
+      "name": "Normaliza Erro"
+    },
+    {
+      "parameters": {
+        "queue": "={{ $('Globals CS').item.json.FILA_ERROS }}",
+        "options": {
+          "durable": true,
+          "headers": {
+            "header": [
+              {
+                "key": "x-queue-type",
+                "value": "quorum"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1152,
+        1696
+      ],
+      "id": "e710b167-0756-44f2-87d4-a40c658bd1a3",
+      "name": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+      "credentials": {
+        "rabbitmq": {
+          "id": "JtHF8uctnqzYVZ8W",
+          "name": "RabbitMQ"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"x-delivery-count\": {{ $json.properties.headers['x-delivery-count'] ?? null }},\n  \"evento_id\": {{ $json.content.evento_id }},\n  \"email\": {{ $json.content.email }},\n  \"tipo_evento\": {{ $json.content.tipo_evento }},\n  \"nome\": {{ $json.content.nome }},\n  \"telefone\": {{ $json.content.telefone }},\n  \"origem\": {{ $json.content.origem }}\n}\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        192,
+        1408
+      ],
+      "id": "f6436f16-4c7c-4285-b7d2-5d48e97b1265",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        368,
+        1408
+      ],
+      "id": "2e351eab-1970-4949-91d3-baa71c9cd283",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -128,
+        1568
+      ],
+      "id": "e30e33fa-f4f5-40fa-94ef-029b9ae8b522",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "\n  {\n    \"fields\": {\n      \"deliveryTag\": 1,\n      \"redelivered\": false,\n      \"exchange\": \"\",\n      \"routingKey\": \"cs_eventos_pipeline_de_sucesso\",\n      \"messageCount\": 0\n    },\n    \"properties\": {\n      \"headers\": {\n        \"x-queue-type\": \"quorum\"\n      }\n    },\n    \"content\": {\n      \"evento_id\": \"8f5def0c-0e3c-4e96-a28c-c22150b01b46\",\n      \"email\": \"heitor.tasso@asimov.academy\",\n      \"tipo_evento\": \"onboarding_d0\",\n      \"nome\": \"Heitor Tasso\",\n      \"telefone\": 16993999140,\n      \"origem\": \"hotmart_purchase_approved\"\n    }\n  }\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        16,
+        1568
+      ],
+      "id": "278ee5bf-ddf2-4059-a68a-8f0f50841a6e",
+      "name": "Mock"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Fila cs_eventos_pipeline_de_sucesso": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dentro do Limite de Tentativas?": {
+      "main": [
+        [
+          {
+            "node": "Valida Contrato",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normaliza Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Contrato": {
+      "main": [
+        [
+          {
+            "node": "Roteador por tipo_evento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normaliza Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Roteador por tipo_evento": {
+      "main": [
+        [
+          {
+            "node": "Executar Funil 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar Funil 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar Funil 3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Executar Funil 4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Executar Funil 1": {
+      "main": [
+        []
+      ]
+    },
+    "Executar Funil 2": {
+      "main": [
+        []
+      ]
+    },
+    "Executar Funil 3": {
+      "main": [
+        []
+      ]
+    },
+    "Executar Funil 4": {
+      "main": [
+        []
+      ]
+    },
+    "Normaliza Erro": {
+      "main": [
+        [
+          {
+            "node": "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors": {
+      "main": [
+        []
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Dentro do Limite de Tentativas?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Mock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mock": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "da2d0048-e834-4add-a3c0-cbfa1c3d3abd",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "id": "5ySm1mTaJMqTR4DT",
+  "tags": []
+}

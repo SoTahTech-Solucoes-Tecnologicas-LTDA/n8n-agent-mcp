@@ -1,0 +1,49 @@
+id: bebbeb5289f8
+node_type: httpRequest
+full_type: n8n-nodes-base.httpRequest
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: [RD] Mover Deal
+credential_types:
+  - oAuth2Api
+file: nodes/httprequest/rd-mover-deal-bebbeb5289f8.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: [RD] Mover Deal
+  lines: 183-219
+node:
+  name: [RD] Mover Deal
+  type: httpRequest
+  full_type: n8n-nodes-base.httpRequest
+  typeVersion: 4.2
+  parameters:
+    method: PUT
+    url: =https://api.rd.services/crm/v2/deals/{{ $('Seleciona Negociação CS').item.json.deal_id }}
+    authentication: genericCredentialType
+    genericAuthType: oAuth2Api
+    sendHeaders: true
+    headerParameters:
+      parameters:
+        - name: Content-Type; value: application/json
+    sendBody: true
+    specifyBody: json
+    jsonBody: |
+      ={
+        "data": {
+          "pipeline_id": "{{ $('Normaliza Campos').item.json.pipeline_destino }}",
+          "stage_id": "{{ $('Normaliza Campos').item.json.etapa_destino }}"
+        }
+      }
+    options:
+  credentials:
+    oAuth2Api:
+      id: <oAuth2Api-credential-id>
+      name: <oAuth2Api-credential-name>
+  retryOnFail: true
+  maxTries: 5
+connections:
+  in:
+    - node: Mesma Etapa?; type: if; kind: main; from_index: 1; to_index: 0
+  out:
+    - node: Resultado - Movido; type: set; kind: main; from_index: 0; to_index: 0

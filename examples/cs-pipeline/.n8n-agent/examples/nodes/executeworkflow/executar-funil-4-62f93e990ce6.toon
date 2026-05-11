@@ -1,0 +1,26 @@
+id: 62f93e990ce6
+node_type: executeWorkflow
+full_type: n8n-nodes-base.executeWorkflow
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Executar Funil 4
+credential_types:
+file: nodes/executeworkflow/executar-funil-4-62f93e990ce6.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Executar Funil 4
+  lines: 369-384
+node:
+  name: Executar Funil 4
+  type: executeWorkflow
+  full_type: n8n-nodes-base.executeWorkflow
+  typeVersion: 1
+  parameters:
+    workflowId: ={{ $('Globals CS').item.json.WF_ID_FUNIL_4 }}
+    options:
+      waitForSubWorkflow: true
+connections:
+  in:
+    - node: Roteador por tipo_evento; type: switch; kind: main; from_index: 3; to_index: 0
+  out:

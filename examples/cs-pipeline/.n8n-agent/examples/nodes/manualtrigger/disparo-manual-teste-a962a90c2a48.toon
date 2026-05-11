@@ -1,0 +1,23 @@
+id: a962a90c2a48
+node_type: manualTrigger
+full_type: n8n-nodes-base.manualTrigger
+source_workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+source_file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+source_node: Disparo Manual - Teste
+credential_types:
+file: nodes/manualtrigger/disparo-manual-teste-a962a90c2a48.toon
+source:
+  workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+  file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+  node: Disparo Manual - Teste
+  lines: 46-56
+node:
+  name: Disparo Manual - Teste
+  type: manualTrigger
+  full_type: n8n-nodes-base.manualTrigger
+  typeVersion: 1
+  parameters:
+connections:
+  in:
+  out:
+    - node: Teste - Payload Compra Aprovada; type: set; kind: main; from_index: 0; to_index: 0

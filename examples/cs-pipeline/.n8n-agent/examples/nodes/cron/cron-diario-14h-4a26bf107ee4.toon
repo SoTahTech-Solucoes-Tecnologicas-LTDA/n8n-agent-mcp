@@ -1,0 +1,26 @@
+id: 4a26bf107ee4
+node_type: cron
+full_type: n8n-nodes-base.cron
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Cron Diario 14h
+credential_types:
+file: nodes/cron/cron-diario-14h-4a26bf107ee4.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Cron Diario 14h
+  lines: 41-57
+node:
+  name: Cron Diario 14h
+  type: cron
+  full_type: n8n-nodes-base.cron
+  typeVersion: 1
+  parameters:
+    triggerTimes:
+      item:
+        - 
+connections:
+  in:
+  out:
+    - node: Buscar Marcos para Publicar; type: postgres; kind: main; from_index: 0; to_index: 0

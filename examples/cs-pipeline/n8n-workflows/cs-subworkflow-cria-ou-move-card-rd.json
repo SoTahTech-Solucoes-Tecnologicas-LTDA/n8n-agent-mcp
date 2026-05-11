@@ -1,0 +1,984 @@
+{
+  "name": "[CS Pipeline] [Subworkflow] - Cria ou Move Card RD",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Subworkflow unico para RD. Recebe o contrato, busca deal por email e decide entre criar, mover ou manter onde ja esta."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        15248,
+        6496
+      ],
+      "id": "5f093699-ea30-4163-9e90-3ced83a52eb9",
+      "name": "Sticky Note - Entrada"
+    },
+    {
+      "parameters": {
+        "content": "Nada de mock em runtime. O subworkflow usa nodes reais no fluxo principal e snapshots em Set separados para homologacao."
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        16160,
+        6400
+      ],
+      "id": "85e77516-8a9c-4d14-ba8b-c320fe700c21",
+      "name": "Sticky Note - Operacao"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        14960,
+        6704
+      ],
+      "id": "6f05c2e1-286c-46a5-a097-b6629516ebdf",
+      "name": "Quando Executado por Outro Workflow"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"email\": {{ JSON.stringify(($json.email) ?? null) }},\n  \"nome\": {{ JSON.stringify(($json.nome) ?? null) }},\n  \"pipeline_destino\": {{ JSON.stringify(($json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($json.etapa_destino) ?? null) }},\n  \"tags\": {{ JSON.stringify(($json.tags) ?? null) }},\n  \"campos_custom\": {{ JSON.stringify(($json.campos_custom) ?? null) }},\n  \"responsavel_id\": {{ JSON.stringify(($json.responsavel_id) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        15184,
+        6704
+      ],
+      "id": "5585894e-9205-42bd-aa07-32cde5ded7e5",
+      "name": "Normaliza Campos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "entrada-valida",
+              "leftValue": "={{ $json.entrada_valida }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        15616,
+        6704
+      ],
+      "id": "c221b60a-333d-4e95-9ccc-e4a64f0c8ac2",
+      "name": "Entrada Válida?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "89f952e9-2bb9-4c46-bc50-1a2174fd77a0",
+              "leftValue": "={{ $json.data }}",
+              "rightValue": "",
+              "operator": {
+                "type": "array",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        16016,
+        6608
+      ],
+      "id": "e2363398-6db7-43c9-a376-31fe02051e51",
+      "name": "Contato Localizado?"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"id_contato_rdcrm\": {{ JSON.stringify(($json.data?.[0]?.id ?? $json.data?.id) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        16464,
+        6592
+      ],
+      "id": "963560e5-68d9-4cd6-afa2-ff37fe6e54af",
+      "name": "Campos Contato CRM"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c3f5ea30-03e6-47b4-b533-0fc8d1ab6f74",
+              "leftValue": "={{ $json.pipeline_id_atual }}",
+              "rightValue": "={{ $('Normaliza Campos').item.json.pipeline_destino }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "55f2fa44-745b-4aa2-bc95-4a72892ee9b0",
+              "leftValue": "={{ $json.stage_id_atual }}",
+              "rightValue": "={{ $('Normaliza Campos').item.json.etapa_destino }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        17264,
+        6528
+      ],
+      "id": "3e769785-793f-4b26-b877-c9500e1c70ec",
+      "name": "Mesma Etapa?"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.rd.services/crm/v2/deals/{{ $('Seleciona Negociação CS').item.json.deal_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"data\": {\n    \"pipeline_id\": \"{{ $('Normaliza Campos').item.json.pipeline_destino }}\",\n    \"stage_id\": \"{{ $('Normaliza Campos').item.json.etapa_destino }}\"\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        17488,
+        6624
+      ],
+      "id": "3c2c1c61-39d9-4c2c-b588-9c2e0593c5c8",
+      "name": "[RD] Mover Deal",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.rd.services/crm/v2/deals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"data\": {\n    \"name\": \"{{ $('Normaliza Campos').item.json.nome || $('Normaliza Campos').item.json.email }}\",\n    \"pipeline_id\": \"{{ $('Normaliza Campos').item.json.pipeline_destino }}\",\n    \"stage_id\": \"{{ $('Normaliza Campos').item.json.etapa_destino }}\",\n    \"status\": \"ongoing\",\n    \"owner_id\": \"{{ $('Normaliza Campos').item.json.responsavel_id }}\",\n    \"contact_ids\": [\"{{ $('Campos Contato CRM').item.json.id_contato_rdcrm }}\"]\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        17488,
+        6816
+      ],
+      "id": "eb0e5778-4388-4dde-8866-f6e08c278768",
+      "name": "[RD] Criar Deal",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify(($('Seleciona Negociação CS').item.json.deal_id) ?? null) }},\n  \"acao\": \"no_op_mesma_etapa\",\n  \"pipeline_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.etapa_destino) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        17488,
+        6432
+      ],
+      "id": "cbfe76d8-b3d7-4303-b0d6-72307649a36a",
+      "name": "Resultado - No Op"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify(($('Seleciona Negociação CS').item.json.deal_id) ?? null) }},\n  \"acao\": \"movido\",\n  \"pipeline_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.etapa_destino) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        17648,
+        6624
+      ],
+      "id": "51f1a1d4-c9fa-4479-b7e0-9d9a3a489576",
+      "name": "Resultado - Movido"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify(($json.data ? $json.data.id : null) ?? null) }},\n  \"acao\": \"criado\",\n  \"pipeline_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($('Normaliza Campos').item.json.etapa_destino) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        17664,
+        6816
+      ],
+      "id": "10f03aae-c0df-4c8f-a8ab-85eaded6b9ea",
+      "name": "Resultado - Criado"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify(($json.deal_id) ?? null) }},\n  \"acao\": {{ JSON.stringify(($json.acao) ?? null) }},\n  \"pipeline_destino\": {{ JSON.stringify(($json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($json.etapa_destino) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        17872,
+        6624
+      ],
+      "id": "ed638357-98e1-405a-a8fd-fcf11e7f610e",
+      "name": "Operacao Base"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "d8d2e284-38a9-4693-a2f1-d2a571d64d50",
+              "leftValue": "={{ Array.isArray($('Normaliza Campos').item.json.tags) && $('Normaliza Campos').item.json.tags.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "fb322bec-e808-4046-9bdd-9ada95d71f9c",
+              "leftValue": "={{ $('Normaliza Campos').item.json.campos_custom && Object.keys($('Normaliza Campos').item.json.campos_custom).length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        18048,
+        6624
+      ],
+      "id": "e9d2e53b-b265-42e2-96b5-aec110f7aa09",
+      "name": "Tem Tags ou Campos?"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.rd.services/crm/v2/deals/{{ $('Operacao Base').item.json.deal_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"data\": {\n    \"tags\": {{ $('Normaliza Campos').item.json.tags.toJsonString() }},\n    \"custom_fields\": {{ $('Normaliza Campos').item.json.campos_custom.toJsonString() }}\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        18272,
+        6512
+      ],
+      "id": "6603a25d-d469-44dc-a9fe-066256acf447",
+      "name": "[RD] Atualizar Tags e Campos",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify(($('Operacao Base').item.json.deal_id) ?? null) }},\n  \"acao\": {{ JSON.stringify(($('Operacao Base').item.json.acao) ?? null) }},\n  \"pipeline_destino\": {{ JSON.stringify(($('Operacao Base').item.json.pipeline_destino) ?? null) }},\n  \"etapa_destino\": {{ JSON.stringify(($('Operacao Base').item.json.etapa_destino) ?? null) }},\n  \"tags_enviadas\": {{ JSON.stringify(($('Normaliza Campos').item.json.tags) ?? null) }},\n  \"campos_custom_enviados\": {{ JSON.stringify(($('Normaliza Campos').item.json.campos_custom) ?? null) }},\n  \"fonte_execucao\": \"real\",\n  \"mensagem_erro\": {{ JSON.stringify((null) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        18496,
+        6640
+      ],
+      "id": "535853a6-4c83-4ca8-967e-ce5b94ef5f3d",
+      "name": "Resposta Final"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"deal_id\": {{ JSON.stringify((null) ?? null) }},\n  \"acao\": \"erro\",\n  \"pipeline_destino\": {{ JSON.stringify($json.pipeline_destino) }},\n  \"etapa_destino\": {{ JSON.stringify($json.etapa_destino) }},\n  \"tags_enviadas\": {{ JSON.stringify(([]) ?? null) }},\n  \"campos_custom_enviados\": {{ JSON.stringify(({}) ?? null) }},\n  \"fonte_execucao\": \"erro_validacao\",\n  \"mensagem_erro\": {{ JSON.stringify(($json.mensagem_erro || \"entrada_invalida\") ?? null) }},\n  \"erros_validacao\": {{ JSON.stringify(($json.erros_validacao || []) ?? null) }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        15824,
+        6800
+      ],
+      "id": "eddeb6c7-9f1f-473d-a2d5-efdb092b3748",
+      "name": "Resposta Entrada Invalida"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        14640,
+        6704
+      ],
+      "id": "a05587f4-9efc-45bf-b425-7000ba7a36b4",
+      "name": "Disparo Manual - Snapshot [RD] Buscar Deal por Email"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"email\": \"teste.funil1.d0@asimov.academy\",\n  \"nome\": \"Aluno D0 Teste\",\n  \"pipeline_destino\": \"696926d61441bd0016493987\",\n  \"etapa_destino\": \"696926d61441bd0016493989\",\n  \"tags\": [],\n  \"campos_custom\": {\n    \"status_automacao\": \"ongoing_entrada\"\n  },\n  \"responsavel_id\": \"696f854a58b4a20013dff220\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        14960,
+        6512
+      ],
+      "id": "4bdbf16e-349c-4a16-9d24-6e50802ee8e1",
+      "name": "Teste - Snapshot [RD] Mover Deal"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"email\": \"teste.funil1.d0@asimov.academy\",\n  \"nome\": \"Aluno D0 Teste\",\n  \"pipeline_destino\": \"693861de2c4aaa0015bfaa54\",\n  \"etapa_destino\": \"693861de2c4aaa0015bfaa56\",\n  \"tags\": [],\n  \"campos_custom\": {\n    \"status_automacao\": \"onboarding_d0\"\n  },\n  \"responsavel_id\": \"696f854a58b4a20013dff220\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        14960,
+        6896
+      ],
+      "id": "6bc6d1c5-2a12-42e2-b629-85a8a7902042",
+      "name": "Teste - Snapshot [RD] Criar Deal"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.rd.services/crm/v2/contacts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=email:{{ $('Normaliza Campos').item.json.email }}"
+            },
+            {
+              "name": "page[number]",
+              "value": "1"
+            },
+            {
+              "name": "page[size]",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        15824,
+        6608
+      ],
+      "id": "3392306b-036c-48ee-b17d-bc37e30f8b9a",
+      "name": "[RD] Buscar Contato",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "notesInFlow": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      },
+      "notes": "RD Station CRM"
+    },
+    {
+      "parameters": {
+        "putAllInOneKey": false
+      },
+      "type": "n8n-nodes-globals.globalConstants",
+      "typeVersion": 1,
+      "position": [
+        15328,
+        6704
+      ],
+      "id": "54b20f54-f7fd-426d-a460-5f2717d7e8ce",
+      "name": "Globals CS",
+      "credentials": {
+        "globalConstantsApi": {
+          "id": "GJ6H1H6RC5IIewAw",
+          "name": "Globals CS - Pipeline Funis"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.rd.services/crm/v2/contacts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"data\": {\n    \"name\": \"{{ $('Normaliza Campos').item.json.nome }}\",\n    \"emails\": [{\"email\": \"{{ $('Normaliza Campos').item.json.email }}\"}]\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16240,
+        6656
+      ],
+      "id": "3a55f404-50db-49f0-bd09-de33162b6617",
+      "name": "[RD] Criar Contato",
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.rd.services/crm/v2/deals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=contact_id:{{ $json.id_contato_rdcrm }}"
+            },
+            {
+              "name": "page[number]",
+              "value": "1"
+            },
+            {
+              "name": "page[size]",
+              "value": "25"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16672,
+        6592
+      ],
+      "id": "25175390-d1db-4aba-ac2f-c4fda30d24fa",
+      "name": "[RD] Buscar Negociação",
+      "credentials": {
+        "oAuth2Api": {
+          "id": "obz0W0r55XioOq1R",
+          "name": "RD Station OAuth2 - gustavo.miranda@asimov.academy"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2ab2e3a0-cc2e-4aed-8220-49c055780978",
+              "leftValue": "={{ $json.deal_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        17056,
+        6592
+      ],
+      "id": "7d96e4a2-b182-458b-8a0e-b74befbd3964",
+      "name": "Negociação Localizada?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = Array.isArray($input.first().json.data) ? $input.first().json.data : [];\nconst g = $('Globals CS').first().json;\nconst destino = $('Normaliza Campos').first().json.pipeline_destino;\nconst pipelinesCs = [\n  g.RD_PIPELINE_ONBOARDING,\n  g.RD_PIPELINE_ONGOING,\n  g.RD_PIPELINE_RECUPERACAO,\n  g.RD_PIPELINE_REEMBOLSO_CANCELAMENTO,\n].filter(Boolean);\n\nconst dealsCs = data.filter((deal) => pipelinesCs.includes(deal.pipeline_id));\nconst dealDestino = dealsCs.find((deal) => deal.pipeline_id === destino) || null;\nconst dealSelecionado = dealDestino || dealsCs[0] || null;\n\nreturn {\n  deal_id: dealSelecionado?.id ?? null,\n  pipeline_id_atual: dealSelecionado?.pipeline_id ?? null,\n  stage_id_atual: dealSelecionado?.stage_id ?? null,\n  negocio_cs_localizado: Boolean(dealSelecionado),\n  negocios_encontrados: data.length,\n  negocios_cs_encontrados: dealsCs.length,\n  criterio_selecao: dealDestino ? 'pipeline_destino' : (dealSelecionado ? 'primeiro_pipeline_cs' : 'nenhum'),\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16864,
+        6592
+      ],
+      "id": "12703221-35c5-4101-92fa-3ea56e965cc0",
+      "name": "Seleciona Negociação CS"
+    },
+    {
+      "parameters": {
+        "jsCode": "const entrada = $('Normaliza Campos').first().json;\nconst g = $('Globals CS').first().json;\nconst erros = [];\n\nconst email = entrada.email;\nconst pipeline = entrada.pipeline_destino;\nconst etapa = entrada.etapa_destino;\n\nif (typeof email !== 'string' || !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$/.test(email)) {\n  erros.push('email_invalido');\n}\n\nif (!pipeline) {\n  erros.push('pipeline_destino_obrigatorio');\n}\n\nif (!etapa) {\n  erros.push('etapa_destino_obrigatoria');\n}\n\nif (!Array.isArray(entrada.tags)) {\n  erros.push('tags_deve_ser_array');\n}\n\nif (!entrada.campos_custom || typeof entrada.campos_custom !== 'object' || Array.isArray(entrada.campos_custom)) {\n  erros.push('campos_custom_deve_ser_objeto');\n}\n\nconst semTodo = (valor) => valor && !String(valor).startsWith('TODO_');\nconst paresPermitidos = {};\n\nconst adiciona = (pipelineId, stageIds) => {\n  if (semTodo(pipelineId)) {\n    const stages = stageIds.filter(semTodo);\n    if (stages.length > 0) paresPermitidos[pipelineId] = stages;\n  }\n};\n\nadiciona(g.RD_PIPELINE_ONBOARDING, [g.RD_STAGE_ONBOARDING, g.RD_STAGE_ADOCAO]);\nadiciona(g.RD_PIPELINE_ONGOING, [g.RD_STAGE_ONGOING_BASE]);\nadiciona(g.RD_PIPELINE_RECUPERACAO, [g.RD_STAGE_RECUPERACAO_BASE, g.RD_STAGE_ALUNOS_PERDIDOS]);\nadiciona(g.RD_PIPELINE_REEMBOLSO_CANCELAMENTO, [g.RD_STAGE_REEMBOLSO_ENTRADA]);\n\nconst etapasPermitidas = paresPermitidos[pipeline] || [];\nif (pipeline && etapa && !etapasPermitidas.includes(etapa)) {\n  erros.push('pipeline_etapa_incompativel');\n}\n\nreturn {\n  ...entrada,\n  entrada_valida: erros.length === 0,\n  erros_validacao: erros,\n  mensagem_erro: erros[0] ?? null,\n  etapas_permitidas_pipeline_destino: etapasPermitidas,\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        15472,
+        6704
+      ],
+      "id": "dee66030-0b8b-4349-a38e-ee7558a4767d",
+      "name": "Valida Campos"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Quando Executado por Outro Workflow": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Campos": {
+      "main": [
+        [
+          {
+            "node": "Globals CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contato Localizado?": {
+      "main": [
+        [
+          {
+            "node": "Campos Contato CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "[RD] Criar Contato",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Campos Contato CRM": {
+      "main": [
+        [
+          {
+            "node": "[RD] Buscar Negociação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mesma Etapa?": {
+      "main": [
+        [
+          {
+            "node": "Resultado - No Op",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "[RD] Mover Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Mover Deal": {
+      "main": [
+        [
+          {
+            "node": "Resultado - Movido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Criar Deal": {
+      "main": [
+        [
+          {
+            "node": "Resultado - Criado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado - No Op": {
+      "main": [
+        [
+          {
+            "node": "Operacao Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado - Movido": {
+      "main": [
+        [
+          {
+            "node": "Operacao Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado - Criado": {
+      "main": [
+        [
+          {
+            "node": "Operacao Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Operacao Base": {
+      "main": [
+        [
+          {
+            "node": "Tem Tags ou Campos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem Tags ou Campos?": {
+      "main": [
+        [
+          {
+            "node": "[RD] Atualizar Tags e Campos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Atualizar Tags e Campos": {
+      "main": [
+        [
+          {
+            "node": "Resposta Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disparo Manual - Snapshot [RD] Buscar Deal por Email": {
+      "main": [
+        [
+          {
+            "node": "Teste - Snapshot [RD] Mover Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Snapshot [RD] Mover Deal": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teste - Snapshot [RD] Criar Deal": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Buscar Contato": {
+      "main": [
+        [
+          {
+            "node": "Contato Localizado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Globals CS": {
+      "main": [
+        [
+          {
+            "node": "Valida Campos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Criar Contato": {
+      "main": [
+        [
+          {
+            "node": "Campos Contato CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[RD] Buscar Negociação": {
+      "main": [
+        [
+          {
+            "node": "Seleciona Negociação CS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Negociação Localizada?": {
+      "main": [
+        [
+          {
+            "node": "Mesma Etapa?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "[RD] Criar Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seleciona Negociação CS": {
+      "main": [
+        [
+          {
+            "node": "Negociação Localizada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Entrada Válida?": {
+      "main": [
+        [
+          {
+            "node": "[RD] Buscar Contato",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta Entrada Invalida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valida Campos": {
+      "main": [
+        [
+          {
+            "node": "Entrada Válida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "7f6cade9-ddb0-4fb7-bb43-9de9a70db1c0",
+  "meta": {
+    "instanceId": "967e57a1e9835856dfd1ddeaca906ad8e0dbf1ab21fcfaa19a867a67c889fff4"
+  },
+  "id": "2PDgr3LdcCYKnSbl",
+  "tags": []
+}

@@ -1,0 +1,38 @@
+id: eadedd1e9b45
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Normaliza Campos
+credential_types:
+file: nodes/set/normaliza-campos-eadedd1e9b45.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Normaliza Campos
+  lines: 43-57
+node:
+  name: Normaliza Campos
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "email": {{ JSON.stringify(($json.email) ?? null) }},
+        "nome": {{ JSON.stringify(($json.nome) ?? null) }},
+        "pipeline_destino": {{ JSON.stringify(($json.pipeline_destino) ?? null) }},
+        "etapa_destino": {{ JSON.stringify(($json.etapa_destino) ?? null) }},
+        "tags": {{ JSON.stringify(($json.tags) ?? null) }},
+        "campos_custom": {{ JSON.stringify(($json.campos_custom) ?? null) }},
+        "responsavel_id": {{ JSON.stringify(($json.responsavel_id) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: Quando Executado por Outro Workflow; type: executeWorkflowTrigger; kind: main; from_index: 0; to_index: 0
+    - node: Teste - Snapshot [RD] Mover Deal; type: set; kind: main; from_index: 0; to_index: 0
+    - node: Teste - Snapshot [RD] Criar Deal; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Globals CS; type: globalConstants; kind: main; from_index: 0; to_index: 0

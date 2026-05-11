@@ -1,0 +1,40 @@
+id: 9d0c8d70671d
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos
+source_file: n8n-workflows/cs-pipeline-hub-informations.json
+source_node: Resposta Entrada Invalida
+credential_types:
+file: nodes/set/resposta-entrada-invalida-9d0c8d70671d.toon
+source:
+  workflow: [CS Pipeline] [Get Hub] - Pegar Informacoes dos Alunos
+  file: n8n-workflows/cs-pipeline-hub-informations.json
+  node: Resposta Entrada Invalida
+  lines: 140-154
+node:
+  name: Resposta Entrada Invalida
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "status_consulta": "erro",
+        "fonte_dados": "hub",
+        "encontrado": false,
+        "nome": {{ $('Normaliza Campos').item.json.nome }},
+        "email": {{ $('Normaliza Campos').item.json.email }},
+        "telefone": {{ $('Normaliza Campos').item.json.telefone }},
+        "data_ultimo_acesso": null,
+        "data_ultima_atividade": null,
+        "certificados_emitidos": null,
+        "cursos_concluidos": null,
+        "projetos_concluidos": null,
+        "mensagem_erro": "entrada_invalida"
+      }
+    options:
+connections:
+  in:
+    - node: Valida Campos; type: if; kind: main; from_index: 1; to_index: 0
+  out:

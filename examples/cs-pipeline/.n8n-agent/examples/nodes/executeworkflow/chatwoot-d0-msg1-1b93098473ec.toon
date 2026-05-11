@@ -1,0 +1,27 @@
+id: 1b93098473ec
+node_type: executeWorkflow
+full_type: n8n-nodes-base.executeWorkflow
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Chatwoot - D0 Msg1
+credential_types:
+file: nodes/executeworkflow/chatwoot-d0-msg1-1b93098473ec.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Chatwoot - D0 Msg1
+  lines: 126-141
+node:
+  name: Chatwoot - D0 Msg1
+  type: executeWorkflow
+  full_type: n8n-nodes-base.executeWorkflow
+  typeVersion: 1
+  parameters:
+    workflowId: ={{ $('Globals CS').item.json.WF_ID_SUB_CHATWOOT }}
+    options:
+      waitForSubWorkflow: true
+connections:
+  in:
+    - node: Contrato - Chatwoot - D0 Msg1; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Chatwoot OK? - D0; type: if; kind: main; from_index: 0; to_index: 0

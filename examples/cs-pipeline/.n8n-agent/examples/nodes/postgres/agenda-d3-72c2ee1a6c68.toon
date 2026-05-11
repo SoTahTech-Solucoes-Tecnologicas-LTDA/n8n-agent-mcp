@@ -1,0 +1,107 @@
+id: 72c2ee1a6c68
+node_type: postgres
+full_type: n8n-nodes-base.postgres
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Agenda - D3
+credential_types:
+  - postgres
+file: nodes/postgres/agenda-d3-72c2ee1a6c68.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Agenda - D3
+  lines: 220-240
+node:
+  name: Agenda - D3
+  type: postgres
+  full_type: n8n-nodes-base.postgres
+  typeVersion: 2.6
+  parameters:
+    operation: executeQuery
+    query: |
+      WITH base AS (
+        SELECT
+          '{{ $('Normaliza Campos').item.json.evento_id }}'::uuid AS evento_id,
+          '{{ $('Normaliza Campos').item.json.email.replace(/'/g, "''") }}'::text AS email,
+          NULLIF('{{ String(($('Normaliza Campos').item.json.nome || "")).replace(/'/g, "''") }}', '')::text AS nome,
+          NULLIF('{{ String(($('Normaliza Campos').item.json.telefone || "")).replace(/'/g, "''") }}', '')::text AS telefone,
+          COALESCE(
+            (SELECT disparar_em FROM public.cs_agenda_marcos WHERE id = {{ $('Normaliza Campos').item.json.referencia_agenda_id !== null && $('Normaliza Campos').item.json.referencia_agenda_id !== undefined && Number.isFinite(Number($('Normaliza Campos').item.json.referencia_agenda_id)) ? Number($('Normaliza Campos').item.json.referencia_agenda_id) : 'NULL' }}),
+            CURRENT_DATE
+          ) AS data_base
+      ), novo AS (
+        INSERT INTO public.cs_agenda_marcos (
+          evento_id,
+          email,
+          tipo_evento,
+          disparar_em,
+          status,
+          tentativas,
+          payload_evento
+        )
+        SELECT
+          evento_id,
+          email,
+          'onboarding_d3',
+          data_base + 3,
+          'pendente',
+          0,
+          jsonb_strip_nulls(jsonb_build_object(
+            'nome', nome,
+            'origem', 'funil_1_d0',
+            'telefone', telefone,
+            'agendado_por', 'cs-pipeline-funil-1-onboarding',
+            'evento_origem', '{{ $('Normaliza Campos').item.json.tipo_evento }}',
+                'agente_chatwoot_id', {{ $('Resolve Agente').item.json.agente_chatwoot_id }},
+                'responsavel_id', '{{ $('Resolve Agente').item.json.agente_rd_id }}',
+            'referencia_agenda_id', {{ $('Normaliza Campos').item.json.referencia_agenda_id !== null && $('Normaliza Campos').item.json.referencia_agenda_id !== undefined && Number.isFinite(Number($('Normaliza Campos').item.json.referencia_agenda_id)) ? Number($('Normaliza Campos').item.json.referencia_agenda_id) : 'NULL' }}
+          ))
+        FROM base
+        ON CONFLICT (evento_id, tipo_evento, disparar_em) DO NOTHING
+        RETURNING id AS referencia_agenda_id, evento_id::text, email, tipo_evento, disparar_em, status, payload_evento, 'criado'::text AS acao
+      )
+      SELECT
+        referencia_agenda_id,
+        evento_id,
+        email,
+        tipo_evento,
+        COALESCE(payload_evento->>'nome', NULL) AS nome,
+        COALESCE(payload_evento->>'origem', NULL) AS origem,
+        COALESCE(payload_evento->>'telefone', NULL) AS telefone,
+        NULLIF(payload_evento->>'agente_chatwoot_id', '')::integer AS agente_chatwoot_id,
+        COALESCE(NULLIF(payload_evento->>'responsavel_id', ''), NULLIF(payload_evento->>'agente_rd_id', '')) AS responsavel_id,
+        disparar_em::text,
+        status,
+        acao
+      FROM novo
+      UNION ALL
+      SELECT
+        a.id AS referencia_agenda_id,
+        a.evento_id::text,
+        a.email,
+        a.tipo_evento,
+        COALESCE(a.payload_evento->>'nome', NULL) AS nome,
+        COALESCE(a.payload_evento->>'origem', NULL) AS origem,
+        COALESCE(a.payload_evento->>'telefone', NULL) AS telefone,
+        NULLIF(a.payload_evento->>'agente_chatwoot_id', '')::integer AS agente_chatwoot_id,
+        COALESCE(NULLIF(a.payload_evento->>'responsavel_id', ''), NULLIF(a.payload_evento->>'agente_rd_id', '')) AS responsavel_id,
+        a.disparar_em::text,
+        a.status,
+        'existente'::text AS acao
+      FROM public.cs_agenda_marcos a, base
+      WHERE a.evento_id = base.evento_id
+        AND a.tipo_evento = 'onboarding_d3'
+        AND a.disparar_em = base.data_base + 3
+        AND NOT EXISTS (SELECT 1 FROM novo)
+      LIMIT 1;
+    options:
+  credentials:
+    postgres:
+      id: <postgres-credential-id>
+      name: <postgres-credential-name>
+connections:
+  in:
+    - node: Chatwoot OK? - D0; type: if; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Resultado - D0; type: set; kind: main; from_index: 0; to_index: 0

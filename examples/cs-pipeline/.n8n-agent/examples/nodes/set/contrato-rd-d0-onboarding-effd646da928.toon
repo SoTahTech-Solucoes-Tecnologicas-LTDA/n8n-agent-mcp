@@ -1,0 +1,36 @@
+id: effd646da928
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+source_file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+source_node: Contrato - RD - D0 Onboarding
+credential_types:
+file: nodes/set/contrato-rd-d0-onboarding-effd646da928.toon
+source:
+  workflow: [CS Pipeline] [Funil 1] - D0 Onboarding
+  file: n8n-workflows/cs-pipeline-de-sucesso-do-cliente-funil-1/cs-pipeline-funil-1-d0-onboarding.json
+  node: Contrato - RD - D0 Onboarding
+  lines: 47-61
+node:
+  name: Contrato - RD - D0 Onboarding
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "email": {{ JSON.stringify($('Normaliza Campos').item.json.email) }},
+        "nome": {{ JSON.stringify($('Normaliza Campos').item.json.nome) }},
+        "pipeline_destino": {{ JSON.stringify($json.RD_PIPELINE_ONBOARDING) }},
+        "etapa_destino": {{ JSON.stringify($json.RD_STAGE_ONBOARDING) }},
+        "tags": {{ JSON.stringify([]) }},
+        "campos_custom": {{ JSON.stringify({ [$('Globals CS').item.json.CAMPO_STATUS_AUTOMACAO]: "onboarding_d0" }) }},
+        "responsavel_id": {{ JSON.stringify($('Resolve Agente').item.json.agente_rd_id) }}
+      }
+    options:
+connections:
+  in:
+    - node: Resolve Agente; type: postgres; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: RD - D0 Onboarding; type: executeWorkflow; kind: main; from_index: 0; to_index: 0

@@ -1,0 +1,23 @@
+id: f42a7db06b5d
+node_type: stickyNote
+full_type: n8n-nodes-base.stickyNote
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Sticky Note - Roteamento
+credential_types:
+file: nodes/stickynote/sticky-note-roteamento-f42a7db06b5d.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Sticky Note - Roteamento
+  lines: 4-16
+node:
+  name: Sticky Note - Roteamento
+  type: stickyNote
+  full_type: n8n-nodes-base.stickyNote
+  typeVersion: 1
+  parameters:
+    content: Nao colocar regra de negocio de funil aqui. Se algo vier invalido ou exceder tentativas, vai para a fila de erro com motivo explicito.
+connections:
+  in:
+  out:

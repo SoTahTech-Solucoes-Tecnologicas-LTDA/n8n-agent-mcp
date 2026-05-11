@@ -1,0 +1,38 @@
+id: e916fbc6bf4c
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+source_file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+source_node: Normaliza Campos
+credential_types:
+file: nodes/set/normaliza-campos-e916fbc6bf4c.toon
+source:
+  workflow: [CS Pipeline] [Hotmart Webhook] - Compra Aprovada
+  file: n8n-workflows/cs-pipeline-hotmart-webhook-compra-aprovada.json
+  node: Normaliza Campos
+  lines: 72-86
+node:
+  name: Normaliza Campos
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "evento_id": {{ JSON.stringify(($json.body.id) ?? null) }},
+        "email": {{ JSON.stringify(($json.body.data.buyer.email) ?? null) }},
+        "nome": {{ JSON.stringify(($json.body.data.buyer.name || $json.body.data.buyer.first_name || null) ?? null) }},
+        "telefone": {{ JSON.stringify(($json.body.data.buyer.checkout_phone) ?? null) }},
+        "origem": "hotmart_purchase_approved",
+        "tipo_evento": "onboarding_d0",
+        "evento_hotmart": {{ JSON.stringify(($json.body.event) ?? null) }},
+        "payload_original": {{ JSON.stringify(($json.body) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: Webhook - Compra Aprovada; type: webhook; kind: main; from_index: 0; to_index: 0
+    - node: Teste - Payload Compra Aprovada; type: set; kind: main; from_index: 0; to_index: 0
+  out:
+    - node: Globals CS; type: globalConstants; kind: main; from_index: 0; to_index: 0

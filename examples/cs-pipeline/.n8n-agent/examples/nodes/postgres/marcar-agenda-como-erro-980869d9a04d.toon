@@ -1,0 +1,37 @@
+id: 980869d9a04d
+node_type: postgres
+full_type: n8n-nodes-base.postgres
+source_workflow: [CS Pipeline] [Scheduler] - Diario
+source_file: n8n-workflows/cs-scheduler-diario.json
+source_node: Marcar Agenda como Erro
+credential_types:
+  - postgres
+file: nodes/postgres/marcar-agenda-como-erro-980869d9a04d.toon
+source:
+  workflow: [CS Pipeline] [Scheduler] - Diario
+  file: n8n-workflows/cs-scheduler-diario.json
+  node: Marcar Agenda como Erro
+  lines: 242-262
+node:
+  name: Marcar Agenda como Erro
+  type: postgres
+  full_type: n8n-nodes-base.postgres
+  typeVersion: 2.6
+  parameters:
+    operation: executeQuery
+    query: |
+      UPDATE public.cs_agenda_marcos
+      SET status = 'erro',
+          tentativas = tentativas + 1,
+          ultimo_erro = 'registro_agenda_invalido'
+      WHERE id = {{ $('Normaliza Erro').item.json.referencia_agenda_id }}
+      RETURNING id, status, ultimo_erro;
+    options:
+  credentials:
+    postgres:
+      id: <postgres-credential-id>
+      name: <postgres-credential-name>
+connections:
+  in:
+    - node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors; type: rabbitmq; kind: main; from_index: 0; to_index: 0
+  out:

@@ -1,0 +1,37 @@
+id: e154f1e81686
+node_type: set
+full_type: n8n-nodes-base.set
+source_workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+source_file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+source_node: Resposta Final
+credential_types:
+file: nodes/set/resposta-final-e154f1e81686.toon
+source:
+  workflow: [CS Pipeline] [Subworkflow] - Cria ou Move Card RD
+  file: n8n-workflows/cs-subworkflow-cria-ou-move-card-rd.json
+  node: Resposta Final
+  lines: 398-412
+node:
+  name: Resposta Final
+  type: set
+  full_type: n8n-nodes-base.set
+  typeVersion: 3.4
+  parameters:
+    mode: raw
+    jsonOutput: |
+      ={
+        "deal_id": {{ JSON.stringify(($('Operacao Base').item.json.deal_id) ?? null) }},
+        "acao": {{ JSON.stringify(($('Operacao Base').item.json.acao) ?? null) }},
+        "pipeline_destino": {{ JSON.stringify(($('Operacao Base').item.json.pipeline_destino) ?? null) }},
+        "etapa_destino": {{ JSON.stringify(($('Operacao Base').item.json.etapa_destino) ?? null) }},
+        "tags_enviadas": {{ JSON.stringify(($('Normaliza Campos').item.json.tags) ?? null) }},
+        "campos_custom_enviados": {{ JSON.stringify(($('Normaliza Campos').item.json.campos_custom) ?? null) }},
+        "fonte_execucao": "real",
+        "mensagem_erro": {{ JSON.stringify((null) ?? null) }}
+      }
+    options:
+connections:
+  in:
+    - node: Tem Tags ou Campos?; type: if; kind: main; from_index: 1; to_index: 0
+    - node: [RD] Atualizar Tags e Campos; type: httpRequest; kind: main; from_index: 0; to_index: 0
+  out:

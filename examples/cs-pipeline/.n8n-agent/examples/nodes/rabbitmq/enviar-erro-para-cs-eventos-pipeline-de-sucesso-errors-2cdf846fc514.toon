@@ -1,0 +1,34 @@
+id: 2cdf846fc514
+node_type: rabbitmq
+full_type: n8n-nodes-base.rabbitmq
+source_workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+source_file: n8n-workflows/cs-dispatcher.json
+source_node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+credential_types:
+  - rabbitmq
+file: nodes/rabbitmq/enviar-erro-para-cs-eventos-pipeline-de-sucesso-errors-2cdf846fc514.toon
+source:
+  workflow: [CS Pipeline] [Dispatcher] - Fila Unica
+  file: n8n-workflows/cs-dispatcher.json
+  node: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+  lines: 400-429
+node:
+  name: Enviar - ERRO - para cs_eventos_pipeline_de_sucesso_errors
+  type: rabbitmq
+  full_type: n8n-nodes-base.rabbitmq
+  typeVersion: 1.1
+  parameters:
+    queue: ={{ $('Globals CS').item.json.FILA_ERROS }}
+    options:
+      durable: true
+      headers:
+        header:
+          - key: x-queue-type; value: quorum
+  credentials:
+    rabbitmq:
+      id: <rabbitmq-credential-id>
+      name: <rabbitmq-credential-name>
+connections:
+  in:
+    - node: Normaliza Erro; type: set; kind: main; from_index: 0; to_index: 0
+  out:

@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from common.project_config import active_profile, load_project_config
+
+def state_dir(root: Path) -> Path:
+    return (root.resolve() / ".n8n-agent" / "state").resolve()
+
+
+def state_path(root: Path, profile: str | None = None) -> Path:
+    config = load_project_config(root)
+    selected = active_profile(config, profile)
+    safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
+    return state_dir(root) / f"{safe}.json"
+
+
+def load_state(root: Path, profile: str | None = None) -> dict[str, Any]:
+    path = state_path(root, profile)
+    if not path.exists():
+        return {"version": 1, "profile": active_profile(load_project_config(root), profile), "workflows": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data.get("workflows"), dict):
+        data["workflows"] = {}
+    return data
+
+
+def save_state(root: Path, state: dict[str, Any], profile: str | None = None) -> Path:
+    path = state_path(root, profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def workflow_file_by_remote_id(root: Path, workflow_id: str, profile: str | None = None) -> Path | None:
+    state = load_state(root, profile)
+    record = (state.get("workflows") or {}).get(str(workflow_id))
+    if not isinstance(record, dict) or not record.get("file"):
+        return None
+    path = (root / str(record["file"])).resolve()
+    return path if path.exists() else None
+
+
+def upsert_workflow_state(
+    root: Path,
+    *,
+    profile: str | None = None,
+    workflow_id: str,
+    name: str | None,
+    file: Path,
+    remote_updated_at: str | None = None,
+    remote_hash: str | None = None,
+    local_hash: str | None = None,
+) -> dict[str, Any]:
+    state = load_state(root, profile)
+    state["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    workflows = state.setdefault("workflows", {})
+    try:
+        file_value = file.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        file_value = file.resolve().as_posix()
+    workflows[str(workflow_id)] = {
+        "id": str(workflow_id),
+        "name": name,
+        "file": file_value,
+        "remote_updatedAt": remote_updated_at,
+        "remote_hash": remote_hash,
+        "local_hash": local_hash,
+        "last_seen_at": state["updatedAt"],
+    }
+    save_state(root, state, profile)
+    return workflows[str(workflow_id)]
