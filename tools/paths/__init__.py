@@ -1,1 +1,1 @@
-"""Filesystem helper commands for n8n-agent-tools."""
+"""Filesystem helper commands for n8n-agent-mcp."""

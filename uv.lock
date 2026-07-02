@@ -128,7 +128,7 @@ wheels = [
 ]
 
 [[package]]
-name = "n8n-agent-tools"
+name = "n8n-agent-mcp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

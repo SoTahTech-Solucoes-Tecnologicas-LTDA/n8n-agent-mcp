@@ -15,7 +15,7 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 - Profiles e credenciais locais fora do repo.
 - Modo `local-only` para bloquear cloud.
 - Biblioteca TOON de exemplos de nodes reais.
-- Plugin inicial para agentes em `plugins/n8n-agent-tools`.
+- Plugin inicial para agentes em `plugins/n8n-agent-mcp`.
 - Projeto real de referência preservado em `examples/cs-pipeline`.
 
 ## Modelo Mental
@@ -50,7 +50,7 @@ uv run --project . n8n-agent mcp
 Depois de publicar o repositório:
 
 ```bash
-uv tool install git+https://github.com/<org>/<repo>.git
+uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
 n8n-agent --help
 ```
 
@@ -92,7 +92,7 @@ Salve credenciais fora do repositório:
 ```bash
 printf "$N8N_API_KEY" | n8n-agent project credentials set \
   --profile prod \
-  --host https://n8n.example.com \
+  --host https://n8n.sotahtech.com/ \
   --api-key-stdin
 ```
 
@@ -289,7 +289,7 @@ Os exemplos ficam em `.n8n-agent/examples`. Eles ajudam agentes a criar nodes co
 │   ├── paths/                     # utilitários auxiliares
 │   └── common/                    # infra compartilhada
 ├── tests/                         # testes de fumaça e contratos principais
-├── plugins/n8n-agent-tools/       # plugin inicial para agentes
+├── plugins/n8n-agent-mcp/       # plugin inicial para agentes
 ├── examples/cs-pipeline/          # projeto real preservado como referência
 └── .github/workflows/ci.yml       # CI
 ```
@@ -302,6 +302,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)
+- [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
 - [Local-only mode](docs/LOCAL_ONLY.md)
 - [Cloud scope, tags e pathRules](docs/CLOUD_SCOPE.md)
 - [Biblioteca TOON de exemplos](docs/EXEMPLOS_TOON.md)

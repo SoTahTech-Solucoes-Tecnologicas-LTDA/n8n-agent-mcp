@@ -62,7 +62,7 @@ Usage:
   n8n-agent cloud <list|status|diff|pull|push|create|activate|executions|tags> [...]
 
 Install globally:
-  uv tool install git+https://github.com/<org>/<repo>.git
+  uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
 
 MCP command for agents:
   n8n-agent mcp

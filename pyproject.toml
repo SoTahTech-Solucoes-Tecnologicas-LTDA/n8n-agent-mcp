@@ -1,5 +1,5 @@
 [project]
-name = "n8n-agent-tools"
+name = "n8n-agent-mcp"
 version = "0.1.0"
 description = "Global CLI and MCP tools for token-efficient n8n workflow work."
 requires-python = ">=3.11"

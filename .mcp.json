@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "n8n-agent-tools": {
+    "n8n-agent-mcp": {
       "command": "uv",
       "args": ["run", "--project", ".", "n8n-agent", "mcp"]
     }

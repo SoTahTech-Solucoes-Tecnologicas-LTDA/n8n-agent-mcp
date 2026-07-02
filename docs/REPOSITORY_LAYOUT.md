@@ -11,7 +11,7 @@ Nenhum material real precisa ser apagado para chegar lá. A organização deve s
 
 ```text
 .
-├── pyproject.toml                 # pacote global n8n-agent-tools
+├── pyproject.toml                 # pacote global n8n-agent-mcp
 ├── prompts/                       # prompt canônico empacotado
 ├── tools/                         # código Python do pacote
 │   ├── n8n_agent/                 # CLI global + templates

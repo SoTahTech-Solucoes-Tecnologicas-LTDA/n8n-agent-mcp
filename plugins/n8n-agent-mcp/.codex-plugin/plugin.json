@@ -1,5 +1,5 @@
 {
-  "name": "n8n-agent-tools",
+  "name": "n8n-agent-mcp",
   "version": "0.1.0",
   "description": "Skills and MCP wiring for token-efficient n8n workflow development.",
   "author": {
@@ -7,8 +7,8 @@
     "email": "dev@sotahtech.com",
     "url": "https://github.com/sotahtech"
   },
-  "homepage": "https://github.com/sotahtech/n8n-agent-tools",
-  "repository": "https://github.com/sotahtech/n8n-agent-tools",
+  "homepage": "https://github.com/sotahtech/n8n-agent-mcp",
+  "repository": "https://github.com/sotahtech/n8n-agent-mcp",
   "license": "MIT",
   "keywords": [
     "n8n",
@@ -29,9 +29,9 @@
       "Write",
       "MCP"
     ],
-    "websiteURL": "https://github.com/sotahtech/n8n-agent-tools",
-    "privacyPolicyURL": "https://github.com/sotahtech/n8n-agent-tools",
-    "termsOfServiceURL": "https://github.com/sotahtech/n8n-agent-tools",
+    "websiteURL": "https://github.com/sotahtech/n8n-agent-mcp",
+    "privacyPolicyURL": "https://github.com/sotahtech/n8n-agent-mcp",
+    "termsOfServiceURL": "https://github.com/sotahtech/n8n-agent-mcp",
     "defaultPrompt": [
       "Inspect this n8n workflow without opening the full JSON.",
       "Work local-only on these n8n workflows.",

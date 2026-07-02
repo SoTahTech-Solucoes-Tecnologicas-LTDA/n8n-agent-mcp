@@ -867,7 +867,7 @@ def _handle(message: Json) -> Json | None:
                     "prompts": {"listChanged": False},
                     "resources": {"listChanged": False},
                 },
-                "serverInfo": {"name": "n8n-agent-tools", "version": "0.1.0"},
+                "serverInfo": {"name": "n8n-agent-mcp", "version": "0.1.0"},
                 "instructions": SERVER_INSTRUCTIONS,
             },
         )

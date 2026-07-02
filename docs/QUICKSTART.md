@@ -3,7 +3,7 @@
 ## 1. Instalar a ferramenta global
 
 ```bash
-uv tool install git+https://github.com/<org>/<repo>.git
+uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
 ```
 
 Durante desenvolvimento deste repo, use:

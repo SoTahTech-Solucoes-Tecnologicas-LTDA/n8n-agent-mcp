@@ -218,7 +218,7 @@ def test_mcp_initialize_tools_and_project_config(tmp_path: Path) -> None:
         return json.loads(proc.stdout.readline())
 
     initialized = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-    assert initialized["result"]["serverInfo"]["name"] == "n8n-agent-tools"
+    assert initialized["result"]["serverInfo"]["name"] == "n8n-agent-mcp"
     tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     tool_names = {item["name"] for item in tools["result"]["tools"]}
     assert "project_config_read" in tool_names
