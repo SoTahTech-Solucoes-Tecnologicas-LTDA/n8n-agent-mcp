@@ -9,6 +9,8 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 - CLI global: `n8n-agent`.
 - Servidor MCP: `n8n-agent mcp`.
 - Bootstrap de projeto: `n8n-agent project init`.
+- Registro de MCP e skill por cliente, com plano e merge de configuração.
+- Doctor offline e diagnóstico remoto opcional.
 - Leitura e edição local de workflows JSON.
 - Sync explícito com a API pública do n8n.
 - Escopo cloud por projeto para evitar varrer a instância inteira.
@@ -36,7 +38,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos nunca devem entrar no repo. O escopo remoto deste cliente usa tags, regex de nome e manifesto de IDs. A API pública do n8n 2.50.6 já permite gerenciar pastas e criar/mover workflows nelas, mas este cliente ainda não oferece comandos dedicados nem sync por pasta remota; veja a [investigação de compatibilidade](docs/REFAC_PASTAS_TAGS.md).
+Segredos ficam fora do repo. O escopo local usa tags, regex de nome e manifesto de IDs. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
 
 ## Instalação
 
@@ -241,23 +243,15 @@ Comando do servidor:
 n8n-agent mcp
 ```
 
-Config genérica:
+Registre o cliente a partir do projeto inicializado:
 
-```json
-{
-  "mcpServers": {
-    "n8n-agent": {
-      "command": "n8n-agent",
-      "args": ["mcp"],
-      "env": {
-        "N8N_AGENT_ROOT": "."
-      }
-    }
-  }
-}
+```bash
+n8n-agent project register --client codex --scope project
+n8n-agent project register --client codex --scope project --apply
+n8n-agent doctor --format json
 ```
 
-Neste repo de desenvolvimento, `.mcp.json` usa `uv run --project . n8n-agent mcp`. Em projetos consumidores, prefira `n8n-agent mcp`.
+Substitua `codex` por `claude`, `gemini` ou `copilot` (Copilot CLI). O primeiro comando mostra o plano, o segundo aplica a skill e a configuração MCP, preservando outras entradas. Recarregue o cliente e confira a descoberta da skill e do servidor. Consulte os [formatos, conflitos e escopos de registro](docs/REGISTRO_CLIENTES.md).
 
 **Depois da instalação:** a CLI não registra automaticamente MCP/skills em cada cliente. `.mcp.json` atende ao formato do Claude Code; Codex usa `.codex/config.toml` e Gemini CLI usa `.gemini/settings.json`. Veja o [guia de conexão por agente](docs/AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
 
@@ -267,9 +261,9 @@ Neste repo de desenvolvimento, `.mcp.json` usa `uv run --project . n8n-agent mcp
 
 Operações cloud e o servidor MCP exigem que o root resolvido aponte para uma pasta inicializada com `n8n-agent.json`. Isso evita que um MCP global iniciado no diretório errado opere no workspace pai ou em outro projeto.
 
-Para `.mcp.json` versionado em equipe, mantenha `"N8N_AGENT_ROOT": "."`. Assim cada clone usa a própria pasta do projeto sem edição manual.
+O registro de projeto gera `mcp --project-id ID`: procura o projeto no cwd e ancestrais, confere seu ID e continua portátil entre clones. Inicie o cliente dentro desse projeto.
 
-Use caminho absoluto apenas em configuração pessoal/global de MCP, quando a ferramenta for registrada fora do projeto:
+O registro pessoal (`--scope user`) inclui `--root` absoluto e o ID. Se configurar manualmente por variável de ambiente, use o caminho absoluto quando o servidor começar fora do projeto:
 
 ```json
 "N8N_AGENT_ROOT": "/home/usuario/workspace/meu-projeto-n8n"
@@ -334,6 +328,11 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)
+- [Registro de MCP e skill por cliente](docs/REGISTRO_CLIENTES.md)
+- [Doctor e identidade REST/MCP](docs/DOCTOR.md)
+- [Capacidades, paginação e gateway](docs/API_CAPABILITIES.md)
+- [Tags](docs/TAGS.md)
+- [Credenciais remotas por schema](docs/REMOTE_CREDENTIALS.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
