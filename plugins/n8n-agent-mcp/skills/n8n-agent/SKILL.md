@@ -1,6 +1,7 @@
 ---
 name: n8n-agent
-description: Use when working on n8n workflow JSON projects with n8n-agent-mcp: inspect/edit workflows locally, manage n8n credentials and profiles, build TOON node examples, run local-only sessions, or sync with n8n Cloud/API only when explicitly requested.
+description: >-
+  Use when working on n8n workflow JSON projects with n8n-agent-mcp: inspect/edit workflows locally, manage n8n credentials and profiles, build TOON node examples, run local-only sessions, or sync with n8n Cloud/API only when explicitly requested.
 ---
 
 # n8n Agent

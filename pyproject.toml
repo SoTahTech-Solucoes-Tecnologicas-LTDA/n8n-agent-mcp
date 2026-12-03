@@ -5,6 +5,8 @@ description = "Global CLI and MCP tools for token-efficient n8n workflow work."
 requires-python = ">=3.11"
 dependencies = [
   "requests>=2.31",
+  "PyYAML>=6",
+  "tomlkit>=0.13",
   "jsonschema>=4.23",
   "pyyaml>=6.0",
 ]
@@ -26,6 +28,7 @@ build-backend = "setuptools.build_meta"
 packages = [
   "common",
   "n8n_agent",
+  "n8n_agent.assets",
   "n8n_agent.templates",
   "n8n_agent.templates.context",
   "n8n_cloud",
@@ -40,7 +43,9 @@ py-modules = ["mcp_server"]
 [tool.setuptools.package-dir]
 "" = "tools"
 prompts = "prompts"
+"n8n_agent.assets" = "plugins/n8n-agent-mcp"
 
 [tool.setuptools.package-data]
 n8n_agent = ["templates/context/*.md"]
 prompts = ["*.md"]
+"n8n_agent.assets" = [".codex-plugin/*.json", ".mcp.json", "skills/*/SKILL.md"]

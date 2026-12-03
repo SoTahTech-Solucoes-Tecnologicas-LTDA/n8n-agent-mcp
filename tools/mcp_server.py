@@ -293,6 +293,31 @@ def _cloud_list(args: Json) -> str:
     return _run_script("n8n_cloud/list.py", args, cmd)
 
 
+def _cloud_tags(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    action = args.get("action", "list")
+    if action == "list":
+        cmd.append("--list")
+    elif action == "create":
+        if not isinstance(args.get("name"), str):
+            raise RuntimeError("Informe name para criar uma tag.")
+        cmd.append("--create=" + args["name"])
+    elif action in {"apply", "clear"}:
+        if not args.get("workflow_id") or str(args["workflow_id"]).startswith("-"):
+            raise RuntimeError("Informe workflow_id válido.")
+        cmd.extend(["--" + action, str(args["workflow_id"])])
+        if action == "apply":
+            names = args.get("names")
+            if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names):
+                raise RuntimeError("Informe names com ao menos uma tag; use action=clear para limpar.")
+            cmd.extend("--tag-name=" + name for name in names)
+    else:
+        raise RuntimeError("Ação de tags inválida.")
+    return _run_script("n8n_cloud/tags.py", args, cmd)
+
+
 def _cloud_status(args: Json) -> str:
     cmd: list[str] = []
     _allow_cloud(cmd, args)
@@ -511,7 +536,29 @@ def _examples_read(args: Json) -> str:
     return _run_script("n8n_examples/read.py", args, cmd)
 
 
+def _project_register(args: Json) -> str:
+    from n8n_project.registration import register_client
+    result = register_client(
+        str(args["client"]), str(args.get("scope", "project")), PROJECT_ROOT,
+        components=str(args.get("components", "both")), apply=bool(args.get("apply", False)),
+        replace=bool(args.get("replace", False)),
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 TOOLS: dict[str, ToolDef] = {
+    "project_register": ToolDef(
+        "project_register",
+        "Planeja registro de skill/MCP no cliente. apply=true grava; padrão somente plano.",
+        _schema({
+            "client": _str("Cliente CLI.", enum=["codex", "claude", "gemini", "copilot"]),
+            "scope": _str("Escopo.", default="project", enum=["project", "user"]),
+            "components": _str("Componentes.", default="both", enum=["both", "skill", "mcp"]),
+            "apply": _bool("Aplica o registro explicitamente."),
+            "replace": _bool("Substitui somente entradas conflitantes n8n-agent."),
+        }, required=["client"]),
+        _project_register,
+    ),
     "n8n_local_list": ToolDef(
         "n8n_local_list",
         "Lista workflows JSON locais com metadata leve. Use antes de escolher arquivos.",
@@ -661,6 +708,24 @@ TOOLS: dict[str, ToolDef] = {
             }
         ),
         _cloud_list,
+    ),
+    "n8n_cloud_tags": ToolDef(
+        "n8n_cloud_tags",
+        "Lista/cria tags; apply substitui todas as associações e clear remove as associações do workflow.",
+        _schema(
+            {
+                "action": _str("Operação explícita.", default="list", enum=["list", "create", "apply", "clear"]),
+                "name": _str("Nome para criação, até 24 caracteres no contrato conservador."),
+                "names": _array("Nomes para associação; substitui todas as tags do workflow."),
+                "workflow_id": _str("ID remoto para apply/clear."),
+                "profile": _str("Perfil do projeto."),
+                "allow_cloud": _bool("Override local-only somente a pedido explícito."),
+                "max_results": _int("Máximo exibido; coleta percorre todas as páginas.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            },
+        ),
+        _cloud_tags,
     ),
     "n8n_cloud_status": ToolDef(
         "n8n_cloud_status",

@@ -8,6 +8,8 @@ n8n-agent mcp
 
 Em projetos inicializados com `--with-mcp`, o arquivo `.mcp.json` já aponta para esse comando. Esse formato é usado pelo Claude Code; outros clientes precisam de sua configuração própria. Instalar a CLI com `uv tool install` não registra automaticamente o MCP nem instala a skill em cada agente.
 
+Use [o registro explícito por cliente](REGISTRO_CLIENTES.md): `n8n-agent project register --client codex --scope project` mostra o plano; acrescente `--apply` após revisá-lo. O comando instala a skill e mescla a configuração MCP, preservando outras entradas. O registro portátil confere o ID do projeto; os snippets manuais abaixo exigem cuidado com cwd.
+
 ## Conectar o MCP local ao agente
 
 Execute o agente dentro do projeto inicializado com `n8n-agent.json`. `N8N_AGENT_ROOT=.` é relativo ao diretório em que o servidor começa; em configurações globais/pessoais, use o caminho absoluto do projeto. Confira também se o processo do agente consegue encontrar o executável `n8n-agent` no PATH.
