@@ -386,9 +386,22 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     if not selected_scope and not options.get("allow_all_scope"):
                         raise SetupError("Pull exige escopo explícito (--tag/--workflow-id/--name-regex ou manifesto existente); usar todo o projeto exige --allow-all-scope. Nenhuma criação executada.")
                 if options.get("new_project") and not project:
+                    from n8n_cloud.organization import require_operation, resource_name
+                    try:
+                        resource_name(options["new_project"])
+                        require_operation(report, "POST", "/projects")
+                    except ValueError:
+                        raise SetupError("Criação de projeto não comprovada: confira nome e capacidade POST /projects; nenhuma mutação enviada.") from None
                     created = _checkpoint_mutation(journal_path, state, "create_project", {"name": options["new_project"]}, lambda: project_mutation(client, report, "create", name=options["new_project"], write=True))
                     project = created["project_id"]
                 if options.get("new_folder") and not options.get("remote_folder_id"):
+                    from n8n_cloud.organization import require_operation, resource_name
+                    try:
+                        resource_name(options["new_folder"], folder=True)
+                        resource_id(options.get("parent_folder_id") or "0", label="parentFolderId")
+                        require_operation(report, "POST", f"/projects/{project}/folders")
+                    except ValueError:
+                        raise SetupError("Criação de pasta não comprovada: confira nome, parentFolderId e capacidade pública; nenhuma mutação enviada.") from None
                     created = _checkpoint_mutation(journal_path, state, "create_folder", {"project_id": project, "name": options["new_folder"], "parent_id": options.get("parent_folder_id") or "0"}, lambda: folder_mutation(client, report, "create", project_id=project, name=options["new_folder"], parent_id=options.get("parent_folder_id"), write=True))
                     options["remote_folder_id"] = created["folder_id"]
                     if project == "personal":
@@ -495,6 +508,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Setup guiado, idempotente e retomável; project init permanece não interativo. Habilitar MCP no n8n também exige conectar/aprovar no cliente.")
     add_common_output_args(parser, include_max_results=False)
     add_cloud_args(parser)
+    parser._option_string_actions["--api-key"].help = "Recusado no setup; use --api-key-stdin, ambiente ou store pessoal."
+    parser._option_string_actions["--allow-cloud"].help = "Setup preserva local-only; altere o modo explicitamente antes de conectar."
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--config", help="JSON de opções; prefira arquivo fora do repositório para segredos.")
     parser.add_argument("--stdin-config", action="store_true", help="Lê JSON de opções/segredos de stdin; não combina com --api-key-stdin.")

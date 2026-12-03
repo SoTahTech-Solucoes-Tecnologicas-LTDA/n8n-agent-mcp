@@ -437,3 +437,11 @@ def test_failed_replacement_key_preserves_previously_saved_credentials(sandbox, 
     with pytest.raises(setup.SetupError, match="Teste REST falhou"):
         run(connected(sandbox, api_key="synthetic-invalid-key"))
     assert resolve_project_credentials(sandbox)["api_key"] == "synthetic-rest-secret"
+
+
+def test_unadvertised_create_does_not_poison_journal_as_unknown(sandbox, api, monkeypatch):
+    monkeypatch.setattr("common.capabilities.discover_capabilities", lambda *a, **k: {"status": "unsupported", "resources": {}, "scopes": []})
+    with pytest.raises(setup.SetupError, match="Criação de pasta não comprovada"):
+        run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+    assert "create_folder" not in journal(sandbox)["steps"]
+    assert not any(method == "POST" for method, *_ in api.calls)
