@@ -54,7 +54,7 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Editar arquivos locais, diff, índice e exemplos TOON | Não trabalha nos arquivos do repo | Não trabalha nos arquivos do repo | CLI e MCP local |
 | Pastas, mover/renomear e arquivar workflows | Operações públicas confirmadas | Depende das ferramentas anunciadas; arquivamento confirmado | API genérica para rotas permitidas; comandos dedicados e sync por pasta pendentes |
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
-| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run confirmados | Criação/edição disponíveis, sem todas as operações REST de linhas na sessão testada | `/data-tables` ainda bloqueado na allowlist; integração pendente |
+| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
 | Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
 | Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | Conectar o nativo separadamente; catálogo/scaffold próprio pendente |
 | Executar workflow manualmente | `/workflows/{id}/run` confirmado | Execução manual confirmada | Comando dedicado de execução pendente |
