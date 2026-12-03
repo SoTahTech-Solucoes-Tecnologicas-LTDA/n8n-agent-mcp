@@ -549,7 +549,29 @@ def _examples_read(args: Json) -> str:
     return _run_script("n8n_examples/read.py", args, cmd)
 
 
+def _project_register(args: Json) -> str:
+    from n8n_project.registration import register_client
+    result = register_client(
+        str(args["client"]), str(args.get("scope", "project")), PROJECT_ROOT,
+        components=str(args.get("components", "both")), apply=bool(args.get("apply", False)),
+        replace=bool(args.get("replace", False)),
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 TOOLS: dict[str, ToolDef] = {
+    "project_register": ToolDef(
+        "project_register",
+        "Planeja registro de skill/MCP no cliente. apply=true grava; padrão somente plano.",
+        _schema({
+            "client": _str("Cliente CLI.", enum=["codex", "claude", "gemini", "copilot"]),
+            "scope": _str("Escopo.", default="project", enum=["project", "user"]),
+            "components": _str("Componentes.", default="both", enum=["both", "skill", "mcp"]),
+            "apply": _bool("Aplica o registro explicitamente."),
+            "replace": _bool("Substitui somente entradas conflitantes n8n-agent."),
+        }, required=["client"]),
+        _project_register,
+    ),
     "n8n_local_list": ToolDef(
         "n8n_local_list",
         "Lista workflows JSON locais com metadata leve. Use antes de escolher arquivos.",
