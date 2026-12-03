@@ -52,7 +52,7 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Tarefa | API pública REST | MCP nativo | Situação neste cliente |
 | --- | --- | --- | --- |
 | Editar arquivos locais, diff, índice e exemplos TOON | Não trabalha nos arquivos do repo | Não trabalha nos arquivos do repo | CLI e MCP local |
-| Pastas, mover/renomear e arquivar workflows | Operações públicas confirmadas | Depende das ferramentas anunciadas; arquivamento confirmado | API genérica para rotas permitidas; comandos dedicados e sync por pasta pendentes |
+| Pastas, mover/renomear e arquivar workflows | Operações públicas na referência 2.50.6 | Depende das ferramentas anunciadas | `cloud projects/folders/workflow/sync` e MCP equivalentes; árvore por IDs e seletores por profile |
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
 | Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
 | Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
