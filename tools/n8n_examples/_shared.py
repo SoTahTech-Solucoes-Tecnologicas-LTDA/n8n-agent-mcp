@@ -55,7 +55,11 @@ def _redact_value(value: Any, path: str = "") -> Any:
     if SENSITIVE_KEY_RE.search(key):
         return "<redacted>"
     if isinstance(value, dict):
-        return {str(child_key): _redact_value(child_value, f"{path}.{child_key}" if path else str(child_key)) for child_key, child_value in value.items()}
+        # n8n stores headers/query parameters as [{name: "Authorization", value: "..."}].
+        # Inspect the semantic name as well as JSON keys, including short secrets.
+        semantic_name = value.get("name") or value.get("key")
+        sensitive_pair = isinstance(semantic_name, str) and bool(SENSITIVE_KEY_RE.search(semantic_name))
+        return {str(child_key): "<redacted>" if sensitive_pair and child_key in {"value", "values"} else _redact_value(child_value, f"{path}.{child_key}" if path else str(child_key)) for child_key, child_value in value.items()}
     if isinstance(value, list):
         return [_redact_value(item, path) for item in value]
     if isinstance(value, str) and SECRET_VALUE_RE.search(value.strip()):
