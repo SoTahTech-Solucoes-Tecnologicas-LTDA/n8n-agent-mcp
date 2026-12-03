@@ -2,6 +2,8 @@
 
 `cloud lifecycle` e a ferramenta MCP `n8n_cloud_lifecycle` usam a API pública REST do profile selecionado. Execução manual, histórico, versões e dependências exigem que a rota correspondente esteja anunciada no discovery. Uma rota ausente ou discovery indisponível produz um diagnóstico de capacidade; isso não comprova ausência de licença ou de permissão. O MCP nativo opcional continua com seu transporte e autenticação próprios e não é usado como alternativa mutável.
 
+`run` e `rollback` respeitam os seletores `profiles.<profile>.remote` de projeto, pasta e arquivamento. O ID explícito precisa pertencer à seleção antes da leitura de seu conteúdo; o detalhe também é conferido contra o catálogo antes da mutação. A versão esperada não amplia essa seleção. Sem esses seletores, mantém-se o comportamento por ID explícito.
+
 ## Executar e acompanhar
 
 ```bash
@@ -45,7 +47,7 @@ n8n-agent cloud lifecycle version --workflow-id WORKFLOW_ID --version-id VERSION
 n8n-agent cloud lifecycle version --workflow-id WORKFLOW_ID --version-id VERSION_ID --include-data
 ```
 
-Por padrão, histórico e detalhes de versão apresentam metadados, não parâmetros de nodes, autores ou dados operacionais. `publication` identifica a versão editada, a publicada e diferenças entre elas. `version --include-data` inclui os campos de conteúdo retornados pelo endpoint.
+Por padrão, histórico e detalhes de versão apresentam metadados, não parâmetros de nodes, autores ou dados operacionais. `named_version_name` e `named_version_description` identificam o rótulo e a descrição da versão nomeada; não são o nome e a descrição do workflow. `publication` identifica a versão editada, a publicada e diferenças entre elas. `version --include-data` inclui os campos de conteúdo retornados pelo endpoint, separadamente desses metadados.
 
 Listagens usam paginação compartilhada: `--limit` é o tamanho da página, `--max-pages` limita a coleta e `--max-results` limita a apresentação. `complete`, `collected`, `pagination` e `presentation_truncated` distinguem coleta e exibição; iniciar com `--cursor` indica cobertura a partir daquele cursor, não a história anterior. Falha/página ausente/limite atingido não são relatados como coleta completa.
 
@@ -59,7 +61,9 @@ n8n-agent cloud lifecycle rollback --workflow-id WORKFLOW_ID \
 n8n-agent cloud publish WORKFLOW_ID
 ```
 
-O rollback restaura somente os campos de conteúdo efetivamente retornados pelo endpoint de versão e salva um **novo rascunho**. O DTO histórico investigado retorna nodes, connections, nodeGroups, name e description, mas não settings. Campos ausentes ou nulos mantêm os valores atuais; `settings: {}` obrigatório é preservado. A saída lista `restored_fields` e `preserved_current_fields`. Pin data, static data e organização atual são preservados; não são importados do histórico. Não se promete a restauração integral de um snapshot histórico que a API não forneceu.
+O rollback restaura somente os campos de conteúdo efetivamente retornados pelo endpoint de versão e salva um **novo rascunho**. O DTO histórico investigado fornece nodes, connections e nodeGroups; seus campos name e description são metadados da versão nomeada. O nome e a descrição atuais do workflow são preservados mesmo quando o rótulo histórico é diferente, vazio ou nulo. `selected_version` apresenta esses metadados como `named_version_name` e `named_version_description`.
+
+O endpoint público investigado omite settings, embora a entidade interna do n8n armazene configurações da versão. O rollback mantém as configurações atuais quando ausentes ou nulas na resposta, inclusive o objeto obrigatório `settings: {}`; somente restaura settings quando o endpoint efetivamente os fornece. A saída lista `restored_fields` e `preserved_current_fields`. Pin data, static data e organização atual são preservados; não são importados do histórico. Não se promete a restauração integral de um snapshot histórico que a API não forneceu.
 
 O comando verifica a versão esperada, relê conteúdo/publicação antes da escrita e usa o DTO de atualização compartilhado. Metadados readonly do GET não são ecoados no PUT. Para workflow publicado, salvar só é permitido quando o contrato comprova `publishIfActive=false`. Nenhuma ação de publish/activate é chamada por rollback. A janela concorrente após a última leitura continua existindo, porque a API não oferece CAS atômico. A reconciliação por GET informa `saved`, `different` ou `unknown`, a versão editada resultante e se a publicação permaneceu igual. Uma resposta de escrita perdida pode resultar em `partial=true` mesmo quando o rascunho foi confirmado salvo.
 
@@ -82,5 +86,7 @@ n8n-agent cloud executions --detail EXECUTION_ID --include-data \
 Dados operacionais podem conter dados pessoais e segredos de serviços; não pertencem aos exports versionáveis. O MCP permite a leitura opt-in, mas não expõe um parâmetro de export para arquivo.
 
 ## Contrato e validação
+
+Os campos históricos name/description são metadados da versão: o [serviço oficial de histórico](https://github.com/n8n-io/n8n/blob/n8n%402.50.6/packages/cli/src/workflows/workflow-history/workflow-history.service.ts) os grava de `versionMetadata` e distingue `workflowName`, `versionName` e `versionDescription` ao atualizar rótulos. A [entidade WorkflowHistory](https://github.com/n8n-io/n8n/blob/n8n%402.50.6/packages/%40n8n/db/src/entities/workflow-history.ts) mantém esses campos separadamente do workflow relacionado. A documentação de [histórico de versões](https://docs.n8n.io/workflows/history/) descreve a ação **Name version** como atribuir nome e descrição à versão.
 
 Referência de implementação: fontes oficiais [controller público de workflows](https://github.com/n8n-io/n8n/blob/n8n%402.50.6/packages/cli/src/public-api/v1/controllers/workflows.public.controller.ts), [DTO de execução](https://github.com/n8n-io/n8n/blob/n8n%402.50.6/packages/%40n8n/api-types/src/dto/workflows/run-workflow-public.dto.ts) e [DTO de dependências](https://github.com/n8n-io/n8n/blob/n8n%402.50.6/packages/%40n8n/api-types/src/dto/dependencies/dependency-public.dto.ts), n8n 2.50.6. Isso não garante que toda versão, licença ou profile anuncie as mesmas rotas. Os testes desta feature usam clientes falsos e servidor HTTP local com estado para execução assíncrona, falhas, timeouts, cancelamento local, status novos, histórico, rollback e paridade CLI/MCP. Nenhum workflow real foi executado; efeitos em serviços conectados, licenças e permissões da instância continuam sem validação live nesta feature.

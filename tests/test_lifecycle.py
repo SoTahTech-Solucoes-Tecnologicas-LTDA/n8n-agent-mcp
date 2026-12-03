@@ -21,10 +21,10 @@ from n8n_cloud import executions, lifecycle as lc
 
 SENSITIVE = "synthetic-operational-value-not-for-default-output"
 NODE = {"id": "node-fixture", "name": "Manual", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}}
-WORKFLOW = {"id": "w1", "name": "Fixture workflow", "nodes": [NODE], "connections": {}, "settings": {},
+WORKFLOW = {"id": "w1", "name": "Customer Flow", "description": "Workflow docs", "nodes": [NODE], "connections": {}, "settings": {},
             "versionId": "v2", "activeVersionId": "v1", "active": True, "updatedAt": "fixture-time", "pinData": {"Manual": [{"json": {"value": SENSITIVE}}]},
             "staticData": {"value": SENSITIVE}, "shared": [], "parentFolder": {"id": "fixture-folder"}}
-VERSION = {"workflowId": "w1", "versionId": "v0", "name": "Historical fixture", "nodes": [dict(NODE, parameters={"historical": True})], "connections": {}, "authors": SENSITIVE, "createdAt": "fixture-time"}
+VERSION = {"workflowId": "w1", "versionId": "v0", "name": "Release stable v1", "description": "Publish label", "nodes": [dict(NODE, parameters={"historical": True})], "connections": {}, "nodeGroups": [], "authors": SENSITIVE, "createdAt": "fixture-time"}
 
 
 class FixtureAPI:
@@ -247,7 +247,7 @@ def test_input_is_explicit_and_not_echoed_in_plans(monkeypatch, project):
     assert body["destinationNode"]["mode"] == "exclusive" and SENSITIVE not in json.dumps(result)
 
 
-def test_draft_rollback_preserves_required_empty_settings_and_live_version(monkeypatch, project):
+def test_draft_rollback_preserves_workflow_identity_empty_settings_and_live_version(monkeypatch, project):
     api = FixtureAPI()
     result = collect(monkeypatch, project, api, "rollback", "--workflow-id", "w1", "--version-id", "v0", "--expected-version-id", "v2", "--write")
     assert result["ok"] and result["draft_state"] == "saved" and result["publication_unchanged"] is True
@@ -257,6 +257,12 @@ def test_draft_rollback_preserves_required_empty_settings_and_live_version(monke
     assert api.workflow["pinData"] == WORKFLOW["pinData"] and api.workflow["staticData"] == WORKFLOW["staticData"]
     put = next(call for call in api.calls if call[0] == "PUT")
     assert put[2]["params"] == {"publishIfActive": "false"} and put[2]["json"]["settings"] == {}
+    assert put[2]["json"]["name"] == api.workflow["name"] == "Customer Flow"
+    assert put[2]["json"]["description"] == api.workflow["description"] == "Workflow docs"
+    assert result["selected_version"]["named_version_name"] == "Release stable v1"
+    assert result["selected_version"]["named_version_description"] == "Publish label"
+    assert result["restored_fields"] == ["nodes", "connections", "nodeGroups"]
+    assert result["preserved_current_fields"] == ["name", "description", "settings"]
     assert not any(call[0] == "POST" for call in api.calls)
     assert SENSITIVE not in json.dumps(result)
 
@@ -292,11 +298,83 @@ def test_history_and_version_distinguish_draft_and_published(monkeypatch, projec
     assert history["complete"] and history["response"]["collected"] == 2
     assert history["response"]["presentation_truncated"] and history["publication"]["draft_version_id"] == "v2"
     assert history["publication"]["published_version_id"] == "v1" and SENSITIVE not in json.dumps(history)
+    assert history["response"]["data"][0]["named_version_name"] == "Release stable v1"
+    assert history["response"]["data"][0]["named_version_description"] == "Publish label"
     metadata = collect(monkeypatch, project, api, "version", "--workflow-id", "w1", "--version-id", "v0")
     assert metadata["content_omitted"] and "content" not in metadata and "settings" not in metadata["restorable_fields"]
     assert "authors" not in metadata["version"]
+    assert metadata["version"]["named_version_name"] == "Release stable v1"
+    assert metadata["version"]["named_version_description"] == "Publish label"
+    assert not {"name", "description"} & metadata["version"].keys()
+    assert metadata["restorable_fields"] == ["nodes", "connections", "nodeGroups"]
     content = collect(monkeypatch, project, api, "version", "--workflow-id", "w1", "--version-id", "v0", "--include-data")
     assert content["content"]["nodes"][0]["parameters"] == {"historical": True}
+    assert set(content["content"]) == {"nodes", "connections", "nodeGroups"}
+
+
+@pytest.mark.parametrize("label", [None, ""])
+def test_rollback_never_uses_empty_version_labels_as_workflow_content(monkeypatch, project, label):
+    api = FixtureAPI()
+    api.version.update(name=label, description=label)
+    result = collect(monkeypatch, project, api, "rollback", "--workflow-id", "w1", "--version-id", "v0", "--expected-version-id", "v2", "--write")
+    assert result["ok"] and result["publication_unchanged"]
+    assert api.workflow["name"] == "Customer Flow" and api.workflow["description"] == "Workflow docs"
+    assert result["selected_version"]["named_version_name"] == label
+    assert result["selected_version"]["named_version_description"] == label
+
+
+def test_rollback_restores_empty_settings_only_when_returned_by_history(monkeypatch, project):
+    api = FixtureAPI()
+    api.workflow["settings"] = {"timezone": "America/Sao_Paulo"}
+    api.version["settings"] = {}
+    result = collect(monkeypatch, project, api, "rollback", "--workflow-id", "w1", "--version-id", "v0", "--expected-version-id", "v2", "--write")
+    assert result["ok"] and result["publication_unchanged"] and api.workflow["settings"] == {}
+    assert "settings" in result["restored_fields"] and "settings" not in result["preserved_current_fields"]
+
+
+@pytest.mark.parametrize("action,restriction", [
+    (action, restriction)
+    for action in ("run", "rollback")
+    for restriction in ("project", "folder", "archive", "detail-project", "detail-folder", "late-project", "late-folder", "allowed")
+    if action == "rollback" or not restriction.startswith("late-")
+])
+def test_lifecycle_mutations_respect_profile_remote_source(monkeypatch, project, action, restriction):
+    remote = {"projectId": "p1", "folderId": "selected-folder", "recursive": False}
+    if restriction == "archive":
+        remote["archived"] = "only"
+    (project / "n8n-agent.json").write_text(json.dumps({"id": "fixture-consumer", "activeProfile": "dev", "profiles": {"dev": {"remote": remote}}}))
+    class ScopedAPI(FixtureAPI):
+        def request(self, method, endpoint, **kwargs):
+            if endpoint in {"/workflows", "/projects/p1/folders"}:
+                self.calls.append((method, endpoint, copy.deepcopy(kwargs)))
+                if endpoint == "/projects/p1/folders":
+                    return {"data": [{"id": "selected-folder", "name": "Selected"}], "count": 1}
+                assert kwargs["params"]["projectId"] == "p1"
+                listed = copy.deepcopy(self.workflow)
+                listed["isArchived"] = False
+                listed["parentFolder"] = {"id": "outside-folder" if restriction == "folder" else "selected-folder"}
+                return self.page([] if restriction == "project" else [listed], kwargs["params"])
+            if endpoint == "/workflows/w1" and self.current_reads == 1:
+                if restriction == "late-project":
+                    self.workflow["shared"] = [{"projectId": "p2"}]
+                if restriction == "late-folder":
+                    self.workflow["parentFolder"] = {"id": "outside-folder"}
+            return super().request(method, endpoint, **kwargs)
+    api = ScopedAPI()
+    api.workflow.update(parentFolder={"id": "outside-folder" if restriction == "detail-folder" else "selected-folder"},
+                        shared=[{"projectId": "p2" if restriction == "detail-project" else "p1"}])
+    options = ["--workflow-id", "w1", "--profile", "dev", "--write", "--expected-version-id", "v2"]
+    options += ["--destination-node", "Manual"] if action == "run" else ["--version-id", "v0"]
+    if restriction == "allowed":
+        result = collect(monkeypatch, project, api, action, *options)
+        assert result["ok"]
+        assert len([call for call in api.calls if call[0] in {"POST", "PUT"}]) == 1
+    else:
+        with pytest.raises(ValueError, match="selecionad|Projeto|Pasta|projeto"):
+            collect(monkeypatch, project, api, action, *options)
+        assert not any(call[0] in {"POST", "PUT"} for call in api.calls)
+        if restriction in {"project", "folder", "archive"}:
+            assert not any(call[1] == "/workflows/w1" or "/versions/" in call[1] for call in api.calls)
 
 
 def test_dependency_inaccessible_and_missing_metadata_are_pending(monkeypatch, project):

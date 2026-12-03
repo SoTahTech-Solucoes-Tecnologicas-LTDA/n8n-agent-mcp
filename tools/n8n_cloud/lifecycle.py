@@ -23,13 +23,15 @@ from common.execution_model import execution_metadata
 from common.operational_io import emit_operational_result, read_object_input, validate_operational_output
 from common.pagination import TRANSPORT_ERRORS, collect_pages
 from common.project_config import require_project_root
+from common.remote_scope import selected_workflow_context, validate_selected_detail
 from common.workflow_model import canonical_workflow, publication_status, update_workflow_dto, workflow_hash
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error
 from n8n_cloud.workflow_write import discover_write_contract, reconcile_save
 from n8n_local._shared import project_root
 
 ACTIONS = ("run", "watch", "history", "version", "dependencies", "rollback")
-RESTORE_FIELDS = ("name", "description", "nodes", "connections", "nodeGroups", "settings")
+# History name/description label the version; they are not workflow content.
+RESTORE_FIELDS = ("nodes", "connections", "nodeGroups", "settings")
 
 
 def _id(value: Any, label: str) -> str:
@@ -101,8 +103,12 @@ def _safe_failure(exc: BaseException) -> dict[str, Any]:
 def _version_metadata(version: Any) -> dict[str, Any]:
     if not isinstance(version, dict):
         raise ValueError("Version response must be an object.")
-    return {key: version[key] for key in ("versionId", "workflowId", "name", "createdAt", "updatedAt", "autosaved")
-            if key in version and (version[key] is None or isinstance(version[key], (str, bool)))}
+    metadata = {key: version[key] for key in ("versionId", "workflowId", "createdAt", "updatedAt", "autosaved")
+                if key in version and (version[key] is None or isinstance(version[key], (str, bool)))}
+    for field in ("name", "description"):
+        if field in version and (version[field] is None or isinstance(version[field], str)):
+            metadata["named_version_" + field] = version[field]
+    return metadata
 
 
 def watch_execution(client: Any, execution_id: str, *, wait_timeout: float = 60, poll_interval: float = 1,
@@ -168,7 +174,8 @@ def watch_execution(client: Any, execution_id: str, *, wait_timeout: float = 60,
 
 def run_workflow(client: Any, workflow_id: str, *, destination_node: str, mode: str = "inclusive",
                  run_data: dict[str, Any] | None = None, dirty_node_names: list[str] | None = None,
-                 report: dict[str, Any] | None = None, expected_version_id: str | None = None) -> dict[str, Any]:
+                 report: dict[str, Any] | None = None, expected_version_id: str | None = None,
+                 root: Path | None = None, profile: str | None = None) -> dict[str, Any]:
     endpoint = f"/workflows/{_id(workflow_id, 'workflow_id')}/run"
     if not isinstance(destination_node, str) or not destination_node.strip() or mode not in {"inclusive", "exclusive"}:
         raise ValueError("destination-node and mode inclusive/exclusive are required.")
@@ -197,9 +204,11 @@ def run_workflow(client: Any, workflow_id: str, *, destination_node: str, mode: 
             valid = False
         if not valid:
             return {"ok": False, "blocked": True, "reason": "run_contract_mismatch"}
+    selection = selected_workflow_context(client, root, workflow_id, profile=profile) if root is not None else None
     current = client.get(f"/workflows/{_id(workflow_id, 'workflow_id')}")
     if not isinstance(current, dict) or not any(isinstance(node, dict) and node.get("name") == destination_node for node in current.get("nodes", [])):
         return {"ok": False, "blocked": True, "reason": "destination_node_not_found"}
+    validate_selected_detail(current, selection)
     if expected_version_id and current.get("versionId") != expected_version_id:
         return {"ok": False, "blocked": True, "reason": "remote_version_changed", "publication": publication_status(current)}
     result: dict[str, Any] = {"ok": False, "operation": "run", "workflowId": workflow_id, "state": "unknown",
@@ -229,9 +238,11 @@ def rollback_version(client: Any, workflow_id: str, version_id: str, *, expected
         blocked = _capability(contract["report"], method, path)
         if blocked:
             return blocked
+    selection = selected_workflow_context(client, root, workflow_id, profile=profile) if root is not None else None
     current = client.get(endpoint)
     if not isinstance(current, dict) or not isinstance(current.get("versionId"), str):
         return {"ok": False, "blocked": True, "reason": "current_version_unverifiable"}
+    validate_selected_detail(current, selection)
     if not expected_version_id or current["versionId"] != expected_version_id:
         return {"ok": False, "blocked": True, "reason": "remote_version_changed", "publication": publication_status(current)}
     before = publication_status(current)
@@ -245,7 +256,7 @@ def rollback_version(client: Any, workflow_id: str, version_id: str, *, expected
     intended = canonical_workflow(current)
     intended.pop("parentFolderId", None)  # Rollback never moves a workflow.
     restored = []
-    preserved = []
+    preserved = ["name", "description"]
     for field in RESTORE_FIELDS:
         if field in version and version[field] is not None:
             intended[field] = copy.deepcopy(version[field])
@@ -257,6 +268,7 @@ def rollback_version(client: Any, workflow_id: str, version_id: str, *, expected
     latest = client.get(endpoint)
     if not isinstance(latest, dict) or latest.get("versionId") != expected_version_id or workflow_hash(latest) != workflow_hash(current) or publication_status(latest) != before:
         return {"ok": False, "blocked": True, "reason": "remote_diverged_before_save"}
+    validate_selected_detail(latest, selection)
     mutation_error = None
     try:
         client.put(endpoint, json=payload, **({"params": {"publishIfActive": "false"}} if contract["draft_parameter"] else {}))
@@ -267,13 +279,14 @@ def rollback_version(client: Any, workflow_id: str, version_id: str, *, expected
     publication_unchanged = isinstance(observed, dict) and before["published"] == after["published"] and before["published_version_id"] == after["published_version_id"]
     result = {"ok": state == "saved" and publication_unchanged and mutation_error is None,
               "operation": "rollback", "workflowId": workflow_id, "selected_version_id": version_id,
+              "selected_version": _version_metadata(version),
               "draft_state": state, "publication": after, "publication_before": before,
               "publication_unchanged": publication_unchanged, "published_by_this_operation": False,
               "restored_fields": restored, "preserved_current_fields": preserved,
               "operational_fields": "Preserved from current workflow; never restored from history.",
               "partial": bool(mutation_error or state != "saved" or not publication_unchanged),
               "concurrency": "Expected version and content checked before save; no atomic CAS. Inspect the resulting draft before publishing.",
-              "limitation": "Only fields returned by the version endpoint are restored. Missing/null fields retain current values; this is not a full historical snapshot restore."}
+              "limitation": "Only returned historical content fields are restored. Version name/description are labels; workflow name/description stay current. Missing/null content retains current values; this is not a full historical snapshot restore."}
     if mutation_error:
         result["error"] = mutation_error
     return result
@@ -348,7 +361,8 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
     report = discover_capabilities(client, root=root, profile=args.profile)
     if action == "run":
         result = run_workflow(client, args.workflow_id, destination_node=args.destination_node, mode=args.mode,
-                              run_data=run_data, dirty_node_names=args.dirty_node, report=report, expected_version_id=args.expected_version_id)
+                              run_data=run_data, dirty_node_names=args.dirty_node, report=report, expected_version_id=args.expected_version_id,
+                              root=root, profile=args.profile)
         if args.wait and result.get("executionId"):
             watch = watch_execution(client, result["executionId"], wait_timeout=args.wait_timeout, poll_interval=args.poll_interval, include_data=args.include_data)
             result.update(observation=watch, ok=watch["ok"])
