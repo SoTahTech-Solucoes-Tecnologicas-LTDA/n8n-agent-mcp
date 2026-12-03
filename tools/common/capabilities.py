@@ -17,12 +17,18 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from common.api import AuthError, N8nApiError, NotFound
+from common.pagination import TRANSPORT_ERRORS
 
 
 def _identity(client: Any, profile: str | None, root: Any) -> str:
     parts = urlsplit(client.host.rstrip("/"))
     host = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.removesuffix("/api/v1").rstrip("/"), "", ""))
-    values = [host, str(Path(root).resolve()) if root else "", profile or "", client.api_key]
+    if root:
+        from common.project_config import active_profile, load_project_config
+        profile = active_profile(load_project_config(Path(root)), profile)
+    else:
+        profile = profile or os.environ.get("N8N_AGENT_PROFILE") or "default"
+    values = [host, str(Path(root).resolve()) if root else "", profile, client.api_key]
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -57,7 +63,7 @@ def discover_capabilities(client: Any, *, profile: str | None = None, root: Any 
         report.update(status="forbidden", diagnostic="Discovery denied (403). API-key scopes, project permissions or license may restrict access; the response alone does not identify which.")
     except NotFound:
         report.update(status="unsupported", diagnostic="Discovery unavailable (404). Use the explicit public API gateway and version-specific documentation; capabilities remain unknown.")
-    except (N8nApiError, TimeoutError, OSError):
+    except TRANSPORT_ERRORS:
         report["diagnostic"] = "Discovery failed. No capabilities inferred; retry with refresh."
     else:
         data = response.get("data") if isinstance(response, dict) else None

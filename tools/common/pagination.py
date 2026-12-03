@@ -7,7 +7,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from common.api import N8nApiError
+from common.api import N8nApiError, requests
+
+TRANSPORT_ERRORS = (N8nApiError, PermissionError, TimeoutError, OSError)
+if requests is not None:
+    TRANSPORT_ERRORS += (requests.exceptions.RequestException,)
 
 
 def collect_pages(client: Any, endpoint: str, *, params: dict[str, Any] | None = None,
@@ -45,7 +49,7 @@ def collect_pages(client: Any, endpoint: str, *, params: dict[str, Any] | None =
     for _ in range(max_pages):
         try:
             response = client.get(endpoint, params=dict(query))
-        except (N8nApiError, PermissionError, TimeoutError, OSError):
+        except TRANSPORT_ERRORS:
             # Do not echo server bodies: they can contain credential or operational data.
             result["pagination"]["reason"] = "request_failed"
             break
@@ -79,6 +83,7 @@ def collect_pages(client: Any, endpoint: str, *, params: dict[str, Any] | None =
             if not isinstance(count, int) or isinstance(count, bool) or count < 0:
                 result["pagination"]["reason"] = "missing_count_metadata"
                 break
+            result["nextSkip"] = query["skip"] + len(items)
             previous_total = result["pagination"].get("total")
             result["pagination"]["total"] = count
             if previous_total is not None and previous_total != count:

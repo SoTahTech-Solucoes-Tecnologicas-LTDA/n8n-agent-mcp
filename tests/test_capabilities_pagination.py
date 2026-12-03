@@ -240,3 +240,75 @@ def test_mcp_gateway_discovery_options_use_same_implementation(monkeypatch):
     mcp_server._cloud_discover({"profile": "dev", "refresh": True, "cache_ttl": 0})
     assert captured[1] == ("n8n_cloud/discover.py", ["--profile", "dev", "--refresh", "--cache-ttl", "0"])
     assert "n8n_cloud_discover" in mcp_server.TOOLS
+
+
+def test_discovery_effective_profile_isolates_same_connection(tmp_path):
+    config = tmp_path / "n8n-agent.json"
+    config.write_text(json.dumps({"activeProfile": "one"}))
+    client = Client([DISCOVERY, DISCOVERY])
+    discover_capabilities(client, root=tmp_path)
+    config.write_text(json.dumps({"activeProfile": "two"}))
+    assert not discover_capabilities(client, root=tmp_path)["cached"]
+    assert len(client.calls) == 2
+
+
+def test_discovery_expired_cache_and_network_timeout(monkeypatch):
+    from common import capabilities
+    from requests.exceptions import Timeout
+    now = capabilities.time.time()
+    client = Client([DISCOVERY, Timeout("sensitive error")])
+    discover_capabilities(client)
+    monkeypatch.setattr(capabilities.time, "time", lambda: now + 600)
+    report = discover_capabilities(client)
+    assert report["status"] == "unknown" and not report["cached"]
+    assert "sensitive error" not in json.dumps(report)
+    result = collect_pages(Client([Timeout("sensitive error")]), "/tags")
+    assert not result["complete"] and result["pagination"]["reason"] == "request_failed"
+
+
+def test_gateway_local_only_and_root_guards_run_before_network(tmp_path, monkeypatch):
+    from common import api as transport
+    calls = []
+    monkeypatch.setattr(transport.N8nClient, "get", lambda *args, **kwargs: calls.append(args))
+    args = discover.build_parser().parse_args(["--root", str(tmp_path), "--host", "https://example.invalid", "--api-key", "fictional-key"])
+    with pytest.raises(Exception):
+        discover.collect_payload(args)
+    (tmp_path / "n8n-agent.json").write_text('{"name":"isolated"}')
+    monkeypatch.setenv("N8N_AGENT_LOCAL_ONLY", "1")
+    with pytest.raises(SystemExit, match="local-only"):
+        discover.collect_payload(args)
+    assert not calls
+
+
+def test_gateway_write_get_null_and_params_rejected_before_network(monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "build_client", lambda args: pytest.fail("must not build client"))
+    for command in [["POST", "/data-tables"], ["GET", "/tags", "--body-json", "null"],
+                    ["GET", "/tags", "--body-json", "{}"], ["GET", "/tags", "--max-results", "-1"],
+                    ["GET", "/tags", "--max-pages", "0"], ["GET", "/tags", "--param", "secret-invalid"]]:
+        with pytest.raises(SystemExit) as error:
+            api.collect_payload(api.build_parser().parse_args([*command, "--root", str(tmp_path)]))
+        assert "secret-invalid" not in str(error.value)
+
+
+def test_single_page_does_not_claim_completeness_and_redacts():
+    result = api._summarize_response({"data": [{"api_key": "private-value"}], "nextCursor": "opaque"}, max_results=10)
+    assert result["complete"] is False
+    assert result["collected"] == 1 and not result["truncated"]
+    assert result["data"][0]["api_key"] == "<redacted>"
+    assert api._summarize_response({"data": []}, max_results=10)["complete"] is None
+
+
+@pytest.mark.parametrize("params,mode", [({"take": 0}, "offset"), ({"skip": -1}, "offset"),
+    ({"limit": 1}, "offset"), ({"cursor": "opaque"}, "offset"), ({"take": 10}, "cursor")])
+def test_pagination_rejects_mixed_or_invalid_contracts(params, mode):
+    with pytest.raises(ValueError):
+        collect_pages(Client([]), "/tags", params=params, mode=mode)
+
+
+def test_gateway_read_only_schema_field_names_are_preserved(monkeypatch, tmp_path):
+    schema = {"type": "object", "properties": {"password": {"type": "string"}, "apiKey": {"type": "string"}}}
+    client = Client()
+    client.request = lambda *args, **kwargs: schema
+    monkeypatch.setattr(api, "build_client", lambda args: client)
+    args = api.build_parser().parse_args(["GET", "/credentials/schema/fictional", "--allow-sensitive", "--root", str(tmp_path)])
+    assert api.collect_payload(args)["response"] == schema
