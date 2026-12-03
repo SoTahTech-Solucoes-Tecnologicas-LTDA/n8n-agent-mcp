@@ -344,7 +344,21 @@ def _cloud_api(args: Json) -> str:
     _flag(cmd, "--write", args.get("write"))
     _flag(cmd, "--allow-sensitive", args.get("allow_sensitive"))
     _flag(cmd, "--paginate", args.get("paginate"))
+    _opt(cmd, "--body-file", args.get("body_file"))
+    _opt(cmd, "--pagination-mode", args.get("pagination_mode"))
+    _opt(cmd, "--max-pages", args.get("max_pages"))
+    _flag(cmd, "--validate-schema", args.get("validate_schema"))
+    _flag(cmd, "--refresh-discovery", args.get("refresh_discovery"))
     return _run_script("n8n_cloud/api.py", args, cmd)
+
+
+def _cloud_discover(args: Json) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    _flag(cmd, "--refresh", args.get("refresh"))
+    _opt(cmd, "--cache-ttl", args.get("cache_ttl"))
+    return _run_script("n8n_cloud/discover.py", args, cmd)
 
 
 def _cloud_executions(args: Json) -> str:
@@ -701,6 +715,18 @@ TOOLS: dict[str, ToolDef] = {
         ),
         _cloud_pull,
     ),
+    "n8n_cloud_discover": ToolDef(
+        "n8n_cloud_discover",
+        "Descobre capacidades públicas por conexão; scopes não comprovam licença ou acesso ao projeto.",
+        _schema({
+            "profile": _str("Perfil da conexão."),
+            "refresh": _bool("Força atualização do cache isolado por conexão."),
+            "cache_ttl": _int("Validade em segundos; 0 desabilita cache.", default=300),
+            "allow_cloud": _bool("Override local-only somente com pedido explícito."),
+            "format": _common_format(),
+        }),
+        _cloud_discover,
+    ),
     "n8n_cloud_api": ToolDef(
         "n8n_cloud_api",
         "Chamada controlada à API pública n8n usando credenciais do projeto, sem expor API key.",
@@ -713,7 +739,12 @@ TOOLS: dict[str, ToolDef] = {
                 "body_json": _str("JSON do corpo para POST/PUT/PATCH."),
                 "write": _bool("Confirma métodos mutáveis POST/PUT/PATCH/DELETE."),
                 "allow_sensitive": _bool("Permite endpoints sensíveis como /credentials. Use só com pedido explícito."),
-                "paginate": _bool("Pagina GET /workflows."),
+                "paginate": _bool("Coleta páginas de listas GET, com completude explícita."),
+                "body_file": _str("Arquivo JSON dentro da raiz do projeto."),
+                "pagination_mode": _str("auto usa offset em pastas e cursor nas demais listas.", enum=["auto", "cursor", "offset"]),
+                "max_pages": _int("Limite de páginas coletadas.", default=1000),
+                "validate_schema": _bool("Exige validação do corpo pelo requestSchema do discovery."),
+                "refresh_discovery": _bool("Atualiza o cache de schema antes de validar."),
                 "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
                 "max_results": _int("Máximo de itens retornados em listas.", default=10),
                 "summary_only": _bool("Mostra só resumo."),
