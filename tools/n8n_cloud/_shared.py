@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from common.api import N8nApiError, N8nClient
+from common.pagination import collect_pages
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
 from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
 from common.project_mode import assert_cloud_allowed
@@ -81,18 +82,13 @@ def response_items(response: Any) -> list[dict[str, Any]]:
 
 
 def fetch_all_workflows(client: N8nClient, *, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    workflows: list[dict[str, Any]] = []
-    cursor = None
-    while True:
-        request_params = dict(params or {})
-        if cursor:
-            request_params["cursor"] = cursor
-        response = client.get("/workflows", params=request_params)
-        workflows.extend(response_items(response))
-        cursor = response.get("nextCursor") if isinstance(response, dict) else None
-        if not cursor:
-            break
-    return workflows
+    result = collect_pages(client, "/workflows", params=params)
+    if not result["complete"]:
+        raise N8nApiError(
+            f"Workflow catalogue incomplete after {result['collected']} items: "
+            f"{result['pagination']['reason']}. No bulk operation performed."
+        )
+    return result["data"]
 
 
 def maybe_filter_by_scope(
