@@ -206,7 +206,7 @@ def workflow_slug(workflow: dict[str, Any]) -> str:
     return slugify(value)
 
 
-def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[str, Any] | None = None) -> Path:
+def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[str, Any] | None = None, *, profile: str | None = None) -> Path:
     from common.text import slugify
 
     data = config or load_project_config(root)
@@ -234,7 +234,7 @@ def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[st
         if tag:
             return Path(slugify(tag)) / f"{workflow_slug(workflow)}.json"
     if layout == "by_profile":
-        profile = active_profile(data)
+        profile = active_profile(data, profile)
         return Path(slugify(profile)) / f"{workflow_slug(workflow)}.json"
     if layout == "by_tag_or_flat":
         tag = _first_tag(workflow)

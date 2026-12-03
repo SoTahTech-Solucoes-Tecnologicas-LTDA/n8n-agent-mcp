@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from common import api
 from common.api import Conflict, Forbidden, N8nClient, NotFound, ServerError
 from common.capabilities import _identity
-from common.sync_state import load_state, upsert_workflow_state
+from common.sync_state import load_state, upsert_workflow_state, sync_content_hash
 from common.workflow_model import canonical_workflow, create_workflow_dto, publication_status, update_workflow_dto, workflow_hash
 from n8n_cloud import create, diff, pull, push
 from n8n_cloud.workflow_write import discover_write_contract, publication, reconcile_save
@@ -190,7 +190,9 @@ def test_save_error_reconciles_and_reports_partial(project, remote, monkeypatch,
     assert result["pushed"] is True and result["partial"] is True
     assert result["draft_state"] == "saved" and result["error"]
     assert len([call for call in server.calls if call[0] == "PUT"]) == 1
-    assert load_state(project, "test")["workflows"]["w1"]["remote_hash"] == workflow_hash(server.workflow)
+    record = load_state(project, "test")["workflows"]["w1"]
+    assert record["ignored_operational_fields"] == ["pinData", "staticData"]
+    assert record["remote_hash"] == sync_content_hash(server.workflow, record["ignored_operational_fields"])
 
 
 def test_reconciliation_denied_does_not_advance_sync_state(project, remote, monkeypatch):

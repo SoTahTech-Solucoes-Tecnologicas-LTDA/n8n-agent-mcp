@@ -37,7 +37,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.fs import write_json_canonical
-from common.sync_state import upsert_workflow_state
+from common.sync_state import upsert_workflow_state, sync_content_hash, load_state
 from common.capabilities import _identity
 from common.workflow_model import workflow_hash
 from n8n_cloud._shared import (
@@ -46,7 +46,7 @@ from n8n_cloud._shared import (
     build_client,
     clean_workflow_payload,
     assert_scope_is_safe_for_bulk_write,
-    fetch_all_workflows,
+    fetch_workflows_for_args,
     handle_cloud_error,
     local_destination,
     maybe_filter_by_scope,
@@ -58,7 +58,7 @@ from n8n_local._shared import canonical_hash, node_line_index, project_root, rea
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Puxa workflow remoto para JSON local.")
-    add_common_output_args(parser, include_max_results=False)
+    add_common_output_args(parser)
     add_cloud_args(parser)
     add_scope_arg(parser)
     parser.add_argument("workflow_id", nargs="?")
@@ -77,10 +77,13 @@ def _pull_one(
     root: Path,
     client: object,
     remote: dict[str, object],
+    selection_context: dict[str, object] | None = None,
 ) -> dict[str, object]:
     workflow_id = str(remote.get("id") or args.workflow_id or "")
     remote_full = client.get(f"/workflows/{workflow_id}") if workflow_id else remote
     remote = remote_full if isinstance(remote_full, dict) else remote
+    from common.remote_scope import validate_selected_detail
+    validate_selected_detail(remote, selection_context)
     payload = remote if args.keep_meta else clean_workflow_payload(remote)
     excluded = []
     if not getattr(args, "include_operational_data", False):
@@ -92,7 +95,27 @@ def _pull_one(
     if args.path:
         target = resolve_project_output_path(root, args.path, allow_external=bool(args.allow_external_path))
     else:
-        target = local_destination(root, remote)
+        from common.project_config import load_project_config, workflow_relative_path
+        from n8n_local._shared import workflows_root
+        import hashlib
+        identity = _identity(client, getattr(args, "profile", None), root)
+        record = (load_state(root, getattr(args, "profile", None)).get("workflows") or {}).get(workflow_id, {})
+        if record.get("connection_identity") == identity and record.get("file") and (root / record["file"]).exists():
+            target = resolve_project_output_path(root, record["file"], allow_external=bool(args.allow_external_path))
+        else:
+            config = load_project_config(root)
+            if config.get("sync", {}).get("layout") == "by_profile":
+                target = workflows_root(root) / workflow_relative_path(root, remote, config, profile=getattr(args, "profile", None))
+                target = resolve_project_output_path(root, target)
+            else:
+                target = local_destination(root, remote)
+            if target.exists():
+                # No identity proof for this path: do not overwrite another profile,
+                # connection or an untracked file simply because its name/ID matches.
+                suffix = hashlib.sha256((identity + ":" + workflow_id).encode()).hexdigest()[:12]
+                target = target.with_name(f"{target.stem}--{suffix}.json")
+                if target.exists():
+                    raise ValueError("Destino sem identidade comprovada já existe; revise e informe --path explicitamente.")
     before = read_workflow_json(target) if target.exists() else {}
     if not args.dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -104,7 +127,8 @@ def _pull_one(
             name=remote.get("name"),
             file=target,
             remote_updated_at=remote.get("updatedAt"),
-            remote_hash=workflow_hash(remote),
+            remote_hash=sync_content_hash(remote, excluded),
+            ignored_operational_fields=excluded,
             connection_identity=_identity(client, getattr(args, "profile", None), root),
             local_hash=canonical_hash(payload),
         )
@@ -127,6 +151,19 @@ def _pull_one(
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     root = project_root(args)
+    from n8n_cloud.remote_sync import tree_layout_enabled, sync_remote_tree
+    from common.remote_scope import remote_selectors
+    if tree_layout_enabled(root):
+        if args.path or args.keep_meta or getattr(args, "include_operational_data", False):
+            raise ValueError("remote_tree usa export sanitizado e caminho gerenciado; remova --path/--keep-meta/--include-operational-data ou use layout legado explicitamente.")
+        if bool(args.scope) == bool(args.workflow_id):
+            raise ValueError("Informe workflow_id ou --scope, exclusivamente.")
+        result = sync_remote_tree(root, build_client(args), profile=args.profile,
+                                  selectors=remote_selectors(root, profile=args.profile, args=args),
+                                  only_id=args.workflow_id, scope=bool(args.scope),
+                                  allow_all_scope=args.allow_all_scope, write=not args.dry_run)
+        from n8n_cloud.remote_sync import present_sync_plan
+        return {**present_sync_plan(result, max_results=args.max_results), "remote_tree": True}
     if args.scope and args.workflow_id:
         raise SystemExit("Use workflow_id ou --scope, não ambos.")
     if not args.scope and not args.workflow_id:
@@ -136,17 +173,17 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
     client = build_client(args)
     if not args.scope:
-        return _pull_one(args, root=root, client=client, remote={"id": args.workflow_id})
+        from common.remote_scope import selected_workflow_context
+        context = selected_workflow_context(client, root, args.workflow_id, profile=args.profile, args=args)
+        return _pull_one(args, root=root, client=client, remote={"id": args.workflow_id}, selection_context=context)
 
     assert_scope_is_safe_for_bulk_write(root, allow_all_scope=bool(args.allow_all_scope))
-    remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
-        root,
-        fetch_all_workflows(client),
-        enabled=True,
-    )
+    from common.remote_scope import fetch_selected_workflows
+    selected_catalog = fetch_selected_workflows(client, root, profile=args.profile, args=args)
+    remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
     records = []
     for remote in remote_workflows:
-        records.append(_pull_one(args, root=root, client=client, remote=remote))
+        records.append(_pull_one(args, root=root, client=client, remote=remote, selection_context={"selectors": selected_catalog["selectors"], "listed": remote}))
     written = sum(1 for item in records if item.get("written"))
     payload: dict[str, object] = {
         "scope": scope_payload,
@@ -161,6 +198,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
 
 def render_text(payload: dict[str, object]) -> str:
+    if payload.get("remote_tree"):
+        import json
+        return json.dumps(payload, ensure_ascii=False, indent=2)
     if "scope" in payload:
         lines = [*render_scope_lines(payload["scope"]), f"workflows: {payload['total']}", f"written: {payload['written']}"]
         for warning in payload.get("warnings", []):
@@ -190,6 +230,8 @@ def main() -> None:
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, render_text)
+    if payload.get("remote_tree") and (payload.get("blocked") or payload.get("partial") or not payload.get("complete")):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

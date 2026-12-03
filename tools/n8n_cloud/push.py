@@ -35,7 +35,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import load_state, upsert_workflow_state
+from common.sync_state import load_state, upsert_workflow_state, sync_content_hash
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import update_workflow_dto, workflow_hash, publication_status
@@ -81,7 +81,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     if not getattr(args, "force", False):
         if not record.get("remote_hash") or record.get("connection_identity") != identity:
             return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation}
-        if record["remote_hash"] != workflow_hash(remote):
+        if any(field in data for field in record.get("ignored_operational_fields", [])):
+            return {"file": path, "pushed": False, "blocked": True, "reason": "operational_field_requires_explicit_sync_base", "validation": validation}
+        if record["remote_hash"] != sync_content_hash(remote, record.get("ignored_operational_fields")):
             return {"file": path, "pushed": False, "blocked": True, "reason": "remote_diverged", "validation": validation,
                     "publication": publication_status(remote)}
     contract = discover_write_contract(client, root=root, profile=profile)
@@ -97,10 +99,12 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         mutation_error = str(exc)
     # A response alone cannot prove publication/readiness, and a failed response may follow save.
     response, save_state = reconcile_save(client, str(workflow_id), payload)
+    ignored_fields = [field for field in record.get("ignored_operational_fields", []) if field not in data]
     if save_state == "saved" and isinstance(response, dict):
         upsert_workflow_state(root, profile=profile, workflow_id=str(workflow_id),
                               name=response.get("name") or data.get("name"), file=path,
-                              remote_updated_at=response.get("updatedAt"), remote_hash=workflow_hash(response),
+                              remote_updated_at=response.get("updatedAt"), remote_hash=sync_content_hash(response, ignored_fields),
+                              ignored_operational_fields=ignored_fields, remote_project_id=record.get("remote_project_id"),
                               local_hash=workflow_hash(data), connection_identity=identity)
     result = {"file": path, "workflow": {"id": workflow_id, "name": data.get("name")},
               "pushed": save_state == "saved", "draft_state": save_state, "activated": False,

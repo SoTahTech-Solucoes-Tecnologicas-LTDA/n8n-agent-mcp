@@ -48,6 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_output_args(parser, include_max_results=False)
     add_cloud_args(parser)
     parser.add_argument("workflow")
+    parser.add_argument("--project-id", help="ID remoto de destino, separado do id local do projeto.")
+    parser.add_argument("--parent-folder-id", help="ID remoto da pasta de destino.")
     parser.add_argument("--no-validate", action="store_true")
     parser.add_argument("--activate-after", action="store_true", help="Deprecated: explicit publication after verified creation; prefer cloud publish.")
     return parser
@@ -59,6 +61,13 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     data = read_workflow_json(path)
     if data.get("id"):
         raise SystemExit("Arquivo já tem id. Use push.py para atualizar.")
+    from n8n_cloud.organization import resource_id
+    if getattr(args, "project_id", None):
+        data["projectId"] = resource_id(args.project_id, label="projectId")
+        if data["projectId"] == "personal":
+            raise ValueError("create exige ID real de projeto; personal é alias apenas para rotas de pastas.")
+    if getattr(args, "parent_folder_id", None):
+        data["parentFolderId"] = resource_id(args.parent_folder_id, label="parentFolderId")
     validation = {"ok": True, "error": [], "warn": [], "info": []}
     if not args.no_validate:
         validation = validate_before_push(data)
