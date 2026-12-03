@@ -1238,6 +1238,23 @@ def _error(message_id: Any, code: int, message: str, data: Any = None) -> Json:
     return {"jsonrpc": "2.0", "id": message_id, "error": error}
 
 
+def _invoke_tool(tool: ToolDef, arguments: Json) -> str:
+    # Direct Python handlers need the same session guard as subprocess wrappers.
+    # Dispatch is synchronous; restore the process environment after every call.
+    enforce = _SESSION_LOCAL_ONLY and tool.name != "project_mode_set"
+    previous = os.environ.get(MODE_ENV)
+    if enforce:
+        os.environ[MODE_ENV] = "1"
+    try:
+        return tool.handler(arguments)
+    finally:
+        if enforce:
+            if previous is None:
+                os.environ.pop(MODE_ENV, None)
+            else:
+                os.environ[MODE_ENV] = previous
+
+
 def _handle(message: Json) -> Json | None:
     message_id = message.get("id")
     method = message.get("method")
@@ -1284,12 +1301,12 @@ def _handle(message: Json) -> Json | None:
         if name not in TOOLS:
             return _error(message_id, -32602, f"Tool desconhecida: {name}")
         try:
-            text = TOOLS[name].handler(arguments)
+            text = _invoke_tool(TOOLS[name], arguments)
             return _response(
                 message_id,
                 {"content": [{"type": "text", "text": text}], "isError": False},
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             return _response(
                 message_id,
                 {"content": [{"type": "text", "text": str(exc)}], "isError": True},
