@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from copy import copy
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,6 +38,12 @@ def validate_operational_output(args: Any, root: Path) -> None:
 
 
 def emit_operational_result(args: Any, payload: Any, render_text: Callable[[Any], str]) -> None:
+    if getattr(args, "dry_run", False):
+        # A local plan stays on stdout even when a destination was requested.
+        plan_args = copy(args)
+        plan_args.output = None
+        emit_result(plan_args, payload, render_text)
+        return
     if not getattr(args, "include_data", False) or not getattr(args, "output", None):
         emit_result(args, payload, render_text)
         return

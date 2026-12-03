@@ -357,6 +357,105 @@ def test_guards_and_dry_run_make_no_network_calls(monkeypatch, project):
         lc.collect_payload(args)
 
 
+@pytest.mark.parametrize("action,include_data", [
+    *((action, False) for action in lc.ACTIONS),
+    *((action, True) for action in ("run", "watch", "version")),
+])
+def test_cli_dry_run_output_never_writes_or_builds_client(project, tmp_path, action, include_data):
+    # Exercise the public CLI dispatch in a fresh interpreter, with no real connection.
+    command = ["cloud", "lifecycle", action, "--root", str(project), "--workflow-id", "w1",
+               "--execution-id", "e1", "--version-id", "v0", "--expected-version-id", "v2",
+               "--destination-node", "Manual", "--dry-run", "--format", "json"]
+    destination = (tmp_path if include_data else project) / "not-created" / "nested" / "plan.json"
+    command.extend(["--output", str(destination)])
+    if include_data:
+        command.extend(["--include-data", "--export-data"])
+        if action == "run":
+            command.append("--wait")
+    bootstrap = """
+import socket
+import sys
+from n8n_cloud import lifecycle, _shared
+from n8n_agent.cli import main
+def forbidden(*args, **kwargs):
+    raise AssertionError('dry-run attempted client construction or network')
+lifecycle.build_client = forbidden
+_shared.build_client = forbidden
+socket.socket.connect = forbidden
+socket.socket.connect_ex = forbidden
+socket.create_connection = forbidden
+socket.getaddrinfo = forbidden
+sys.argv = ['n8n-agent', *sys.argv[1:]]
+main()
+"""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("N8N_")}
+    env.update(N8N_AGENT_LOCAL_ONLY="1", N8N_HOST="https://fixture.invalid", N8N_API_KEY="fixture-key-not-real",
+               PYTHONDONTWRITEBYTECODE="1", XDG_CONFIG_HOME=str(tmp_path / "config"), XDG_CACHE_HOME=str(tmp_path / "cache"))
+    def snapshot():
+        return {str(path.relative_to(tmp_path)): path.read_bytes() if path.is_file() else None
+                for path in tmp_path.rglob("*")}
+    before = snapshot()
+    result = subprocess.run([sys.executable, "-B", "-c", bootstrap, *command], cwd=project,
+                            env=env, text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert snapshot() == before
+    assert not destination.exists() and not destination.parent.parent.exists()
+    plan = json.loads(result.stdout)
+    assert plan["state"] == "local_plan" and plan["network"] is False and plan["action"] == action
+
+
+def test_mcp_dry_run_parity_preserves_local_only_session(monkeypatch, project, tmp_path):
+    import mcp_server
+    guard = tmp_path / "network-guard"
+    guard.mkdir()
+    # The real MCP subprocess inherits this guard before importing its CLI module.
+    (guard / "sitecustomize.py").write_text("""
+import socket
+from n8n_cloud import lifecycle, _shared
+def forbidden(*args, **kwargs):
+    raise AssertionError('MCP dry-run attempted client construction or network')
+lifecycle.build_client = forbidden
+_shared.build_client = forbidden
+socket.socket.connect = forbidden
+socket.socket.connect_ex = forbidden
+socket.create_connection = forbidden
+socket.getaddrinfo = forbidden
+""")
+    for key in list(os.environ):
+        if key.startswith("N8N_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("PYTHONPATH", str(guard))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("N8N_AGENT_ROOT", str(project))
+    monkeypatch.setenv("N8N_HOST", "https://fixture.invalid")
+    monkeypatch.setenv("N8N_API_KEY", "fixture-key-not-real")
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", project)
+    monkeypatch.setattr(mcp_server, "PYTHON", sys.executable)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", False)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY_REASON", "")
+    def call(name, **arguments):
+        return mcp_server._handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": name, "arguments": arguments}})["result"]
+    def snapshot():
+        return {str(path.relative_to(tmp_path)): path.read_bytes() if path.is_file() else None
+                for path in tmp_path.rglob("*")}
+    before = snapshot()
+    assert not call("project_mode_set", mode="local-only", scope="session")["isError"]
+    for action, include_data in [(action, False) for action in lc.ACTIONS] + [(action, True) for action in ("run", "watch", "version")]:
+        result = call("n8n_cloud_lifecycle", action=action, workflow_id="w1", execution_id="e1", version_id="v0",
+                      expected_version_id="v2", destination_node="Manual", dry_run=True, format="json",
+                      include_data=include_data, wait=action == "run" and include_data)
+        assert not result["isError"], result
+        plan = json.loads(result["content"][0]["text"])
+        assert plan["state"] == "local_plan" and plan["network"] is False and plan["action"] == action
+    # A validation error is returned as an MCP error without killing the session.
+    assert call("n8n_cloud_lifecycle", action="watch", dry_run=True)["isError"]
+    assert not call("project_config_read")["isError"]
+    assert "session_local_only: true" in call("project_mode_read")["content"][0]["text"]
+    assert "N8N_AGENT_LOCAL_ONLY" not in os.environ
+    assert snapshot() == before
+
+
 @pytest.fixture
 def http_fixture():
     api = FixtureAPI()

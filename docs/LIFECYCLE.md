@@ -23,7 +23,7 @@ n8n-agent cloud lifecycle run --workflow-id WORKFLOW_ID \
 # Alternativas: --run-data-stdin ou --run-data-env NOME_DA_VARIAVEL
 ```
 
-A ferramenta MCP aceita `run_data_file` ou `run_data_env`; valores operacionais não são argumentos inline do contrato MCP. Os dados não são impressos no resultado ou no plano local. `--dry-run` valida a entrada e produz somente um plano local, sem rede, escrita ou alegação de prontidão remota. Sem `--write`, run/rollback são bloqueados antes de construir a conexão. O modo local-only bloqueia as chamadas remotas pelas mesmas regras dos demais comandos cloud.
+A ferramenta MCP aceita `run_data_file` ou `run_data_env`; valores operacionais não são argumentos inline do contrato MCP. Os dados não são impressos no resultado ou no plano local. `--dry-run` valida a entrada e produz somente um plano local, sem rede, escrita ou alegação de prontidão remota. O plano é emitido em stdout mesmo com `--output`: o dry-run não cria o arquivo nem seus diretórios, inclusive com `--include-data --export-data`. As restrições de exportação continuam sendo validadas. Sem `--write`, run/rollback são bloqueados antes de construir a conexão. O modo local-only bloqueia as chamadas remotas pelas mesmas regras dos demais comandos cloud.
 
 Uma execução iniciada retorna `executionId` não vazio. O acompanhamento só aceita uma observação cujo `id` corresponda ao solicitado; uma resposta sem essa correlação não confirma sucesso. Para retomar somente a observação:
 
