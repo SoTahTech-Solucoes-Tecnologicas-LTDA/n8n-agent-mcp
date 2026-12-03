@@ -1,0 +1,101 @@
+# Setup guiado e retomável
+
+`n8n-agent project setup` prepara o repositório, configura a conexão REST, escolhe o projeto/pasta e registra MCP e skill nos clientes escolhidos. `n8n-agent start` é um alias. `project init` continua disponível com seu comportamento não interativo anterior.
+
+```bash
+cd meu-projeto
+n8n-agent project setup
+```
+
+Em terminal interativo, o assistente pergunta profile, nome, diretório de workflows e modo. No modo conectado, reutiliza o store pessoal ou pede host e API key com entrada oculta. Aceita URLs como `https://exemplo.com/automacao/settings/api`, normalizando para `https://exemplo.com/automacao`. URLs com usuário, senha, query ou fragmento são recusadas.
+
+O setup lista projetos e pastas visíveis e permite escolher IDs ou criar recursos por capacidade anunciada pela API. Antes das criações e do pull, mostra o plano e pede autorização. Nenhuma criação é feita apenas para descobrir identidade.
+
+Um 403 na listagem de projetos pode indicar licença, scopes ou permissão: a resposta não permite determinar a causa. Você pode escolher `personal` explicitamente para consultar pastas. Workflows exigem o ID real do projeto: o setup tenta extraí-lo de `homeProject` das pastas existentes. Com árvore vazia, informe o ID real ou escolha explicitamente a criação de uma pasta e autorize o plano; a criação pode fornecer `resolved_project_id`. Se a identidade continuar incerta, o pull fica pendente.
+
+## Uso sem perguntas
+
+Preparação local, com registro de dois clientes no projeto:
+
+```bash
+n8n-agent project setup --non-interactive --local-only \
+  --name MeuProjeto --client codex --client claude
+```
+
+Conexão REST usando variáveis de ambiente já definidas ou credenciais já salvas:
+
+```bash
+n8n-agent project setup --non-interactive --connected --profile dev \
+  --remote-project-id ID_REAL --bootstrap empty --client codex
+```
+
+Para ler somente a chave de stdin, use `--api-key-stdin`. Para ler um objeto JSON de stdin, use `--stdin-config`. Um exemplo de objeto sem segredos:
+
+```json
+{
+  "local_only": false,
+  "profile": "dev",
+  "remote_project_id": "ID_REAL",
+  "remote_folder_id": "ID_PASTA",
+  "bootstrap": "pull",
+  "tags": ["MeuProjeto"],
+  "clients": ["codex", "claude"],
+  "indices": true,
+  "examples": true
+}
+```
+
+O mesmo objeto pode vir de `--config /caminho/config.json`. Se contiver `api_key` ou `native_token`, o arquivo deve ficar fora do root e ter permissão 0600 em POSIX. Prefira store pessoal, ambiente ou stdin para segredos. `--api-key` inline é recusado pelo setup; `--api-key-stdin`, `--stdin-config` e `--native-token-stdin` não podem compartilhar uma execução. Nunca coloque segredos em comandos salvos no histórico.
+
+O destino do store pessoal também deve ficar fora do repositório. Se `XDG_CONFIG_HOME` resolver para uma pasta dentro do root, o setup recusa a conexão antes de acessar a rede ou gravar credenciais.
+
+Um pull exige manifesto existente com filtros, `--tag`, `--workflow-id` ou `--name-regex`. Para selecionar todo o universo do projeto/pasta, use `--allow-all-scope` explicitamente. O setup não amplia um escopo vazio silenciosamente.
+
+Em um profile já configurado, o setup preserva pasta, recursividade e filtro de arquivados do mesmo projeto. No assistente, escolher `todas` remove explicitamente o filtro de pasta; escolher `nova:NOME` substitui a seleção anterior pela pasta criada.
+
+```bash
+# Exibe plano remoto e prepara arquivos locais; sem autorização não cria/puxa.
+n8n-agent project setup --non-interactive --connected --profile dev \
+  --remote-project-id ID_REAL --remote-folder-id ID_PASTA \
+  --bootstrap pull --tag MeuProjeto --indices --examples --client codex
+
+# Após revisar, retoma a mesma intenção e autoriza as ações escolhidas.
+n8n-agent project setup --non-interactive --profile dev --apply-remote
+```
+
+`--new-project NOME`, `--new-folder NOME` e `--parent-folder-id ID` solicitam criações explícitas. Elas exigem operação anunciada pelo discovery e autorização do plano. `--apply-remote` autoriza apenas as ações selecionadas; o setup não publica ou executa workflows, cria credenciais operacionais nem habilita recursos da instância.
+
+O pull usa os helpers de planejamento/sync por IDs, exporta sem `pinData`/`staticData` e preserva arquivos locais com modificações ou ocupações conflitantes. Índices e exemplos opcionais contêm apenas referências de tipos e metadados dos exports selecionados, sem valores de parâmetros. Referências já existentes são preservadas. Elas não constituem validação de configuração ou de execução do node.
+
+## Cancelamento, retomada e concorrência
+
+Ctrl+C preserva arquivos, credenciais já salvas e registros de clientes concluídos. Execute novamente no mesmo root/profile, sem `--force`. As escolhas públicas ficam em `.n8n-agent/state/setup/<hash-do-profile>.json`, ignorado pelo Git. O journal contém intenção antes das mutações, status e IDs confirmados; não contém chaves ou tokens.
+
+Uma criação com resposta incerta, parcial ou interrompida não é repetida automaticamente. Confira o recurso no n8n e informe `--remote-project-id`/`--remote-folder-id` do recurso existente para prosseguir. Não apague o journal para tentar novamente sem verificar o estado remoto. Uma criação confirmada é reutilizada na retomada. Autorizações permanecem válidas para a mesma intenção; alterações no plano exigem nova autorização.
+
+O journal vincula IDs e autorizações ao host REST normalizado e a um fingerprint não reversível da credencial. Trocar host ou chave exige outro profile, inclusive na rotação da chave: o setup não presume que credenciais diferentes representam a mesma conta. A recusa preserva o segredo anterior no store.
+
+Um lock não bloqueante por root/profile impede duas execuções simultâneas de repetirem o mesmo POST. Uma segunda execução recebe instrução para aguardar e retomar. O adapter usa `fcntl` em POSIX e `msvcrt` no Windows; Windows tem teste do adapter simulado, sem validação em máquina Windows nesta entrega.
+
+`--dry-run` produz apenas plano local: nenhuma escrita, cache ou rede. Não combina com `--output`. Ele não descobre capacidades nem comprova acesso remoto.
+
+## Local-only e prontidão
+
+`--local-only` prepara arquivos e clientes sem qualquer chamada remota, incluindo discovery e MCP nativo. Um bloqueio existente no projeto, em `N8N_AGENT_LOCAL_ONLY` ou na sessão MCP permanece efetivo ao escolher conectado. O setup não remove esse bloqueio com `--allow-cloud`; a mudança explícita de modo é feita por `project mode cloud-ok`, quando autorizada, e não remove um bloqueio de ambiente/sessão.
+
+O resultado distingue `status: prepared`, `local_ready` e `ready`. Preparar arquivos/registrar clientes não comprova ativação da skill no cliente, catálogo de nodes ou execução. Essas pendências aparecem em `readiness`, `pending` e `next_commands`; `ready` continua falso enquanto não foram comprovadas. O doctor acompanha a saída e usa o profile escolhido. Falha de autenticação retorna erro acionável e mantém a preparação para retomada.
+
+Os registros usam merge seguro por adapter e preservam outros servidores e configurações. Recarregue o cliente, aprove o projeto/MCP e confirme a descoberta da skill.
+
+## MCP nativo opcional
+
+Habilitar MCP no n8n também exige conectar o agente no cliente. Em **Settings → Instance-level MCP → Connect**, copie a Server URL. A URL do MCP nativo pode diferir do host REST. Seu token é separado da API key REST e fica no store pessoal/ambiente; `--native-token-stdin` lê o token sem colocá-lo no comando. OAuth ocorre no cliente oficial.
+
+```bash
+n8n-agent project setup --non-interactive --connected --profile dev \
+  --remote-project-id ID_REAL --native
+```
+
+Defina `N8N_MCP_URL`/`N8N_MCP_TOKEN` no ambiente pessoal ou use `--native-url` e stdin para token. O doctor compara evidências REST/MCP. Mesmo host, projeto acessível ou `identity: unverified` não comprovam mesma conta; o setup não cruza IDs entre conexões.
+
+A ferramenta MCP `project_setup` usa o mesmo engine, sem perguntas e com `local_only` explícito. Segredos vêm somente do ambiente/store pessoal; argumentos `api_key` e `native_token` são recusados para evitar persistência no histórico da ferramenta. `dry_run: true` é o plano sem escrita/rede e `apply_remote: true` autoriza as ações explicitamente selecionadas. O modo local-only da sessão continua sendo propagado pelo dispatcher compartilhado.

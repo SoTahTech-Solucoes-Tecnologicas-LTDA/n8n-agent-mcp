@@ -667,6 +667,15 @@ def _project_register(args: Json) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _project_setup(args: Json) -> str:
+    from n8n_project.setup import run_setup
+    # The session guard in _invoke_tool propagates local-only to this direct handler.
+    if any(key in args for key in ("api_key", "native_token")):
+        raise ValueError("Setup MCP usa segredos do ambiente/store pessoal; não envie tokens em argumentos da ferramenta.")
+    result = run_setup({**args, "root": str(PROJECT_ROOT)}, interactive=False, display=lambda _: None)
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+
 def _project_doctor(args: Json) -> str:
     from n8n_project.doctor import diagnose
     result = diagnose(PROJECT_ROOT, profile=args.get("profile"), online=bool(args.get("online", False)),
@@ -755,6 +764,27 @@ TOOLS: dict[str, ToolDef] = {
     "n8n_local_remove_node": ToolDef("n8n_local_remove_node","Remove node/conexões locais; protege único trigger.",_schema({"workflow":_str("Workflow local."),"name":_str("Nome."),"id":_str("ID."),"force":_bool("Permite remover único trigger."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow"]),_local_remove_node),
     "n8n_local_connect": ToolDef("n8n_local_connect","Conecta/remove conexão local, incluindo kind AI; dry-run/diff.",_schema({"workflow":_str("Workflow local."),"from":_str("Origem."),"to":_str("Destino."),"from_index":_int("Índice de saída."),"to_index":_int("Índice de entrada."),"kind":_str("Tipo, default main."),"remove":_bool("Remove conexão."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow","from","to"]),_local_connect),
     "n8n_local_format": ToolDef("n8n_local_format","Formata um workflow local com diff; apply explícito.",_schema({"workflow":_str("Workflow local."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow"]),_local_format),
+    "project_setup": ToolDef(
+        "project_setup", "Prepara projeto com journal e merge seguro; escolha local_only explicitamente. Segredos somente env/store; dry_run não escreve nem acessa rede.",
+        _schema({
+            "profile": _str("Profile isolado."), "name": _str("Nome local."), "workflows_dir": _str("Diretório relativo."),
+            "local_only": _bool("Bloqueia rede; false não remove bloqueio imposto por ambiente/sessão/projeto."),
+            "host": _str("Host REST sem segredos; chave via env/store."),
+            "bootstrap": _str("Conteúdo inicial.", enum=["empty", "pull"]),
+            "remote_project_id": _str("ID real remoto; personal é alias somente de pastas."),
+            "remote_folder_id": _str("ID de pasta ou 0 para raiz."),
+            "new_project": _str("Criação explícita de projeto por capacidade."), "new_folder": _str("Criação explícita de pasta."),
+            "parent_folder_id": _str("Pai da pasta nova."),
+            "tags": {"type": "array", "items": {"type": "string"}}, "workflow_ids": {"type": "array", "items": {"type": "string"}},
+            "name_regex": _str("Filtro explícito."), "allow_all_scope": _bool("Autoriza escopo total explicitamente."),
+            "apply_remote": _bool("Autoriza somente as ações remotas escolhidas; sem isso retorna plano."),
+            "clients": {"type": "array", "items": {"type": "string", "enum": ["codex", "claude", "gemini", "copilot"]}},
+            "indices": _bool("Gera índices de metadados selecionados."), "examples": _bool("Referências de tipos sem valores de parâmetros."),
+            "native": _bool("Doctor do MCP nativo opcional com URL/token próprios no store/env."),
+            "native_url": _str("Server URL nativo do Connect; sem token inline."),
+            "dry_run": _bool("Plano local sem escrita/cache/rede."), "timeout": _int("Prazo por probe.", default=15),
+        }), _project_setup,
+    ),
     "project_doctor": ToolDef(
         "project_doctor", "Diagnóstico offline read-only de instalação/root/skill/MCP; online/native exigem flags explícitas.",
         _schema({
