@@ -402,3 +402,5 @@ Ignorado por padrão:
 Arquivos legados sensíveis de projetos n8n, como `env.json` e `n8nac-config.json`, também ficam ignorados.
 
 A [matriz de compatibilidade](docs/COMPATIBILITY.md) separa contratos exercitados de validação externa pendente. Os comandos para reproduzir testes, build e smoke do wheel estão em [validação](docs/VALIDATION.md).
+
+A [cobertura do roadmap](docs/ROADMAP_COVERAGE.md) registra os critérios das issues #1–#19, com evidências offline e validações externas pendentes.
