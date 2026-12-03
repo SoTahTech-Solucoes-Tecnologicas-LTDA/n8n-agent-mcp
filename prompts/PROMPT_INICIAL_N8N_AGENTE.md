@@ -124,7 +124,7 @@ Quando o usuário enviar a tarefa, siga rigorosamente esta ordem:
 - NÃO renomeie um node sem usar `edit_node.py --rename-node` — renomear na mão quebra as `connections`.
 - NÃO remova um node sem antes confirmar com `get_connections.py` quem aponta para ele.
 - NÃO suba para a nuvem (`push.py`) sem rodar `validate.py` antes.
-- NÃO ative um workflow (`activate.py --on`) sem o usuário pedir, mesmo que a tarefa cite "publicar".
+- NÃO publique ou ative um workflow sem intenção explícita do usuário. Use `cloud publish <id>` para publicar deliberadamente; salvar o rascunho com push é uma etapa separada. Publicar não comprova prontidão do webhook nem executa um teste.
 
 ### Saída e formato
 
