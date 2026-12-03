@@ -1,88 +1,94 @@
 # Quickstart
 
-## 1. Instalar a ferramenta global
+## 1. Instalar e conferir a CLI
 
 ```bash
 uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
+n8n-agent --help
 ```
 
-Durante desenvolvimento deste repo, use:
+Durante desenvolvimento, use `uv run --project . n8n-agent --help`. Para testar uma branch ou o wheel desta PR sem instalar globalmente, siga o roteiro em [validação](VALIDATION.md).
 
-```bash
-uv run --project . n8n-agent --help
-```
-
-## 2. Criar o repo do projeto n8n
+## 2. Preparar o projeto pelo assistente
 
 ```bash
 mkdir meu-projeto-n8n
 cd meu-projeto-n8n
-
-n8n-agent project init \
-  --name "meu-projeto-n8n" \
-  --profile prod \
-  --host https://n8n.example.com \
-  --with-readme \
-  --with-mcp \
-  --with-context
+n8n-agent project setup
 ```
 
-## 3. Salvar credencial fora do repo
+Escolha profile, diretório de workflows e modo. No modo conectado, o assistente lê a API key com entrada oculta ou reutiliza o store pessoal, consulta capacidades e permite escolher projeto/pasta por ID. Aceita a URL de Settings/API, inclusive com prefixo de proxy. Um 403 não comprova falta de licença: confira scopes e permissões.
+
+Selecione os clientes que usará. Criações remotas e pull precisam de plano autorizado; nenhum workflow é publicado ou executado pelo setup. Para retomar após cancelamento, rode novamente no mesmo root/profile. Resposta incerta de criação exige conferir o recurso e fornecer seu ID, evitando repetir o POST. [Opções e recuperação](SETUP.md).
+
+Para preparar somente arquivos e registros locais sem rede:
 
 ```bash
-printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --api-key-stdin
-n8n-agent project credentials list
+n8n-agent project setup --non-interactive --local-only \
+  --client codex --client claude
 ```
 
-## 4. Definir escopo cloud do projeto
+Esse bloqueio persiste. Se decidir conectar depois, altere-o explicitamente com `n8n-agent project mode cloud-ok`; um bloqueio de ambiente ou sessão MCP continua valendo.
+
+## 3. Conectar e revisar o plano sem perguntas
+
+Com host/chave já no ambiente pessoal ou store externo, em um projeto sem bloqueio local-only:
 
 ```bash
-n8n-agent project scope init --tag "Projeto X"
-n8n-agent project scope show
+n8n-agent project setup --non-interactive --connected --profile dev \
+  --remote-project-id ID_REAL --remote-folder-id ID_PASTA \
+  --bootstrap pull --tag "Projeto X" --client codex
 ```
 
-## 5. Pull inicial seguro
+O comando prepara arquivos e apresenta o plano; retome para autorizar as ações escolhidas:
 
 ```bash
-n8n-agent cloud list --scope --profile prod
-n8n-agent cloud pull --scope --profile prod
+n8n-agent project setup --non-interactive --profile dev --apply-remote
+```
+
+Use `--api-key-stdin` para ler somente a chave de stdin, sem colocá-la no histórico. Chave REST e token do MCP nativo são distintos. Config versionável contém referências e seletores; segredos ficam no store pessoal fora do repo.
+
+Sem filtro de tag, ID ou regex, o pull não amplia o escopo silenciosamente. `--allow-all-scope` é uma escolha explícita de todos os workflows do projeto/pasta selecionados. `personal` é alias apenas para pastas; pull exige ID real comprovado. Árvore vazia pode exigir informar esse ID manualmente.
+
+## 4. Confirmar o cliente e diagnosticar
+
+```bash
+n8n-agent project doctor --profile dev
+# Rede somente quando explicitamente solicitada:
+n8n-agent project doctor --profile dev --online
+```
+
+Recarregue o cliente, aprove o projeto/MCP e confirme a descoberta da skill. Os adapters preservam configurações existentes: Codex usa TOML, Claude `.mcp.json`, Gemini `.gemini/settings.json` e Copilot seu formato próprio. Não copie um JSON genérico entre clientes. Veja [registro por agente](AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
+
+`local_ready` confirma a preparação local; `ready: false` e as pendências indicam o que ainda exige validação. Arquivos de configuração não comprovam ativação no cliente ou execução de nodes.
+
+## 5. Trabalhar localmente e sincronizar explicitamente
+
+```bash
 n8n-agent local list
 n8n-agent examples ingest --all
+n8n-agent cloud list --scope --profile dev
+n8n-agent cloud diff --scope --profile dev
 ```
 
-## 6. Abrir a IDE com MCP
+Revise as diferenças e use os comandos explícitos de escrita apenas quando autorizado. [Rascunho, publicação, conflitos e recuperação](PUBLISH_PULL_PUSH_SEGURO.md), [organização remota](REMOTE_ORGANIZATION.md) e [catálogo de nodes](NODE_CATALOG.md).
 
-No Claude Code, use `.mcp.json` gerado pelo `project init`. Codex usa `.codex/config.toml` e Gemini CLI usa `.gemini/settings.json`; veja os [passos de registro por agente](AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente). Instalar a CLI não registra o servidor nem instala a skill automaticamente.
+## Fluxo manual compatível
 
-Configuração no formato `mcpServers`:
-
-```json
-{
-  "mcpServers": {
-    "n8n-agent": {
-      "command": "n8n-agent",
-      "args": ["mcp"],
-      "env": {
-        "N8N_AGENT_ROOT": "."
-      }
-    }
-  }
-}
-```
-
-Trabalhe local-first. Push remoto deve ser explícito.
-
-## 7. Opcional: conectar o MCP nativo para construir nodes com schemas reais
-
-Para usar o catálogo e a validação de nodes da própria instância, habilite **Settings → Instance-level MCP → Enable MCP access** no n8n. Em **Connect**, copie a **Server URL** e autentique o cliente; habilitar apenas o botão ainda não conecta o agente.
-
-No Codex, por OAuth:
+`project init` continua disponível para scripts e preparação manual:
 
 ```bash
-codex mcp add n8n-native --url https://n8n.example.com/mcp-server/http
-codex mcp login n8n-native
+n8n-agent project init --name meu-projeto-n8n --profile dev \
+  --host https://n8n.example.com --with-readme --with-mcp --with-context
+printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set --profile dev --api-key-stdin
+n8n-agent project scope init --tag "Projeto X"
+n8n-agent project register --client codex --scope project
+# Após revisar o plano:
+n8n-agent project register --client codex --scope project --apply
 ```
 
-Conclua a autorização no navegador e confira `/mcp`. Use a URL exibida pelo n8n. O token do MCP nativo é diferente da API key REST, caso escolha autenticação por token.
+O init preserva seu comportamento não interativo e não inicializa Git. Confira os arquivos antes de `git init`.
 
-Essa conexão complementa `n8n-agent mcp`; ela é opcional para a CLI e para o sync pela API pública. Veja [habilitação, autenticação, catálogo de nodes e diagnóstico](AGENTES_E_IDES.md#conectar-também-o-mcp-nativo-do-n8n).
+## MCP nativo opcional
+
+Em **Settings → Instance-level MCP → Connect**, copie a Server URL e autentique o cliente. Habilitar acesso no n8n exige também conexão no cliente; OAuth é concluído no cliente oficial. URL/token nativos são separados da conexão REST. O setup aceita `--native`, e o doctor usa `--online --native` para diagnóstico explícito. Veja [autenticação e identidade REST/MCP](AGENTES_E_IDES.md#conectar-também-o-mcp-nativo-do-n8n). Mesmo host ou projetos visíveis não comprovam a mesma conta.

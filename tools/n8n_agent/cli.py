@@ -11,6 +11,8 @@ COMMANDS = {
     ("doctor",): "n8n_project.doctor",
     ("project", "doctor"): "n8n_project.doctor",
     ("project", "register"): "n8n_project.registration",
+    ("project", "setup"): "n8n_project.setup",
+    ("start",): "n8n_project.setup",
     ("project", "init"): "n8n_project.init",
     ("project", "config"): "n8n_project.config",
     ("project", "credentials"): "n8n_project.credentials",
@@ -66,6 +68,7 @@ Usage:
   n8n-agent mcp
   n8n-agent nodes <list|search|describe|scaffold|options> [...]
   n8n-agent doctor [--online] [--native] [--root ...]
+  n8n-agent project setup [...]  # início guiado; --non-interactive/--dry-run disponíveis
   n8n-agent project init [...]
   n8n-agent project register --client <codex|claude|gemini|copilot> --scope <project|user> [--apply]
   n8n-agent project config <init|show> [...]

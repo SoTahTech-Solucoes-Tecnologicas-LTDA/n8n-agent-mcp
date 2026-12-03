@@ -1,5 +1,7 @@
 # Usando com Codex, Claude, Gemini, Copilot e IDEs
 
+Para preparar o projeto e registrar os clientes pelo assistente, use `n8n-agent project setup`. Ele preserva configurações existentes e permite retomar etapas; [opções, autorização remota e recuperação](SETUP.md). Registro concluído ainda exige recarregar e aprovar o servidor no cliente.
+
 O comando MCP é sempre:
 
 ```bash
