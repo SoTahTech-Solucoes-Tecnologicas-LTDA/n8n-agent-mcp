@@ -205,7 +205,7 @@ Use as ferramentas MCP equivalentes em vez de rodar shell manual:
 - `project_instructions_read` para recuperar o protocolo curto (`mode=summary`) ou este prompt completo (`mode=full`) quando o cliente MCP não expuser prompts/resources.
 - `project_mode_set` para ativar `local-only` nesta sessão quando o usuário pedir trabalho só local.
 
-Nesta versão MCP, `push`, `create` e `activate` remotos não ficam expostos por padrão para evitar mutação remota acidental. Se o usuário pedir publicação, use `n8n-agent cloud push`/`activate` com confirmação explícita.
+O MCP expõe `n8n_cloud_push`, `n8n_cloud_create` e `n8n_cloud_publish`. Use mutações somente quando autorizadas pelo usuário. Push/create salvam rascunhos; publicação é uma ação separada e explícita (`n8n_cloud_publish` ou `n8n-agent cloud publish`). Confira o resultado de reconciliação: salvar e publicar podem produzir sucesso parcial. Não repita uma mutação com estado desconhecido sem consultar o remoto.
 
 ### Estratégia de economia de contexto
 

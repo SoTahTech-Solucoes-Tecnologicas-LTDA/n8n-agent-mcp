@@ -19,7 +19,7 @@ Execute o agente dentro do projeto inicializado com `n8n-agent.json`. `N8N_AGENT
 | Codex | `.codex/config.toml`, em projeto confiável, ou `~/.codex/config.toml` | `.agents/skills/<nome>/SKILL.md` |
 | Claude Code | `.mcp.json`, com aprovação do servidor no cliente | `.claude/skills/<nome>/SKILL.md` |
 | Gemini CLI | `.gemini/settings.json`, chave `mcpServers` | `.gemini/skills/<nome>/SKILL.md` |
-| Copilot CLI | Configuração administrada por `/mcp` ou `~/.copilot/mcp-config.json` | `.github/skills/<nome>/SKILL.md` ou `.agents/skills/<nome>/SKILL.md` |
+| Copilot CLI | `.github/mcp.json` ou `~/.copilot/mcp-config.json` | `.github/skills/<nome>/SKILL.md` |
 
 Exemplo para Codex, em `.codex/config.toml` do projeto:
 
@@ -54,11 +54,11 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Editar arquivos locais, diff, índice e exemplos TOON | Não trabalha nos arquivos do repo | Não trabalha nos arquivos do repo | CLI e MCP local |
 | Pastas, mover/renomear e arquivar workflows | Operações públicas confirmadas | Depende das ferramentas anunciadas; arquivamento confirmado | API genérica para rotas permitidas; comandos dedicados e sync por pasta pendentes |
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
-| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run confirmados | Criação/edição disponíveis, sem todas as operações REST de linhas na sessão testada | `/data-tables` ainda bloqueado na allowlist; integração pendente |
-| Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | API genérica exige `--allow-sensitive`; escrita também exige `--write` |
+| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
+| Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
 | Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | Conectar o nativo separadamente; catálogo/scaffold próprio pendente |
 | Executar workflow manualmente | `/workflows/{id}/run` confirmado | Execução manual confirmada | Comando dedicado de execução pendente |
-| Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push atual pode republicar implicitamente; correção pendente |
+| Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push salva rascunho; publicação exige ação explícita. Sem contrato seguro, salvar workflow publicado é bloqueado |
 
 O token MCP não dá acesso equivalente à API key REST. São autenticações e superfícies de operações distintas, sujeitas também à conta, ao projeto, à licença e aos scopes. A mesma URL de host não garante a mesma identidade.
 
@@ -88,9 +88,9 @@ n8n-agent cloud api GET /credentials/schema/httpHeaderAuth \
   --allow-sensitive --profile prod --format json
 ```
 
-Esses exemplos fazem consultas e criações reais no profile escolhido. Se o projeto estiver em `local-only`, use `--allow-cloud` apenas quando quiser liberar aquela operação. Em listas, ajuste `--max-results` para o volume desejado; o comando genérico resume a resposta e seu `--paginate` atual só suporta `/workflows`. Pastas usam paginação própria (`skip`/`take`), que ainda precisa ser percorrida explicitamente.
+Esses exemplos fazem consultas e criações reais no profile escolhido. Se o projeto estiver em `local-only`, use `--allow-cloud` apenas quando quiser liberar aquela operação. O gateway coleta cursores com `--paginate` e usa `skip`/`take`/`count` para pastas. `--max-pages` limita a coleta; `--max-results` limita a apresentação. Confira `complete` e os metadados de paginação antes de tratar o resultado como completo.
 
-Para Data Tables e descoberta de capacidades, consulte os [contratos e limitações registrados](REFAC_PASTAS_TAGS.md): `/data-tables` e `/discover` ainda não passam pela allowlist do cliente. Ter o endpoint no n8n não significa que a CLI já tenha essa integração. `project setup`, `doctor` e `nodes scaffold` são propostas de evolução, não comandos disponíveis nesta revisão.
+`/data-tables` e `/discover` são permitidos no gateway. `cloud discover --refresh` consulta as capacidades da conexão; `doctor` verifica instalação e registros offline, com `--online` e `--native` para diagnóstico remoto explícito. Veja [capacidades e gateway](API_CAPABILITIES.md) e [doctor e identidade](DOCTOR.md).
 
 ### 1. Habilitar na instância
 
@@ -156,7 +156,7 @@ Este repositório ainda não oferece um comando de catálogo que escolha o node 
 
 ### Credenciais e community nodes
 
-O MCP nativo oferece `list_credentials` com metadados, sem os valores secretos. A API pública pode criar, atualizar e remover credenciais conforme os scopes; o schema de um tipo é consultado em `GET /api/v1/credentials/schema/{credentialTypeName}`. No n8n-agent, esse prefixo é sensível e requer `--allow-sensitive` em uma operação explicitamente solicitada; escritas pelo comando genérico também requerem `--write`.
+O MCP nativo oferece `list_credentials` com metadados, sem os valores secretos. A API pública pode criar, atualizar e remover credenciais conforme os scopes; o schema de um tipo é consultado em `GET /api/v1/credentials/schema/{credentialTypeName}`. Use `cloud credentials schema TIPO --allow-sensitive` e os [comandos dedicados de credenciais](REMOTE_CREDENTIALS.md) para entrada por stdin, referências de ambiente, arquivo pessoal protegido ou prompt oculto. Escritas exigem `--write --allow-sensitive`; a chave de conexão REST continua separada das credenciais usadas pelos nodes.
 
 Mesmo usando o mesmo host, a API key REST e o token MCP podem pertencer a contas diferentes. Confira o projeto pessoal retornado por `search_projects` e os projetos/escopos resolvidos pela API antes de cruzar IDs de workflows, pastas e credenciais entre as conexões. O bootstrap deve verificar a identidade e o projeto de cada conexão.
 

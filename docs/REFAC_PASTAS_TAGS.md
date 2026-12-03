@@ -2,7 +2,7 @@
 
 Atualização de 02/12/2026. O comportamento remoto foi testado em uma instância **n8n 2.50.6**, usando API key REST e, depois, uma conexão autenticada ao MCP nativo. Foram criados recursos de auditoria; recursos anteriores à investigação não foram alterados pelo agente. O administrador habilitou o MCP nativo e reinstalou o pacote Globals que estava com falha de carregamento.
 
-As seções abaixo substituem as conclusões antigas sobre ausência de pastas na API. O histórico original está preservado ao final. Propostas de comandos neste documento ainda não estão implementadas.
+Este documento preserva a investigação anterior ao roadmap, realizada sobre a base `227cd92`. As afirmações sobre comandos ausentes e as propostas abaixo descrevem aquela base, não o estado atual do cliente. Consulte o README e os guias de uso atuais para as funcionalidades entregues. As evidências live registradas aqui são da investigação original; não equivalem a validação live das mudanças da feature. O histórico original está preservado ao final.
 
 ## 1. Por que funcionar em bash não implica descoberta como skill/MCP
 
