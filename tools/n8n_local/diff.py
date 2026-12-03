@@ -94,7 +94,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 def render_text(payload: dict[str, object]) -> str:
     diff = payload["diff"]
     lines = [f"workflow: {payload['workflow']}", f"against: {payload['against']}"]
-    for key in ("nodes_added", "nodes_removed", "nodes_changed", "connections_added", "connections_removed", "settings_changed"):
+    for key in ("nodes_added", "nodes_removed", "nodes_changed", "connections_added", "connections_removed", "connections_changed", "settings_changed", "workflow_fields_changed"):
         lines.append(f"{key}: {len(diff.get(key) or [])}")
     return "\n".join(lines)
 

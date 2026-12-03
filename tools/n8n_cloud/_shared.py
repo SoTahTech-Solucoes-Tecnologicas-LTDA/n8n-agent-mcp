@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from common.api import N8nApiError, N8nClient
+from common.workflow_model import publication_status
 from common.pagination import collect_pages
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
 from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
@@ -23,9 +24,6 @@ from n8n_local._shared import (
     workflows_root,
 )
 
-
-READ_ONLY_TOP_LEVEL = {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}
-READ_ONLY_SETTINGS = {"binaryMode"}
 
 
 def build_client(args: Any) -> N8nClient:
@@ -152,20 +150,10 @@ def render_scope_lines(scope: dict[str, Any]) -> list[str]:
 
 
 def clean_workflow_payload(data: dict[str, Any], *, keep_meta: bool = False, for_create: bool = False) -> dict[str, Any]:
-    payload = copy.deepcopy(data)
-    for key in READ_ONLY_TOP_LEVEL:
-        if keep_meta and key in {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}:
-            continue
-        payload.pop(key, None)
-    if for_create:
-        payload.pop("id", None)
-    settings = payload.get("settings")
-    if isinstance(settings, dict):
-        for key in READ_ONLY_SETTINGS:
-            settings.pop(key, None)
-        if not settings:
-            payload.pop("settings", None)
-    return payload
+    if keep_meta:
+        return copy.deepcopy(data)
+    from common.workflow_model import canonical_workflow, create_workflow_dto
+    return create_workflow_dto(data) if for_create else canonical_workflow(data)
 
 
 def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -173,6 +161,7 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
         "id": workflow.get("id"),
         "name": workflow.get("name"),
         "active": workflow.get("active"),
+        "publication": publication_status(workflow),
         "tags": tag_names(workflow.get("tags")),
         "updatedAt": workflow.get("updatedAt"),
         "nodes_count": len(workflow.get("nodes") or []),
@@ -180,14 +169,14 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None) -> Path:
+def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None, profile: str | None = None) -> Path:
     if against:
         path = Path(against)
         if not path.is_absolute():
             path = (root / path).resolve()
         if path.exists():
             return path
-    state_path = workflow_file_by_remote_id(root, workflow_id)
+    state_path = workflow_file_by_remote_id(root, workflow_id, profile)
     if state_path:
         return state_path
     for path in workflows_root(root).rglob("*.json"):
