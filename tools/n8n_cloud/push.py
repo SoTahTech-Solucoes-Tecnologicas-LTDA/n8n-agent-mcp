@@ -35,9 +35,13 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import upsert_workflow_state
-from n8n_cloud._shared import add_cloud_args, build_client, clean_workflow_payload, handle_cloud_error, validate_before_push
-from n8n_local._shared import canonical_hash, project_root, read_workflow_json, resolve_workflow_file, structural_diff_data
+from common.sync_state import load_state, upsert_workflow_state
+from common.api import N8nApiError
+from common.capabilities import _identity, request_schema
+from common.workflow_model import update_workflow_dto, workflow_hash, publication_status
+from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
+from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
+from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,7 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("workflow")
     parser.add_argument("--id", dest="workflow_id")
     parser.add_argument("--no-validate", action="store_true")
-    parser.add_argument("--activate-after", action="store_true")
+    parser.add_argument("--activate-after", action="store_true", help="Deprecated: explicit publish after saving draft; prefer cloud publish.")
+    parser.add_argument("--force", action="store_true", help="Explicitly overwrite remote divergence/no sync base; does not bypass safe draft capability checks.")
     return parser
 
 
@@ -57,54 +62,76 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     data = read_workflow_json(path)
     workflow_id = args.workflow_id or data.get("id")
     if not workflow_id:
-        raise SystemExit("Informe --id ou mantenha id no arquivo local.")
+        matches = [str(record_id) for record_id, record in (load_state(root, getattr(args, "profile", None)).get("workflows") or {}).items()
+                   if isinstance(record, dict) and record.get("file") and (root / str(record["file"])).resolve() == path.resolve()]
+        if len(matches) == 1:
+            workflow_id = matches[0]
+        else:
+            raise SystemExit("Informe --id, mantenha id no arquivo ou faça pull para registrar uma identidade única pelo caminho.")
     validation = {"ok": True, "error": [], "warn": [], "info": []}
     if not args.no_validate:
         validation = validate_before_push(data)
         if not validation["ok"]:
             return {"file": path, "pushed": False, "blocked": True, "validation": validation}
-    payload = clean_workflow_payload(data)
     client = build_client(args)
-    response = client.put(f"/workflows/{workflow_id}", json=payload)
-    if isinstance(response, dict):
-        upsert_workflow_state(
-            root,
-            profile=getattr(args, "profile", None),
-            workflow_id=str(workflow_id),
-            name=response.get("name") or data.get("name"),
-            file=path,
-            remote_updated_at=response.get("updatedAt"),
-            remote_hash=canonical_hash(clean_workflow_payload(response)),
-            local_hash=canonical_hash(payload),
-        )
-    activated = False
-    if args.activate_after:
-        client.post(f"/workflows/{workflow_id}/activate")
-        activated = True
-    return {
-        "file": path,
-        "workflow": {"id": workflow_id, "name": response.get("name") if isinstance(response, dict) else data.get("name")},
-        "pushed": True,
-        "activated": activated,
-        "validation": validation,
-        "diff": structural_diff_data(
-            payload,
-            response,
-            side_a_label="payload_sent_to_n8n",
-            side_b_label="api_response_n8n",
-        )
-        if isinstance(response, dict)
-        else {},
-    }
+    profile = getattr(args, "profile", None)
+    identity = _identity(client, profile, root)
+    remote = client.get(f"/workflows/{workflow_id}")
+    record = (load_state(root, profile).get("workflows") or {}).get(str(workflow_id), {})
+    if not getattr(args, "force", False):
+        if not record.get("remote_hash") or record.get("connection_identity") != identity:
+            return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation}
+        if record["remote_hash"] != workflow_hash(remote):
+            return {"file": path, "pushed": False, "blocked": True, "reason": "remote_diverged", "validation": validation,
+                    "publication": publication_status(remote)}
+    contract = discover_write_contract(client, root=root, profile=profile)
+    if publication_status(remote)["published"] and not contract["draft_parameter"]:
+        return {"file": path, "pushed": False, "blocked": True, "reason": "safe_draft_save_not_proven", "validation": validation}
+    intended = preserve_omitted_operational(data, remote)
+    payload = update_workflow_dto(intended, request_schema(contract["report"], "PUT", f"/workflows/{workflow_id}"))
+    mutation_error = None
+    try:
+        client.put(f"/workflows/{workflow_id}", json=payload,
+                   **({"params": {"publishIfActive": "false"}} if contract["draft_parameter"] else {}))
+    except (N8nApiError, PermissionError, TimeoutError, OSError) as exc:
+        mutation_error = str(exc)
+    # A response alone cannot prove publication/readiness, and a failed response may follow save.
+    response, save_state = reconcile_save(client, str(workflow_id), payload)
+    if save_state == "saved" and isinstance(response, dict):
+        upsert_workflow_state(root, profile=profile, workflow_id=str(workflow_id),
+                              name=response.get("name") or data.get("name"), file=path,
+                              remote_updated_at=response.get("updatedAt"), remote_hash=workflow_hash(response),
+                              local_hash=workflow_hash(data), connection_identity=identity)
+    result = {"file": path, "workflow": {"id": workflow_id, "name": data.get("name")},
+              "pushed": save_state == "saved", "draft_state": save_state, "activated": False,
+              "partial": bool(mutation_error and save_state == "saved"), "validation": validation,
+              "publication": publication_status(response) if isinstance(response, dict) else {"state": "unknown"},
+              "concurrency": "Sync-base checked before save; no atomic CAS is offered by this API."}
+    if mutation_error:
+        result["error"] = mutation_error
+    if getattr(args, "activate_after", False) and save_state == "saved" and not mutation_error:
+        try:
+            published = publication(client, str(workflow_id), publish=True, contract=contract)
+            published.pop("observed", None)
+        except ValueError as exc:
+            published = {"publication_confirmed": False, "state": "not_attempted", "error": str(exc)}
+        result.update(publish_result=published, activated=published["publication_confirmed"],
+                      partial=bool(not published["publication_confirmed"] or published.get("error")), deprecation="--activate-after is deprecated; use cloud publish explicitly.")
+    return result
 
 
 def render_text(payload: dict[str, object]) -> str:
     lines = [f"file: {payload['file']}", f"pushed: {payload['pushed']}"]
     if payload.get("blocked"):
-        lines.append("blocked: validation_failed")
+        lines.append(f"blocked: {payload.get('reason', 'validation_failed')}")
         return "\n".join(lines)
     lines.append(f"workflow: {payload['workflow']['id']} {payload['workflow'].get('name') or ''}")
     lines.append(f"activated: {payload.get('activated', False)}")
+    lines.append(f"draft_state: {payload.get('draft_state', 'unknown')}")
+    if payload.get("error"):
+        lines.append(str(payload["error"]))
+    if payload.get("partial"):
+        lines.append("partial: true; inspect publication state before retry")
     return "\n".join(lines)
 
 
@@ -118,6 +145,8 @@ def main() -> None:
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, render_text)
+    if not payload.get("pushed") or payload.get("partial"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
