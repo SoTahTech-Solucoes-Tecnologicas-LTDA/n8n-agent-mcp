@@ -301,6 +301,8 @@ def _cloud_organization(args: Json, family: str) -> str:
     if args.get("resource_id") is not None:
         from n8n_cloud.organization import resource_id
         cmd.append(resource_id(args["resource_id"]))
+    if family == "workflow":
+        _remote_options(cmd, args)
     for name in ("profile", "name", "project_id", "parent_folder_id", "folder_id", "delete_policy", "transfer_to", "max_pages"):
         if args.get(name) is not None:
             cmd.append("--" + name.replace("_", "-") + "=" + str(args[name]))
@@ -1152,6 +1154,10 @@ TOOLS: dict[str, ToolDef] = {
         "n8n_cloud_workflow", "Organiza workflow por ID sem republicação implícita; cópia cria rascunho sem dados operacionais.",
         _schema({"action": _str("Operação.", enum=["rename", "move", "archive", "unarchive", "duplicate", "transfer"]),
                  "resource_id": _str("ID explícito do workflow."), "name": _str("Novo nome (rename/duplicate)."),
+                 "remote_project_id": _str("Projeto remoto de origem; omissão preserva profile."),
+                 "remote_folder_id": _str("Pasta remota de origem; 0 para raiz."),
+                 "recursive": {"type": "boolean", "description": "Origem inclui subpastas; omissão preserva profile."},
+                 "archived": _str("Política da origem.", enum=["exclude", "include", "only"]),
                  "project_id": _str("Projeto de destino (duplicate/transfer)."), "folder_id": _str("Pasta destino."), "to_root": _bool("Mover à raiz com null."),
                  "profile": _str("Perfil."), "write": _bool("Aplica mutação; padrão só plano remoto."),
                  "refresh_discovery": _bool("Atualiza capacidades."),

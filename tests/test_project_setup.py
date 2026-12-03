@@ -381,6 +381,88 @@ def test_pull_real_helpers_metadata_only_artifacts_and_local_conflict(sandbox, a
     assert not any(method == "POST" for method, *_ in api.calls)
 
 
+@pytest.mark.parametrize("interface", ["cli", "mcp"])
+@pytest.mark.parametrize("shape", ["header", "inline"])
+@pytest.mark.parametrize("existing_export", [False, True])
+def test_bootstrap_pull_real_export_guard_preserves_files_state_and_public_output(
+    sandbox, api, monkeypatch, capsys, interface, shape, existing_export,
+):
+    from common.export_safety import ExportSafetyError, assert_versionable_export
+    from common.sync_state import state_path
+    from n8n_cloud import remote_sync
+    import mcp_server
+
+    secret = "synthetic-bootstrap-export-secret"
+    private_key = "private-field-must-not-appear"
+    safe = {"id": "w1", "name": "Safe workflow", "nodes": [], "connections": {}, "settings": {},
+            "isArchived": False, "parentFolder": {"id": "f1"}, "homeProject": {"id": "p1"}, "tags": [{"name": "safe"}]}
+    workflows = [safe]
+    original = api.get
+
+    def get(endpoint, **kwargs):
+        if endpoint == "/workflows":
+            return {"data": workflows, "nextCursor": None}
+        if endpoint.startswith("/workflows/"):
+            return next(item for item in workflows if endpoint.endswith("/" + item["id"]))
+        return original(endpoint, **kwargs)
+
+    api.get = get
+    if existing_export:
+        run(connected(sandbox, bootstrap="pull", tags=["safe"], apply_remote=True, indices=True, examples=True))
+    def managed_files():
+        return [*(sandbox / "n8n-workflows").rglob("*.json"),
+                *(sandbox / ".n8n-agent/indices").glob("*.json"),
+                *(sandbox / ".n8n-agent/examples").glob("*.json")]
+
+    tracked = managed_files()
+    sync_state = state_path(sandbox, "default")
+    before = {path: path.read_bytes() for path in tracked}
+    before_state = sync_state.read_bytes() if sync_state.exists() else None
+    unsafe = {**safe, "id": "w2", "name": "Unsafe workflow", "nodes": [{"name": "HTTP", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2,
+               "position": [0, 0], "parameters": {"headerParameters": {"parameters": [{"name": "Authorization", "value": secret}]}}}]}
+    if shape == "inline":
+        unsafe["nodes"][0]["parameters"] = {}
+        unsafe["nodes"][0]["credentials"] = {"httpHeaderAuth": {"id": "c1", "name": "Reference", "data": {private_key: secret}}}
+    workflows.append(unsafe)
+    observed = []
+
+    def real_guard(payload):
+        try:
+            assert_versionable_export(payload)
+        except ExportSafetyError as exc:
+            observed.append(exc)
+            raise
+
+    monkeypatch.setattr(remote_sync, "assert_versionable_export", real_guard)
+    monkeypatch.setenv("N8N_HOST", api.host)
+    monkeypatch.setenv("N8N_API_KEY", api.api_key)
+    if interface == "cli":
+        monkeypatch.setattr(sys, "argv", ["setup", "--root", str(sandbox), "--connected", "--remote-project-id", "p1", "--bootstrap", "pull", "--tag", "safe", "--apply-remote", "--indices", "--examples", "--non-interactive", "--format", "json"])
+        setup.main()
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        public = output.out + output.err
+    else:
+        monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+        monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+        public = mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "remote_project_id": "p1", "bootstrap": "pull", "tags": ["safe"], "apply_remote": True, "indices": True, "examples": True})
+        result = json.loads(public)
+        output = capsys.readouterr()
+        public += output.out + output.err
+    assert observed and all(isinstance(exc, ExportSafetyError) for exc in observed)
+    assert result["sync"]["written"] == 0 and not result["sync"]["complete"]
+    assert any(item.get("reason") == "unsafe_versionable_export" for item in result["sync"]["actions"])
+    assert result["pending"] and not result["ready"]
+    assert result["artifacts"]["indices"] == result["artifacts"]["examples"] == 0
+    assert before == {path: path.read_bytes() for path in managed_files()}
+    assert (sync_state.read_bytes() if sync_state.exists() else None) == before_state
+    assert secret not in public and private_key not in public
+    assert all(secret.encode() not in path.read_bytes() and private_key.encode() not in path.read_bytes()
+               for path in sandbox.rglob("*") if path.is_file())
+    assert journal(sandbox)["steps"]["pull"]["status"] == "partial"
+    assert not any(method == "POST" for method, *_ in api.calls)
+
+
 def test_real_cli_dry_run_json_and_missing_fields_do_not_prompt(sandbox):
     process = subprocess.run([sys.executable, "-m", "n8n_agent.cli", "project", "setup", "--root", str(sandbox), "--local-only", "--non-interactive", "--dry-run", "--format", "json"], text=True, capture_output=True, input="", timeout=10)
     assert process.returncode == 0, process.stderr

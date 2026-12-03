@@ -14,8 +14,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile Python
-        run: python -m compileall -q tools prompts tests
+        run: python -m compileall -q tools prompts tests scripts
       - name: Run tests
         run: uv run --project . --group dev pytest -q
       - name: Build package
         run: uv build --sdist --wheel
+      - name: Smoke installed wheel outside checkout
+        run: python scripts/smoke_installed_wheel.py dist/*.whl

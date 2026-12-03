@@ -9,6 +9,7 @@ from common.api import N8nApiError, AuthError, NotFound
 from common.capabilities import capability_state, discover_capabilities, request_schema
 from common.pagination import TRANSPORT_ERRORS, collect_pages
 from common.workflow_model import create_workflow_dto, update_workflow_dto, publication_status
+from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, reconcile_save
 
 
@@ -319,14 +320,18 @@ def folder_mutation(client: Any, report: dict[str, Any], action: str, *, project
 
 def workflow_organization(client: Any, *, action: str, workflow_id: str, root: Any = None, profile: str | None = None,
                           name: str | None = None, folder_id: str | None = None, to_root: bool = False,
-                          project_id: str | None = None, write: bool = False) -> dict[str, Any]:
+                          project_id: str | None = None, write: bool = False, source_args: Any = None) -> dict[str, Any]:
     workflow_id = resource_id(workflow_id, label="workflowId")
     endpoint = f"/workflows/{workflow_id}"
+    # The profile restricts the source. Explicit move/copy/transfer destinations
+    # may intentionally leave that universe and are checked by their contracts.
+    selection = selected_workflow_context(client, root, workflow_id, profile=profile, args=source_args) if root is not None else None
     contract = discover_write_contract(client, root=root, profile=profile)
     report = contract["report"]
     remote = client.get(endpoint)
     if not isinstance(remote, dict) or str(remote.get("id")) != workflow_id:
         raise OrganizationError("Leitura do workflow não confirmou identidade; operação bloqueada.")
+    validate_selected_detail(remote, selection)
     if action in {"move", "duplicate"} and folder_id is not None and (to_root or str(folder_id) == "0"):
         raise OrganizationError("Use --folder-id com ID real ou --to-root, exclusivamente; raiz de workflow usa null, não 0.")
     if project_id == "personal":

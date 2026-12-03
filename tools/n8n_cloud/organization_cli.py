@@ -7,6 +7,7 @@ from typing import Any
 
 from common.capabilities import discover_capabilities
 from common.cli import add_common_output_args, emit_result
+from common.remote_scope import add_remote_args
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error
 from n8n_cloud.organization import list_projects, list_folders, folder_tree, project_mutation, folder_mutation, workflow_organization
 from n8n_local._shared import project_root
@@ -16,6 +17,8 @@ def build_parser(family: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=f"Organização pública n8n: {family}. IDs explícitos; mutações exigem --write e leitura de confirmação.")
     add_common_output_args(parser)
     add_cloud_args(parser)
+    if family == "workflow":
+        add_remote_args(parser)
     actions = {"projects": ("list", "capabilities", "create", "rename"),
                "folders": ("list", "tree", "create", "rename", "move", "delete"),
                "workflow": ("rename", "move", "archive", "unarchive", "duplicate", "transfer")}
@@ -61,7 +64,7 @@ def collect_payload(args: argparse.Namespace, family: str) -> dict[str, Any]:
                                    transfer_to=args.transfer_to, write=args.write)
         return workflow_organization(client, action=args.action, workflow_id=args.resource_id, root=root, profile=args.profile,
                                      name=args.name, folder_id=args.folder_id, to_root=args.to_root,
-                                     project_id=args.project_id, write=args.write)
+                                     project_id=args.project_id, write=args.write, source_args=args)
     data = result.get("data", [])
     return {**result, "data": data[:args.max_results], "returned": min(len(data), args.max_results), "truncated": len(data) > args.max_results}
 
