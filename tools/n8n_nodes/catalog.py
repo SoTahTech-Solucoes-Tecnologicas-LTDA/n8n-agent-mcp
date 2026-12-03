@@ -178,7 +178,7 @@ class NodeCatalog:
             if not result or not isinstance(result.get('definitions'),str):raise CatalogError('get_node_types não retornou definitions TypeScript textual.')
             definitions=result['definitions']
             schema=parse_typescript(definitions,node_type,version=version,selectors=selectors)
-            schema.update(availability='loaded_cached' if presence.get('cache',{}).get('hit') else 'loaded_observed',source='native_typescript',observed_at=time.time(),live_verified=not presence.get('cache',{}).get('hit',False),
+            schema.update(displayName=observed.get('displayName'),availability='loaded_cached' if presence.get('cache',{}).get('hit') else 'loaded_observed',source='native_typescript',observed_at=time.time(),live_verified=not presence.get('cache',{}).get('hit',False),
                           schema_digest=hashlib.sha256(definitions.encode()).hexdigest(),package_version='not_exposed',context=self.context)
             if '# Errors' in definitions or re.search(r'(?m)^Error:',definitions):
                 schema.update(schema_complete=False,pending=schema.get('pending',[])+['Servidor retornou erro/variante não resolvida na definição.'])

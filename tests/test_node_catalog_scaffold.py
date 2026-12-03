@@ -162,6 +162,7 @@ def test_absent_or_broken_node_does_not_trust_false_positive_validator(project):
         good=scaffold(cat,'demo',HTTP,parameters={'url':'https://example.test'},validate_native=True)
         assert good['local_ready'] and good['remote_validation']['status']=='valid_parameters_only'
         assert good['node_added']['typeVersion']==4.5
+        assert good['node_added']['name']=='HTTP Request'
     assert json.loads((project/'flows/demo.json').read_text())['nodes']==[]
 
 
@@ -172,7 +173,8 @@ def test_snapshot_scaffold_dry_run_defaults_names_refs_and_conditionals(project,
         assert not missing['local_ready'] and any('url' in p for p in missing['pending'])
         good=scaffold(cat,'demo',HTTP,parameters={'url':'https://example.test'},apply=False)
         uuid.UUID(good['node_added']['id'])
-        assert good['node_added']['typeVersion']==4.5 and good['node_added']['parameters']['method']=='GET'
+        assert good['node_added']['typeVersion']==4.5
+        assert good['node_added']['name']=='HTTP Request' and good['node_added']['parameters']['method']=='GET'
         assert good['local_ready'] and not good['ready'] # snapshot never claims live verification
         assert (project/'flows/demo.json').read_bytes()==before
         scaffold(cat,'demo',HTTP,parameters={'url':'https://example.test'},apply=True)
@@ -355,3 +357,29 @@ def test_cached_search_never_claims_a_fresh_loaded_observation(project):
         assert cached['nodes'][0]['availability']=='loaded_cached'
         assert cached['nodes'][0]['evidence']['cached'] is True
         assert cached['nodes'][0]['live_verified'] is False
+
+
+def test_duplicate_conditional_credential_requirements_are_not_overwritten(project,snapshot):
+    data=json.loads(snapshot.read_text())
+    data['nodes'][1]['properties']=[{'name':'mode','type':'options','default':'first','options':[{'value':'first'},{'value':'second'}]}]
+    data['nodes'][1]['credentials']=[{'name':'globalConstantsApi','required':True,'displayOptions':{'show':{'mode':['first']}}}, {'name':'globalConstantsApi','required':True,'displayOptions':{'show':{'mode':['second']}}}]
+    snapshot.write_text(json.dumps(data))
+    with NodeCatalog(project,catalog_file=snapshot) as cat:
+        result=scaffold(cat,'demo',GLOBALS)
+    assert not result['local_ready']
+    assert any('Credencial obrigatória' in p for p in result['pending'])
+
+
+def test_repeated_typescript_condition_annotations_are_not_silently_collapsed():
+    text='''export interface DemoParams {
+    /**
+     * @displayOptions.show { mode: ["one"] }
+     * @displayOptions.show { mode: ["two"] }
+     * @required when visible
+     */
+    input?: string;
+    mode: string;
+    }'''
+    schema=parse_typescript(text,'demo.node',version=1)
+    _,pending=resolve_parameters(schema,{'mode':'two'})
+    assert any('Condição dinâmica não resolvida' in p for p in pending)

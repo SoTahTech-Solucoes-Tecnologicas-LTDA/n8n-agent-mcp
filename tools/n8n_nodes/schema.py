@@ -101,6 +101,8 @@ def _property(name: str, ts: str, required: bool, docs: str) -> dict[str, Any]:
             if prop['type'] in ('string','options'):prop['default']=raw
     elif 'literal' in prop:prop['default']=prop['literal']
     for key in ('show','hide'):
+        condition_tags=re.findall(r'@displayOptions\.'+key+r'\s+({[^\n]+})',docs)
+        if len(condition_tags)>1:prop['conditions_unparsed']=True
         found=re.search(r'@displayOptions\.'+key+r'\s+({[^\n]+})',docs)
         if found:
             data=re.sub(r'([{,]\s*)([\w/@.]+)\s*:',r'\1"\2":',found.group(1))

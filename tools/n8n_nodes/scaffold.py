@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 from common.native_mcp import NativeMCPError, structured_result
-from n8n_cloud.credentials import credential_reference
+from n8n_cloud.credentials import credential_reference, CredentialOperationError
 from n8n_local.add_node import add_node_data
 from n8n_local._shared import read_workflow_json, resolve_workflow_file
 from n8n_nodes.catalog import CatalogError, NodeCatalog
@@ -32,15 +32,19 @@ def scaffold(catalog: NodeCatalog,workflow: str,node_type: str,*,version: float|
     if schema.get('snapshot_stale'):pending.append('Snapshot fora do TTL; reexporte/atualize a fonte autorizada.')
     if schema.get('credential_schema_complete') is False:pending.append('Schema de credenciais importado/condicional não resolvido; forneça snapshot autorizado.')
     refs={}
-    credential_defs={c['name']:c for c in schema.get('credentials',[]) if isinstance(c,dict) and isinstance(c.get('name'),str)}
+    credential_defs={}
+    for definition in schema.get('credentials',[]):
+        if isinstance(definition,dict) and isinstance(definition.get('name'),str):credential_defs.setdefault(definition['name'],[]).append(definition)
     for kind,reference in (credentials or {}).items():
         if not isinstance(reference,dict) or set(reference)-{'id','name'}:raise CatalogError('Credenciais do node aceitam somente referência {id,name}; nunca data/token/valores.')
-        refs[kind]=credential_reference(reference)
+        try:refs[kind]=credential_reference(reference)
+        except CredentialOperationError:raise CatalogError('Referência de credencial exige id não vazio e name textual.') from None
         if kind not in credential_defs:pending.append(f'Tipo de credencial não comprovado no schema: {kind}')
-    for kind,definition in credential_defs.items():
-        if visible(definition,params,version) is None:pending.append(f'Condição de credencial não resolvida: {kind}')
-        if definition.get('required') and visible(definition,params,version) is not False and kind not in refs:
-            pending.append(f'Credencial obrigatória por referência: {kind}')
+    for kind,definitions in credential_defs.items():
+        for definition in definitions:
+            if visible(definition,params,version) is None:pending.append(f'Condição de credencial não resolvida: {kind}')
+            if definition.get('required') and visible(definition,params,version) is not False and kind not in refs:
+                pending.append(f'Credencial obrigatória por referência: {kind}')
     existing={n.get('name') for n in before.get('nodes',[]) if isinstance(n,dict)}
     base=name or schema.get('displayName') or node_type.rsplit('.',1)[-1]
     chosen=base;counter=2
