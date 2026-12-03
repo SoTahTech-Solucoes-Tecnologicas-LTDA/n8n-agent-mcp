@@ -14,6 +14,7 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 - Leitura e edição local de workflows JSON.
 - Sync explícito com a API pública do n8n.
 - Escopo cloud por projeto para evitar varrer a instância inteira.
+- Organização remota por IDs e sync opcional da árvore de pastas.
 - Profiles e credenciais locais fora do repo.
 - Modo `local-only` para bloquear cloud.
 - Biblioteca TOON de exemplos de nodes reais.
@@ -39,7 +40,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos ficam fora do repo. O escopo local usa tags, regex de nome e manifesto de IDs. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
+Segredos ficam fora do repo. O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
 
 ## Instalação
 
@@ -336,6 +337,8 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Credenciais remotas por schema](docs/REMOTE_CREDENTIALS.md)
 - [Data Tables, schema e preview de linhas](docs/DATA_TABLES.md)
 - [Catálogo e scaffold de nodes](docs/NODE_CATALOG.md)
+- [Organização de projetos, pastas e workflows](docs/REMOTE_ORGANIZATION.md)
+- [Sync da árvore remota e migração](docs/REMOTE_TREE_SYNC.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)

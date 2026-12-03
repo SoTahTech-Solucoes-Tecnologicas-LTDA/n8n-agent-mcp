@@ -282,8 +282,54 @@ def _local_validate(args: Json) -> str:
     return _run_script("n8n_local/validate.py", args, cmd)
 
 
+def _remote_options(cmd: list[str], args: Json) -> None:
+    for name in ("remote_project_id", "remote_folder_id", "archived"):
+        if args.get(name) is not None:
+            cmd.append("--" + name.replace("_", "-") + "=" + str(args[name]))
+    if "recursive" in args:
+        cmd.append("--recursive" if args["recursive"] else "--no-recursive")
+
+
+def _cloud_organization(args: Json, family: str) -> str:
+    actions = {"projects": {"list", "capabilities", "create", "rename"},
+               "folders": {"list", "tree", "create", "rename", "move", "delete"},
+               "workflow": {"rename", "move", "archive", "unarchive", "duplicate", "transfer"}}
+    action = str(args.get("action") or "list")
+    if action not in actions[family]:
+        raise RuntimeError("Ação de organização inválida.")
+    cmd = [action]
+    if args.get("resource_id") is not None:
+        from n8n_cloud.organization import resource_id
+        cmd.append(resource_id(args["resource_id"]))
+    for name in ("profile", "name", "project_id", "parent_folder_id", "folder_id", "delete_policy", "transfer_to", "max_pages"):
+        if args.get(name) is not None:
+            cmd.append("--" + name.replace("_", "-") + "=" + str(args[name]))
+    _flag(cmd, "--to-root", args.get("to_root"))
+    _flag(cmd, "--write", args.get("write"))
+    _flag(cmd, "--refresh-discovery", args.get("refresh_discovery"))
+    _allow_cloud(cmd, args)
+    return _run_script(f"n8n_cloud/{family}.py", args, cmd)
+
+
+def _cloud_sync(args: Json) -> str:
+    action = str(args.get("action") or "plan")
+    if action not in {"plan", "pull"}:
+        raise RuntimeError("Ação de sync inválida.")
+    cmd = [action]
+    _remote_options(cmd, args)
+    for name in ("profile",):
+        if args.get(name) is not None:
+            cmd.append("--" + name.replace("_", "-") + "=" + str(args[name]))
+    _flag(cmd, "--write", args.get("write"))
+    _flag(cmd, "--force", args.get("force"))
+    _flag(cmd, "--allow-all-scope", args.get("allow_all_scope"))
+    _allow_cloud(cmd, args)
+    return _run_script("n8n_cloud/remote_sync.py", args, cmd)
+
+
 def _cloud_list(args: Json) -> str:
     cmd: list[str] = []
+    _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     _flag(cmd, "--scope", args.get("scope"))
@@ -371,6 +417,7 @@ def _cloud_tags(args: Json) -> str:
 
 def _cloud_status(args: Json) -> str:
     cmd: list[str] = []
+    _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     _flag(cmd, "--scope", args.get("scope"))
@@ -380,6 +427,7 @@ def _cloud_status(args: Json) -> str:
 
 def _cloud_diff(args: Json) -> str:
     cmd: list[str] = []
+    _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     if args.get("scope"):
@@ -395,6 +443,7 @@ def _cloud_diff(args: Json) -> str:
 
 def _cloud_pull(args: Json) -> str:
     cmd: list[str] = []
+    _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     if args.get("scope"):
@@ -418,6 +467,10 @@ def _cloud_write(args: Json, operation: str) -> str:
     _opt(cmd, "--profile", args.get("profile"))
     if operation in {"push", "create"}:
         cmd.append(str(args["workflow"]))
+        if operation == "create":
+            for key in ("project_id", "parent_folder_id"):
+                if args.get(key) is not None:
+                    cmd.append("--" + key.replace("_", "-") + "=" + str(args[key]))
         if operation == "push":
             _opt(cmd, "--id", args.get("workflow_id"))
             _flag(cmd, "--force", args.get("force"))
@@ -862,6 +915,10 @@ TOOLS: dict[str, ToolDef] = {
         "Lista workflows remotos da API pública n8n.",
         _schema(
             {
+                "remote_project_id": _str("ID do projeto remoto, separado do projeto local."),
+                "remote_folder_id": _str("ID remoto da pasta ou 0 para raiz."),
+                "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                "archived": _str("Política de arquivados.", enum=["exclude", "include", "only"]),
                 "profile": _str("Perfil do n8n-agent.json / credentials store."),
                 "name_regex": _str("Regex no nome remoto. Se inválida, vira busca literal automaticamente."),
                 "active": _bool("Filtra ativos."),
@@ -958,6 +1015,10 @@ TOOLS: dict[str, ToolDef] = {
         "Classifica local vs remoto em massa; detecta id_mismatch.",
         _schema(
             {
+                "remote_project_id": _str("ID do projeto remoto, separado do projeto local."),
+                "remote_folder_id": _str("ID remoto da pasta ou 0 para raiz."),
+                "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                "archived": _str("Política de arquivados.", enum=["exclude", "include", "only"]),
                 "profile": _str("Perfil do n8n-agent.json / credentials store."),
                 "scope": _bool("Limita ao cloudScope do projeto."),
                 "filter": _str("Filtra status.", enum=["in-sync", "local-newer", "remote-newer", "local-only", "remote-only"]),
@@ -974,6 +1035,10 @@ TOOLS: dict[str, ToolDef] = {
         "Compara workflow remoto vs arquivo local sem tocar no disco.",
         _schema(
             {
+                "remote_project_id": _str("ID do projeto remoto, separado do projeto local."),
+                "remote_folder_id": _str("ID remoto da pasta ou 0 para raiz."),
+                "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                "archived": _str("Política de arquivados.", enum=["exclude", "include", "only"]),
                 "profile": _str("Perfil do n8n-agent.json / credentials store."),
                 "workflow_id": _str("ID remoto do workflow."),
                 "scope": _bool("Compara todos os workflows do cloudScope do projeto."),
@@ -990,6 +1055,10 @@ TOOLS: dict[str, ToolDef] = {
         "Baixa remoto. Dry-run por padrão; use write=true para escrever.",
         _schema(
             {
+                "remote_project_id": _str("ID do projeto remoto, separado do projeto local."),
+                "remote_folder_id": _str("ID remoto da pasta ou 0 para raiz."),
+                "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                "archived": _str("Política de arquivados.", enum=["exclude", "include", "only"]),
                 "profile": _str("Perfil do n8n-agent.json / credentials store."),
                 "workflow_id": _str("ID remoto do workflow."),
                 "scope": _bool("Baixa todos os workflows do cloudScope do projeto."),
@@ -1014,7 +1083,8 @@ TOOLS: dict[str, ToolDef] = {
     ),
     "n8n_cloud_create": ToolDef(
         "n8n_cloud_create", "Cria workflow remoto explicitamente como rascunho; falha ambígua nunca é repetida automaticamente.",
-        _schema({"workflow": _str("Arquivo local sem ID."), "profile": _str("Perfil da conexão."),
+        _schema({"project_id": _str("ID remoto do projeto de destino."), "parent_folder_id": _str("ID da pasta remota de destino."),
+                 "workflow": _str("Arquivo local sem ID."), "profile": _str("Perfil da conexão."),
                  "no_validate": _bool("Pula validação local explicitamente."), "activate_after": _bool("Depreciado: publicação explícita após save."),
                  "allow_cloud": _bool("Override local-only somente por pedido explícito."), "format": _common_format()}, required=["workflow"]),
         lambda args: _cloud_write(args, "create"),
@@ -1025,6 +1095,50 @@ TOOLS: dict[str, ToolDef] = {
                  "unpublish": _bool("Despublica explicitamente."), "allow_cloud": _bool("Override local-only somente por pedido explícito."),
                  "format": _common_format()}, required=["workflow_id"]),
         lambda args: _cloud_write(args, "publish"),
+    ),
+    "n8n_cloud_projects": ToolDef(
+        "n8n_cloud_projects", "Lista/capacidades/criação/rename de projetos públicos; 403 oferece alias pessoal sem inferir licença.",
+        _schema({"action": _str("Operação.", enum=["list", "capabilities", "create", "rename"]),
+                 "resource_id": _str("ID explícito para rename."), "name": _str("Nome novo."),
+                 "profile": _str("Perfil."), "write": _bool("Aplica mutação; padrão só plano remoto."),
+                 "refresh_discovery": _bool("Atualiza capacidades."), "max_pages": _int("Limite de páginas.", default=1000),
+                 "max_results": _int("Limite de apresentação.", default=10),
+                 "allow_cloud": _bool("Override local-only explícito."), "format": _common_format()}, required=["action"]),
+        lambda args: _cloud_organization(args, "projects"),
+    ),
+    "n8n_cloud_folders": ToolDef(
+        "n8n_cloud_folders", "Lista/árvore/criação/rename/move/delete de pastas por IDs; delete exige política explícita.",
+        _schema({"action": _str("Operação.", enum=["list", "tree", "create", "rename", "move", "delete"]),
+                 "resource_id": _str("ID explícito da pasta."), "project_id": _str("Projeto remoto; personal aceito.", default="personal"),
+                 "name": _str("Nome novo."), "parent_folder_id": _str("Pai; 0 para raiz."),
+                 "delete_policy": _str("Efeito destrutivo deliberado.", enum=["transfer", "archive"]), "transfer_to": _str("Pasta destino para transfer."),
+                 "profile": _str("Perfil."), "write": _bool("Aplica mutação; padrão só plano remoto."),
+                 "refresh_discovery": _bool("Atualiza capacidades."), "max_pages": _int("Limite de páginas.", default=1000),
+                 "max_results": _int("Limite de apresentação.", default=10),
+                 "allow_cloud": _bool("Override local-only explícito."), "format": _common_format()}, required=["action"]),
+        lambda args: _cloud_organization(args, "folders"),
+    ),
+    "n8n_cloud_workflow": ToolDef(
+        "n8n_cloud_workflow", "Organiza workflow por ID sem republicação implícita; cópia cria rascunho sem dados operacionais.",
+        _schema({"action": _str("Operação.", enum=["rename", "move", "archive", "unarchive", "duplicate", "transfer"]),
+                 "resource_id": _str("ID explícito do workflow."), "name": _str("Novo nome (rename/duplicate)."),
+                 "project_id": _str("Projeto de destino (duplicate/transfer)."), "folder_id": _str("Pasta destino."), "to_root": _bool("Mover à raiz com null."),
+                 "profile": _str("Perfil."), "write": _bool("Aplica mutação; padrão só plano remoto."),
+                 "refresh_discovery": _bool("Atualiza capacidades."),
+                 "allow_cloud": _bool("Override local-only explícito."), "format": _common_format()}, required=["action", "resource_id"]),
+        lambda args: _cloud_organization(args, "workflow"),
+    ),
+    "n8n_cloud_sync": ToolDef(
+        "n8n_cloud_sync", "Planeja/aplica árvore remota ao disco por IDs; preserva saída de escopo sem excluir e não altera o remoto.",
+        _schema({"action": _str("Operação.", default="plan", enum=["plan", "pull"]),
+                 "remote_project_id": _str("ID remoto do projeto."), "remote_folder_id": _str("ID da pasta; 0 raiz."),
+                 "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                 "archived": _str("Arquivados.", enum=["exclude", "include", "only"]),
+                 "max_results": _int("Limite de ações apresentadas; coleta e aplicação continuam completas.", default=10),
+                 "profile": _str("Perfil."), "write": _bool("pull: aplica arquivos ao disco."),
+                 "force": _bool("Sobrescreve alterações locais gerenciadas explicitamente."), "allow_all_scope": _bool("Autoriza scope mode=all."),
+                 "allow_cloud": _bool("Override local-only explícito."), "format": _common_format()}),
+        _cloud_sync,
     ),
     "n8n_cloud_discover": ToolDef(
         "n8n_cloud_discover",

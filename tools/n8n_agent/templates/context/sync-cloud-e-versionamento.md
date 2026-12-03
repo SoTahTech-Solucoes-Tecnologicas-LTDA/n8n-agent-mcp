@@ -37,6 +37,7 @@ Para organização local, use:
 - `sync.layout = "flat"`
 - `sync.layout = "by_tag"`
 - `sync.layout = "by_profile"`
+- `sync.layout = "remote_tree"` (opt-in por IDs remotos, com plano e conflitos)
 - `sync.pathRules` por regex de nome
 
 Para escopo remoto por projeto, use `.n8n-agent/cloud-scope.json`:
@@ -52,6 +53,8 @@ Para escopo remoto por projeto, use `.n8n-agent/cloud-scope.json`:
 ```
 
 Use `--scope` em operações em massa. Sem `--scope`, a CLI deixa explícito que está consultando `all_remote`.
+
+Seletores `profiles.<profile>.remote` restringem projeto/pasta, recursão e arquivados antes do escopo local. ID local do consumidor e projectId remoto são distintos. Em `remote_tree`, use `cloud sync plan` antes de `cloud sync pull --write`; ausência no catálogo retém arquivos locais, sem inferir exclusão. Arquivos de outros profiles ou conexões não devem ser sobrescritos por coincidência de nome.
 
 ## Fluxo antes de editar
 

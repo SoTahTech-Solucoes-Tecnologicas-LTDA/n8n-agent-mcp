@@ -65,6 +65,8 @@ def upsert_workflow_state(
     remote_hash: str | None = None,
     local_hash: str | None = None,
     connection_identity: str | None = None,
+    remote_project_id: str | None = None,
+    ignored_operational_fields: list[str] | None = None,
 ) -> dict[str, Any]:
     state = load_state(root, profile)
     state["updatedAt"] = datetime.now(timezone.utc).isoformat()
@@ -81,7 +83,20 @@ def upsert_workflow_state(
         "remote_hash": remote_hash,
         "local_hash": local_hash,
         "connection_identity": connection_identity,
+        "remote_project_id": remote_project_id,
+        "ignored_operational_fields": list(ignored_operational_fields or []),
         "last_seen_at": state["updatedAt"],
     }
     save_state(root, state, profile)
     return workflows[str(workflow_id)]
+
+
+def sync_content_hash(data: dict[str, Any], ignored_operational_fields: list[str] | None = None) -> str:
+    """Hash the editable content actually exported, never operational snapshots."""
+    from common.workflow_model import workflow_hash
+    projected = dict(data)
+    for field in ignored_operational_fields or []:
+        if field not in {"pinData", "staticData"}:
+            raise ValueError("Invalid operational exclusion in sync state")
+        projected.pop(field, None)
+    return workflow_hash(projected)

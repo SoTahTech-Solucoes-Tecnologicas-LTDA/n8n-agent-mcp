@@ -43,7 +43,7 @@ from n8n_cloud._shared import (
     add_scope_arg,
     build_client,
     clean_workflow_payload,
-    fetch_all_workflows,
+    fetch_workflows_for_args,
     local_hash,
     local_workflows_by_id,
     local_workflows_by_name,
@@ -70,9 +70,16 @@ def build_parser() -> argparse.ArgumentParser:
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     root = project_root(args)
     client = build_client(args)
+    from n8n_cloud.remote_sync import tree_layout_enabled, build_sync_plan
+    from common.remote_scope import remote_selectors
+    if tree_layout_enabled(root):
+        result = build_sync_plan(root, client, profile=args.profile,
+                                 selectors=remote_selectors(root, profile=args.profile, args=args), scope=bool(args.scope), enforce_scope_guard=False)
+        from n8n_cloud.remote_sync import present_sync_plan
+        return {**present_sync_plan(result, max_results=args.max_results), "remote_tree": True}
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
         root,
-        fetch_all_workflows(client),
+        fetch_workflows_for_args(client, root, args),
         enabled=bool(args.scope),
     )
     remote_by_id = {str(item.get("id")): item for item in remote_workflows if item.get("id")}
@@ -155,6 +162,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
 
 def render_text(payload: dict[str, object], *, summary_only: bool) -> str:
+    if payload.get("remote_tree"):
+        import json
+        return json.dumps(payload, ensure_ascii=False, indent=2)
     lines = [f"root: {payload['root']}", *render_scope_lines(payload["scope"]), f"workflows: {payload['total']}", "status:"]
     for warning in payload.get("warnings", []):
         lines.append(

@@ -41,7 +41,7 @@ from n8n_cloud._shared import (
     add_scope_arg,
     build_client,
     clean_workflow_payload,
-    fetch_all_workflows,
+    fetch_workflows_for_args,
     handle_cloud_error,
     local_workflows_by_id,
     local_workflows_by_name,
@@ -54,7 +54,7 @@ from n8n_local._shared import canonical_hash, node_line_index, project_root, rea
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Diff remoto vs local.")
-    add_common_output_args(parser, include_max_results=False)
+    add_common_output_args(parser)
     add_cloud_args(parser)
     add_scope_arg(parser)
     parser.add_argument("workflow_id", nargs="?")
@@ -78,8 +78,21 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     if not args.scope and not args.workflow_id:
         raise SystemExit("Informe workflow_id para diff unitário ou use --scope para diff do escopo do projeto.")
     client = build_client(args)
+    from n8n_cloud.remote_sync import tree_layout_enabled, build_sync_plan
+    from common.remote_scope import remote_selectors
+    if tree_layout_enabled(root):
+        if args.against or args.node:
+            raise ValueError("remote_tree diff mostra plano estrutural por ID; use local diff para comparação de node/arquivo.")
+        result = build_sync_plan(root, client, profile=args.profile,
+                                 selectors=remote_selectors(root, profile=args.profile, args=args),
+                                 only_id=args.workflow_id, scope=bool(args.scope), enforce_scope_guard=False)
+        from n8n_cloud.remote_sync import present_sync_plan
+        return {**present_sync_plan(result, max_results=args.max_results), "remote_tree": True}
     if not args.scope:
+        from common.remote_scope import selected_workflow_context, validate_selected_detail
+        context = selected_workflow_context(client, root, args.workflow_id, profile=args.profile, args=args)
         remote_full = client.get(f"/workflows/{args.workflow_id}")
+        validate_selected_detail(remote_full, context)
         remote = clean_workflow_payload(remote_full)
         local_path = resolve_local_for_id(root, args.workflow_id, against=args.against, profile=getattr(args, "profile", None))
         local = clean_workflow_payload(preserve_omitted_operational(read_workflow_json(local_path), remote))
@@ -99,7 +112,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
         root,
-        fetch_all_workflows(client),
+        fetch_workflows_for_args(client, root, args),
         enabled=True,
     )
     by_id = local_workflows_by_id(root)
@@ -155,6 +168,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
 
 def render_text(payload: dict[str, object]) -> str:
+    if payload.get("remote_tree"):
+        import json
+        return json.dumps(payload, ensure_ascii=False, indent=2)
     if "scope" in payload:
         lines = [*render_scope_lines(payload["scope"]), f"workflows: {payload['total']}"]
         for warning in payload.get("warnings", []):
