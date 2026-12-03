@@ -174,7 +174,7 @@ def smoke(wheel: Path, scratch: Path, uv: str, *, offline: bool = False,
     probe = '''import importlib, json, pathlib, sys
 from importlib import resources
 from n8n_project.registration import validate_skill
-modules = ["n8n_agent", "mcp_server", "common.capabilities", "n8n_cloud.data_tables", "n8n_project.setup", "n8n_cloud.lifecycle",
+modules = ["n8n_agent", "mcp_server", "common.capabilities", "common.export_safety", "common.sync_resolution", "n8n_cloud.data_tables", "n8n_project.setup", "n8n_cloud.lifecycle",
            "n8n_nodes.catalog", "n8n_project.registration", "n8n_agent.assets", "prompts"]
 origins = {name: str(pathlib.Path(importlib.import_module(name).__file__).resolve()) for name in modules}
 for path in origins.values():
@@ -228,10 +228,14 @@ print(json.dumps(origins))
     history_plan = json.loads(command("cloud", "lifecycle", "history", "--workflow-id", "synthetic-workflow",
                                       "--dry-run", "--format", "json").stdout)
     check(history_plan["network"] is False and history_plan["state"] == "local_plan", "Lifecycle dry-run reached network")
-    forbidden_output = scratch / "dry-run-must-not-exist.json"
-    command("cloud", "lifecycle", "history", "--workflow-id", "synthetic-workflow", "--dry-run",
-            "--output", str(forbidden_output), success=False)
-    check(not forbidden_output.exists(), "Lifecycle dry-run wrote output")
+    forbidden_directory = scratch / "dry-run-must-not-exist"
+    forbidden_output = forbidden_directory / "nested" / "plan.json"
+    redirected_plan = json.loads(command("cloud", "lifecycle", "history", "--workflow-id", "synthetic-workflow",
+                                        "--dry-run", "--output", str(forbidden_output), "--format", "json").stdout)
+    check(redirected_plan["dry_run"] and redirected_plan["state"] == "local_plan" and
+          redirected_plan["network"] is False and redirected_plan["action"] == "history",
+          "Lifecycle dry-run with output did not return a local stdout plan")
+    check(not forbidden_output.exists() and not forbidden_directory.exists(), "Lifecycle dry-run wrote output/directories")
     blocked = command("cloud", "discover", "--format", "json", success=False)
     check("local-only" in blocked.stderr, "Cloud was not blocked before credentials/network")
 
@@ -255,17 +259,21 @@ print(json.dumps(origins))
                 message(10, "tools/call", {"name": "n8n_nodes_search", "arguments": {"query": "http", "native": True}}),
                 message(11, "tools/call", {"name": "project_doctor", "arguments": {"online": True, "native": True}}),
                 message(12, "tools/call", {"name": "project_mode_read", "arguments": {}}),
+                message(15, "tools/call", {"name": "project_setup", "arguments": {"local_only": False,
+                    "bootstrap": "pull", "remote_project_id": "synthetic-project", "allow_all_scope": True,
+                    "apply_remote": True, "dry_run": True}}),
                 message(13, "tools/call", {"name": "project_mode_set", "arguments": {"mode": "cloud-ok", "scope": "session"}}),
                 message(14, "tools/call", {"name": "project_config_read", "arguments": {}})]
     config = json.loads((consumer / ".mcp.json").read_text())
     launch_args = config["mcpServers"]["n8n-agent"]["args"]
     wire = "{malformed\n" + "".join(json.dumps(item) + "\n" for item in requests)
     env["N8N_AGENT_LOCAL_ONLY"] = "false"  # Prove the session guard independently.
+    before_mcp = {path: path.read_bytes() for path in consumer.rglob("*") if path.is_file()}
     replies = [json.loads(line) for line in run([cli, *launch_args], input_text=wire).stdout.splitlines()]
     env["N8N_AGENT_LOCAL_ONLY"] = "1"
     check(replies[0]["error"]["code"] == -32700, "Malformed JSON was not reported")
     by_id = {item["id"]: item for item in replies if item.get("id") is not None}
-    check(len(replies) == 15, "Notification unexpectedly produced a response")
+    check(len(replies) == 16, "Notification unexpectedly produced a response")
     check(by_id[1]["result"]["serverInfo"]["name"] == "n8n-agent-mcp", "MCP initialize failed")
     names = {item["name"] for item in by_id[2]["result"]["tools"]}
     workflow_schema = next(item["inputSchema"] for item in by_id[2]["result"]["tools"]
@@ -286,6 +294,11 @@ print(json.dumps(origins))
     check(session_doctor["rest"]["status"] == "blocked_local_only" and
           session_doctor["native"]["status"] == "blocked_local_only", "Session doctor attempted online checks")
     check("env_local_only: false" in by_id[12]["result"]["content"][0]["text"], "Session guard leaked environment")
+    setup_session_plan = json.loads(by_id[15]["result"]["content"][0]["text"])
+    check(setup_session_plan["dry_run"] and setup_session_plan["plan"]["local_only"] and
+          setup_session_plan["plan"]["remote"] == [], "Installed MCP setup bypassed session local-only")
+    check(before_mcp == {path: path.read_bytes() for path in consumer.rglob("*") if path.is_file()},
+          "Installed MCP session/dry-run changed consumer files")
     check("effective_local_only: false" in by_id[13]["result"]["content"][0]["text"], "Session guard could not clear")
     check(not by_id[14]["result"]["isError"], "MCP did not recover after error/cancellation notification")
     # Exercise the second installed console entrypoint independently.
@@ -318,7 +331,7 @@ print(json.dumps(origins))
     check(resumed["status"] == "prepared" and all(not item["written"] for item in resumed["registrations"]),
           "Installed setup registration was not resumable/idempotent")
     return {"status": "pass", "wheel": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-            "python": sys.version.split()[0], "imports": origins, "mcp_tools": len(names),
+            "python": sys.version.split()[0], "platform": sys.platform, "imports": origins, "mcp_tools": len(names),
             "client_formats": list(paths), "consumer_outside_checkout": True,
             "native_n8n": "not_requested", "real_client_discovery": "not_tested",
             "native_fixture": native,

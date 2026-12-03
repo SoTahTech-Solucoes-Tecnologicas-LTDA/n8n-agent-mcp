@@ -28,7 +28,9 @@ e idempotência, dry-run e edição local, initialize/tools/prompts/resources MC
 erros recuperáveis, notificação de cancelamento, modo local-only de sessão e doctor
 offline. Também sobe seu próprio servidor HTTP loopback para exercitar o bridge
 MCP nativo com respostas textuais e montar Manual → Globals → HTTP em JSON local;
-o relatório mantém `execution=not_validated`. O servidor síncrono ignora a
+valida setup local em repositório existente, preservação de README/MCP alheio,
+dry-run e retomada idempotente. O relatório mantém `execution=not_validated`.
+O servidor síncrono ignora a
 notificação de cancelamento; o teste comprova
 recuperação do stream, sem prometer interrupção de uma operação já em execução.
 
@@ -53,6 +55,7 @@ fora do checkout.
 | Discovery, schema público, paginação | `test_capabilities_pagination.py`: descoberta incompleta, estados HTTP, cache isolado, cursor/skip e truncamento |
 | Workflow read/write, save/publicação | `test_workflow_write_contracts.py`: GET não ecoado no PUT, settings, null, draft, erro parcial e reconciliação sem retry de mutação |
 | Hash/diff | `test_canonical_diff_regressions.py`: projeção versionável e contêineres vazios |
+| Export versionável e identidade de sync | `test_export_safety.py`: bloqueio de segredos inline reconhecidos antes de arquivo/estado/output, preflight de bulk/remote-tree e recusa de mapeamento pertencente a outro profile/conexão |
 | Tags | `test_cloud_tags.py`: payloads, relações, renderização, paginação e limite |
 | Registro e distribuição | `test_registration.py` + smoke do wheel: YAML, assets, merge, dry-run, conflito, recuperação parcial e identidade do projeto |
 | REST/MCP nativo/doctor | `test_native_mcp_doctor.py`, `test_mcp_session_guards.py`: transporte, identidade não comprovada, guard antes de rede e sessão recuperável |
@@ -61,10 +64,12 @@ fora do checkout.
 | Catálogo e edição estrutural | `test_node_catalog_scaffold.py`: respostas nativas textuais, subset TypeScript, pendências, parâmetros, referência de credencial e grafo local |
 | Organização e sync remoto | `test_remote_organization_sync.py`: seleção por projeto/pasta/archive, migração, colisões, renomeações, identidade, falhas e cancelamento sem exclusões remotas; push respeita profile mesmo com `--force`, mutações dedicadas revalidam fonte após catálogo e transfer explícito preserva destino |
 | Lifecycle | `test_lifecycle.py`: run sem retry, histórico/versões, rollback de conteúdo com settings atuais preservados quando omitidos, dependências, escopo de origem, dados operacionais e dry-run sem output/rede |
+| Setup | `test_project_setup.py`: CLI/MCP, segredo via env/store/stdin, dry-run sem escrita/rede, local-only, merge de projeto existente, journal/lock, retomada sem repetir POST incerto, identidade da conexão e bootstrap pull com `ExportSafetyError` real sem alterar export/estado nem expor conteúdo secreto |
 | Plano e inventário live | `test_live_validation_inventory.py`: cancelamento/falha com intent pendente, IDs preservados, archive distinto de delete e recusa de adoção |
 
-Os testes pertencentes a setup são descritos
-na documentação dos respectivos módulos quando integrados. Consulte também a
+O ambiente realmente executado é Linux. O adapter de lock Windows de setup é
+simulado em teste; isso não valida instalação ou execução em Windows real.
+Consulte também a
 [matriz de compatibilidade](COMPATIBILITY.md). A contagem de testes e ferramentas
 pode crescer: não é um contrato de compatibilidade por si só.
 
