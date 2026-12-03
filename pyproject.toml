@@ -5,6 +5,7 @@ description = "Global CLI and MCP tools for token-efficient n8n workflow work."
 requires-python = ">=3.11"
 dependencies = [
   "requests>=2.31",
+  "jsonschema>=4.23",
 ]
 
 [dependency-groups]
