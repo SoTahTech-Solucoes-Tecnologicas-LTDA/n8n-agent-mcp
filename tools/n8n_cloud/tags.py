@@ -42,6 +42,11 @@ def _validate_name(name: str) -> None:
         raise SystemExit(f"Nome de tag excede o limite conservador de {TAG_NAME_MAX_LENGTH} caracteres (contrato n8n 2.50.6).")
 
 
+def _tag_metadata(tag: dict[str, object]) -> dict[str, object]:
+    # Tag read models contain only public metadata, never arbitrary server fields.
+    return {key: value for key, value in tag.items() if key in {"id", "name", "createdAt", "updatedAt"} and isinstance(value, (str, int, float)) and not isinstance(value, bool)}
+
+
 def _list_tags(client) -> dict[str, object]:
     listing = collect_pages(client, "/tags")
     valid = [tag for tag in listing["data"] if isinstance(tag, dict) and tag.get("id") and isinstance(tag.get("name"), str)]
@@ -49,6 +54,7 @@ def _list_tags(client) -> dict[str, object]:
         listing["pagination"]["invalid_items"] = len(listing["data"]) - len(valid)
         listing["pagination"]["reason"] = "invalid_tag"
         listing.update(data=valid, collected=len(valid), complete=False)
+    listing["data"] = [_tag_metadata(tag) for tag in valid]
     return listing
 
 
@@ -57,7 +63,7 @@ def _tag_response(response: object) -> dict[str, object]:
         response = response["data"]
     if not isinstance(response, dict) or not response.get("id"):
         raise ValueError("Resposta de criação de tag sem ID; estado remoto desconhecido.")
-    return response
+    return _tag_metadata(response)
 
 
 def _error(exc: Exception, *, operation: str) -> dict[str, object]:
@@ -83,7 +89,7 @@ def _reconcile_associations(client, endpoint: str, selected: list[dict[str, obje
         if any(not isinstance(tag, dict) or not tag.get("id") for tag in observed):
             return {"state": "unknown"}
         matches = {str(tag["id"]) for tag in observed} == {str(tag["id"]) for tag in selected}
-        return {"state": "matches_requested" if matches else "differs_from_requested", "observed": observed}
+        return {"state": "matches_requested" if matches else "differs_from_requested", "observed": [_tag_metadata(tag) for tag in observed]}
     except REMOTE_FAILURES:
         return {"state": "unknown"}
 
@@ -160,7 +166,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     except REMOTE_FAILURES as exc:
         payload.update(association_state="unknown", error=_error(exc, operation="associate"), reconciliation=_reconcile_associations(client, endpoint, selected))
         return payload
-    payload.update(ok=True, applied=selected, response=response, association_state="confirmed")
+    payload.update(ok=True, applied=selected, response=[_tag_metadata(tag) for tag in response_items(response) if isinstance(tag, dict)], association_state="confirmed")
     return payload
 
 

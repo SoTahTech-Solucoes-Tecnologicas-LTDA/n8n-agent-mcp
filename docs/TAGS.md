@@ -39,5 +39,6 @@ O MCP local expõe `n8n_cloud_tags` com `action`, `name`, `names`, `workflow_id`
 usam a mesma implementação da CLI. Apply/clear são mutações remotas explícitas.
 
 Referências: [contratos investigados](REFAC_PASTAS_TAGS.md) e
-[API pública oficial](https://docs.n8n.io/api/api-reference/).
+[tags na API oficial](https://docs.n8n.io/connect/n8n-api/build-and-run/tags.md)
+e [workflows na API oficial](https://docs.n8n.io/connect/n8n-api/build-and-run/workflows.md).
 A validação desta feature usa fixtures offline; não houve acesso a instância live.

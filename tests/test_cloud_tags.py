@@ -198,3 +198,13 @@ def test_option_like_tag_names_are_data(monkeypatch):
     result = collect(monkeypatch, client, *calls[-1])
     assert result["ok"] is True
     assert client.calls[-1][2] == {"json": [{"id": "one"}, {"id": "two"}]}
+
+
+def test_server_extras_are_not_echoed(monkeypatch):
+    client = Client(pages=[{"data": [{"id": "a", "name": "a", "secret": "private"}], "nextCursor": None}], posts=[{"id": "new", "name": "new", "secret": "private"}])
+    result = collect(monkeypatch, client, "--apply", "wf", "a", "new")
+    assert "private" not in json.dumps(result)
+    client = Client(put_error=ServerError("private"))
+    client.observed = [{"id": "a", "name": "a", "secret": "private"}]
+    result = collect(monkeypatch, client, "--clear", "wf")
+    assert "private" not in json.dumps(result)
