@@ -38,6 +38,8 @@ def test_session_local_only_blocks_native_catalogue_before_connection(server, mo
     assert 'N8N_AGENT_LOCAL_ONLY' not in os.environ
     # An invalid call must leave the MCP session alive and local reads available.
     assert not call(server, 'project_config_read')['isError']
+    mode = call(server, 'project_mode_read')['content'][0]['text']
+    assert 'session_local_only: true' in mode and 'env_local_only: false' in mode
 
 
 def test_session_local_only_keeps_doctor_offline_and_can_be_cleared(server, monkeypatch):

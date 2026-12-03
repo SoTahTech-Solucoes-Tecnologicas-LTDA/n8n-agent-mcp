@@ -17,6 +17,7 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 - Profiles e credenciais locais fora do repo.
 - Modo `local-only` para bloquear cloud.
 - Biblioteca TOON de exemplos de nodes reais.
+- Catálogo de nodes e scaffold local por fonte autorizada, com pendências explícitas.
 - Plugin inicial para agentes em `plugins/n8n-agent-mcp`.
 - Projeto real de referência preservado em `examples/cs-pipeline`.
 
@@ -334,6 +335,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Tags](docs/TAGS.md)
 - [Credenciais remotas por schema](docs/REMOTE_CREDENTIALS.md)
 - [Data Tables, schema e preview de linhas](docs/DATA_TABLES.md)
+- [Catálogo e scaffold de nodes](docs/NODE_CATALOG.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
