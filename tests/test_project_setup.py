@@ -1,0 +1,439 @@
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import requests
+import tomlkit
+
+from common.api import AuthError, Forbidden
+from common.project_config import resolve_project_credentials, set_project_credentials
+from common.project_mode import is_local_only, write_mode
+from n8n_project import setup
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for key in ("N8N_API_KEY", "N8N_HOST", "N8N_API_URL", "N8N_MCP_URL", "N8N_MCP_TOKEN", "N8N_AGENT_ROOT", "N8N_AGENT_LOCAL_ONLY", "N8N_AGENT_PROFILE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("unexpected network"))
+    monkeypatch.setattr(setup, "diagnose", lambda root, **kw: {"project": {"status": "ok"}, "local_mcp": {"status": "ok"}, "rest": {"status": "supported"}, "identity": {"status": "unverified"}})
+    return tmp_path / "repo"
+
+
+class API:
+    host = "https://example.test/automation"
+    api_key = "synthetic-rest-secret"
+    def __init__(self):
+        self.calls = []
+        self.projects = [{"id": "p1", "name": "Team", "type": "team"}]
+        self.folders = [{"id": "f1", "name": "Existing", "homeProject": {"id": "p1", "type": "personal"}, "parentFolderId": "0"}]
+        self.auth_failure = False
+        self.project_forbidden = False
+        self.uncertain = False
+        self.interrupt_folder = False
+    def get(self, endpoint, **kw):
+        self.calls.append(("GET", endpoint, kw))
+        if self.auth_failure:
+            raise AuthError("raw body synthetic-rest-secret")
+        if endpoint == "/workflows":
+            return {"data": [], "nextCursor": None}
+        if endpoint == "/projects":
+            if self.project_forbidden:
+                raise Forbidden("raw body synthetic-rest-secret")
+            return {"data": self.projects, "nextCursor": None}
+        if endpoint.endswith("/folders"):
+            return {"data": self.folders, "count": len(self.folders)}
+        if "/folders/" in endpoint:
+            return next(f for f in self.folders if endpoint.endswith("/" + f["id"]))
+        raise AssertionError(endpoint)
+    def request(self, method, endpoint, **kw):
+        self.calls.append((method, endpoint, kw))
+        if self.interrupt_folder and endpoint.endswith("/folders"):
+            raise KeyboardInterrupt
+        if self.uncertain:
+            raise requests.Timeout("synthetic-rest-secret")
+        if endpoint == "/projects":
+            record = {"id": "pnew", "name": kw["json"]["name"], "type": "team"}
+            self.projects.append(record)
+        else:
+            record = {"id": "fnew", "name": kw["json"]["name"], "parentFolderId": kw["json"]["parentFolderId"], "homeProject": {"id": "p1", "type": "personal"}}
+            self.folders.append(record)
+        return record
+
+
+@pytest.fixture
+def api(sandbox, monkeypatch):
+    api = API()
+    monkeypatch.setattr(setup, "build_client", lambda _: api)
+    monkeypatch.setattr("common.capabilities.discover_capabilities", lambda *a, **k: {"status": "supported", "resources": {"projects": {"endpoints": [{"method": "POST", "path": "/projects"}, {"method": "POST", "path": "/projects/{projectId}/folders"}]}}, "scopes": []})
+    return api
+
+
+def connected(root, **kw):
+    return {"root": str(root), "local_only": False, "host": "https://example.test/automation/settings/api", "api_key": "synthetic-rest-secret", "remote_project_id": "p1", **kw}
+
+
+def run(options, **kw):
+    return setup.run_setup(options, display=lambda _: None, **kw)
+
+
+def journal(root):
+    return json.loads(next((root / ".n8n-agent/state/setup").glob("*.json")).read_text())
+
+
+@pytest.mark.parametrize(("source", "expected"), [("https://EXAMPLE.test/automation/settings/api/", "https://example.test/automation"), ("https://example.test/automation/api/v1", "https://example.test/automation"), ("https://example.test/settings/api", "https://example.test"), ("https://example.test/automation/", "https://example.test/automation")])
+def test_host_subpaths(source, expected):
+    assert setup.normalize_host(source) == expected
+
+
+@pytest.mark.parametrize("url", ["https://u:secret@example.test", "https://example.test?token=secret", "https://example.test/#secret", "file:///tmp/secret"])
+def test_reject_sensitive_host(url):
+    with pytest.raises(setup.SetupError, match="HTTP"):
+        setup.normalize_host(url)
+
+
+def test_dry_run_zero_write_and_network(sandbox):
+    result = run(connected(sandbox, dry_run=True, new_folder="planned", clients=["codex"]))
+    assert result["dry_run_kind"] == "local_read_only"
+    assert not sandbox.exists()
+    assert not sandbox.parent.joinpath("config").exists()
+    assert "synthetic-rest-secret" not in json.dumps(result)
+
+
+def test_local_only_prepares_and_preserves_files_and_two_clients(sandbox):
+    sandbox.mkdir()
+    (sandbox / "README.md").write_text("keep me")
+    (sandbox / ".codex").mkdir()
+    (sandbox / ".codex/config.toml").write_text(tomlkit.dumps({"theme": "old", "mcp_servers": {"other": {"command": "other", "env": {"TOKEN": "preexisting-secret"}}}}))
+    (sandbox / ".mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other", "env": {"TOKEN": "preexisting-secret"}}}}))
+    result = run({"root": sandbox, "local_only": True, "clients": ["codex", "claude"], "native": True, "bootstrap": "pull"})
+    assert result["status"] == "prepared" and result["local_ready"] and not result["ready"]
+    assert is_local_only(sandbox)
+    assert all(r["applied"] for r in result["registrations"])
+    assert tomlkit.parse((sandbox / ".codex/config.toml").read_text())["mcp_servers"]["other"]["env"]["TOKEN"] == "preexisting-secret"
+    assert json.loads((sandbox / ".mcp.json").read_text())["mcpServers"]["other"]["command"] == "other"
+    assert "preexisting-secret" not in json.dumps(result)
+    before = {str(p): p.read_bytes() for p in sandbox.rglob("*") if p.is_file() and "/state/" not in str(p)}
+    again = run({"root": sandbox})
+    assert all(not r["written"] for r in again["registrations"])
+    assert before == {str(p): p.read_bytes() for p in sandbox.rglob("*") if p.is_file() and "/state/" not in str(p)}
+    assert (sandbox / "README.md").read_text() == "keep me"
+    assert ".n8n-agent/state/" in (sandbox / ".gitignore").read_text()
+
+
+@pytest.mark.parametrize("source", ["env", "project"])
+def test_connected_never_disables_local_only(sandbox, monkeypatch, source):
+    if source == "env":
+        monkeypatch.setenv("N8N_AGENT_LOCAL_ONLY", "1")
+    else:
+        write_mode(sandbox, local_only=True)
+    monkeypatch.setattr(setup, "build_client", lambda _: pytest.fail("network client in local-only"))
+    result = run(connected(sandbox, clients=["codex"]))
+    assert result["local_only"] and not result["ready"]
+    assert any("bloqueada" in item for item in result["pending"])
+
+
+def test_success_connected_secret_absence_and_profile_isolation(sandbox, api):
+    result = run(connected(sandbox, profile="a", clients=["codex", "claude"]))
+    assert result["status"] == "prepared" and result["resolved_project_id"] == "p1"
+    assert not result["ready"]  # client activation and node/runtime validation remain explicit
+    assert resolve_project_credentials(sandbox, profile="a")["host"] == "https://example.test/automation"
+    config = json.loads((sandbox / "n8n-agent.json").read_text())
+    assert config["profiles"]["a"]["remote"]["projectId"] == "p1"
+    assert not config["profiles"]["a"].get("api_key")
+    set_project_credentials(sandbox, profile="b", host="https://other.test", api_key="synthetic-b-secret")
+    run(connected(sandbox, profile="a"))
+    assert resolve_project_credentials(sandbox, profile="b")["api_key"] == "synthetic-b-secret"
+    assert len(list((sandbox / ".n8n-agent/state/setup").glob("*.json"))) == 1
+    assert "synthetic-rest-secret" not in json.dumps(result)
+    assert all("synthetic-rest-secret" not in p.read_text() for p in sandbox.rglob("*") if p.is_file())
+
+
+def test_auth_failure_sanitized_and_resumable(sandbox, api):
+    api.auth_failure = True
+    with pytest.raises(setup.SetupError, match="Teste REST falhou") as error:
+        run(connected(sandbox))
+    assert "synthetic-rest-secret" not in str(error.value)
+    assert (sandbox / "n8n-agent.json").exists()
+    api.auth_failure = False
+    assert run(connected(sandbox))["status"] == "prepared"
+
+
+def test_project_403_personal_fallback_resolves_from_existing_folders(sandbox, api):
+    api.project_forbidden = True
+    result = run(connected(sandbox, remote_project_id="personal"))
+    assert result["projects"]["status"] == "forbidden"
+    assert "não identifica licença" in result["projects"]["diagnostic"]
+    assert result["resolved_project_id"] == "p1"
+    assert not any(method == "POST" for method, *_ in api.calls)
+
+
+def test_empty_personal_never_creates_to_obtain_identity(sandbox, api):
+    api.project_forbidden = True
+    api.folders = []
+    with pytest.raises(setup.SetupError, match="Árvore personal vazia"):
+        run(connected(sandbox, remote_project_id="personal", bootstrap="pull", tags=["safe"], apply_remote=True))
+    assert not any(method == "POST" for method, *_ in api.calls)
+
+
+def test_plan_awaits_explicit_authorization_and_resume_is_idempotent(sandbox, api):
+    opts = connected(sandbox, new_folder="Chosen", clients=["codex"])
+    result = run(opts)
+    assert result["status"] == "awaiting_authorization" and result["next_commands"]
+    assert result["plan"]["remote"][0]["action"] == "create_folder"
+    assert not any(method == "POST" for method, *_ in api.calls)
+    result = run({"root": sandbox, "apply_remote": True})
+    assert result["status"] == "prepared"
+    assert journal(sandbox)["steps"]["create_folder"]["status"] == "done"
+    result = run({"root": sandbox, "apply_remote": True})
+    assert result["status"] == "prepared"
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+
+
+def test_cancel_and_resume_without_force(sandbox, api):
+    def cancel(_):
+        raise KeyboardInterrupt
+    result = run(connected(sandbox), interactive=True, prompt=lambda q: "" if "Profile" in q or "Nome" in q or "Diretório" in q else cancel(q))
+    assert result["cancelled"]
+    assert (sandbox / "n8n-agent.json").exists()
+    assert run(connected(sandbox))["status"] == "prepared"
+
+
+def test_unknown_post_checkpoint_prevents_blind_retry(sandbox, api):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+    assert journal(sandbox)["steps"]["create_folder"]["status"] == "unknown"
+    assert journal(sandbox)["steps"]["create_folder"]["intent"]["name"] == "Chosen"
+    api.uncertain = False
+    with pytest.raises(setup.SetupError, match="POST não será repetido"):
+        run({"root": sandbox, "apply_remote": True})
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+    # An explicitly verified existing resource resolves the operation without repeating POST.
+    assert run({"root": sandbox, "remote_folder_id": "f1", "apply_remote": True})["status"] == "prepared"
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+
+
+def test_cancel_between_remote_mutations_does_not_repeat_project(sandbox, api, monkeypatch):
+    from n8n_cloud import organization
+    original = organization.folder_mutation
+    def cancel(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(organization, "folder_mutation", cancel)
+    result = run(connected(sandbox, remote_project_id=None, new_project="Team new", new_folder="Chosen", apply_remote=True))
+    assert result["cancelled"]
+    assert journal(sandbox)["steps"]["create_project"]["status"] == "done"
+    assert journal(sandbox)["steps"]["create_folder"]["status"] == "unknown"
+    monkeypatch.setattr(organization, "folder_mutation", original)
+    with pytest.raises(setup.SetupError, match="POST não será repetido"):
+        run({"root": sandbox, "apply_remote": True})
+    assert sum(method == "POST" and endpoint == "/projects" for method, endpoint, _ in api.calls) == 1
+
+
+def test_concurrent_same_root_profile_blocked(sandbox):
+    with setup._journal(sandbox, "default"):
+        with pytest.raises(setup.SetupError, match="Outro setup"):
+            run({"root": sandbox, "local_only": True})
+
+
+def test_empty_scope_blocks_even_prior_to_creation(sandbox, api):
+    with pytest.raises(setup.SetupError, match="Pull exige escopo explícito"):
+        run(connected(sandbox, new_folder="Chosen", bootstrap="pull", apply_remote=True))
+    assert not any(method == "POST" for method, *_ in api.calls)
+
+
+def test_inline_key_rejected_and_stdin_json_supported(sandbox, monkeypatch):
+    args = setup.build_parser().parse_args(["--root", str(sandbox), "--connected", "--api-key", "synthetic-rest-secret", "--non-interactive"])
+    with pytest.raises(setup.SetupError, match="linha de comando"):
+        setup.collect_payload(args)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"root": str(sandbox), "local_only": True, "clients": ["codex"]})))
+    args = setup.build_parser().parse_args(["--stdin-config", "--non-interactive"])
+    assert setup.collect_payload(args)["status"] == "prepared"
+
+
+def test_cli_and_mcp_use_same_engine_and_session_guard(sandbox, monkeypatch):
+    import mcp_server
+    from n8n_agent.cli import _resolve
+    assert _resolve(["project", "setup", "--dry-run"])[0] == "n8n_project.setup"
+    assert _resolve(["start"])[0] == "n8n_project.setup"
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", True)
+    result = json.loads(mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "clients": ["codex"]}))
+    assert result["status"] == "prepared" and result["local_only"]
+    with pytest.raises(ValueError, match="segredos"):
+        mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "api_key": "must-not-pass"})
+
+
+def test_json_secret_config_must_be_private_and_outside_repo(sandbox, tmp_path):
+    sandbox.mkdir()
+    path = sandbox / "setup.json"
+    path.write_text(json.dumps(connected(sandbox)))
+    path.chmod(0o600)
+    args = setup.build_parser().parse_args(["--config", str(path), "--non-interactive"])
+    with pytest.raises(setup.SetupError, match="fora do root"):
+        setup.collect_payload(args)
+    outside = tmp_path / "private.json"
+    outside.write_text(json.dumps({"root": str(sandbox), "local_only": True, "api_key": "synthetic-secret"}))
+    outside.chmod(0o644)
+    args = setup.build_parser().parse_args(["--config", str(outside), "--non-interactive"])
+    with pytest.raises(setup.SetupError, match="0600"):
+        setup.collect_payload(args)
+    outside.chmod(0o600)
+    assert setup.collect_payload(args)["status"] == "prepared"
+
+
+def test_dry_run_output_rejected_without_writing(sandbox, tmp_path):
+    output = tmp_path / "output.json"
+    args = setup.build_parser().parse_args(["--root", str(sandbox), "--local-only", "--non-interactive", "--dry-run", "--output", str(output)])
+    with pytest.raises(setup.SetupError, match="remova --output"):
+        setup.collect_payload(args)
+    assert not sandbox.exists() and not output.exists()
+
+
+def test_windows_lock_adapter_mocked_and_unsupported_platform_actionable(sandbox, monkeypatch):
+    class WindowsLock:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+        def __init__(self): self.calls = []
+        def locking(self, fd, mode, count): self.calls.append((mode, count))
+    adapter = WindowsLock()
+    monkeypatch.setattr(setup, "fcntl", None)
+    monkeypatch.setattr(setup, "msvcrt", adapter)
+    with setup._journal(sandbox, "win"):
+        pass
+    assert adapter.calls == [(1, 1), (2, 1)]
+    monkeypatch.setattr(setup, "msvcrt", None)
+    with pytest.raises(setup.SetupError, match="Plataforma sem lock"):
+        with setup._journal(sandbox, "unknown"):
+            pass
+
+
+def test_native_url_token_separate_and_unverified_identity_pending(sandbox, api):
+    result = run(connected(sandbox, native=True, native_url="https://example.test/automation/mcp-server/http", native_token="synthetic-native-token"))
+    from common.native_mcp import native_connection
+    native = native_connection(sandbox)
+    assert native.token == "synthetic-native-token"
+    assert resolve_project_credentials(sandbox)["api_key"] == "synthetic-rest-secret"
+    assert any("Identidade REST/MCP não comprovada" in p for p in result["pending"])
+    assert "synthetic-native-token" not in json.dumps(result)
+    assert "synthetic-native-token" not in json.dumps(journal(sandbox))
+
+
+def test_explicit_personal_folder_creation_can_resolve_real_project(sandbox, api):
+    api.folders = []
+    result = run(connected(sandbox, remote_project_id="personal", new_folder="Chosen", apply_remote=True))
+    assert result["resolved_project_id"] == "p1"
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+
+
+def test_post_intent_exists_before_request(sandbox, api):
+    original = api.request
+    def inspect(method, endpoint, **kw):
+        assert journal(sandbox)["steps"]["create_folder"]["status"] == "intent"
+        return original(method, endpoint, **kw)
+    api.request = inspect
+    run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+
+
+def test_confirmed_creation_is_not_planned_again_and_authorization_survives(sandbox, api):
+    first = run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+    assert first["status"] == "prepared"
+    second = run({"root": sandbox})
+    assert second["status"] == "prepared"
+    assert second["plan"]["remote"] == []
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+
+
+def test_pull_real_helpers_metadata_only_artifacts_and_local_conflict(sandbox, api):
+    workflow = {"id": "w1", "name": "Workflow", "nodes": [{"name": "Set", "type": "n8n-nodes-base.set", "typeVersion": 3, "position": [0, 0], "parameters": {"assignment": "sensitive-operational-value"}}], "connections": {}, "settings": {}, "isArchived": False, "parentFolder": {"id": "f1"}, "homeProject": {"id": "p1"}, "pinData": {"secret": "operational-pin"}, "staticData": {"secret": "operational-static"}, "tags": [{"name": "safe"}]}
+    original = api.get
+    def get(endpoint, **kwargs):
+        if endpoint == "/workflows":
+            api.calls.append(("GET", endpoint, kwargs))
+            return {"data": [workflow], "nextCursor": None}
+        if endpoint == "/workflows/w1":
+            api.calls.append(("GET", endpoint, kwargs))
+            return workflow
+        return original(endpoint, **kwargs)
+    api.get = get
+    result = run(connected(sandbox, bootstrap="pull", tags=["safe"], apply_remote=True, indices=True, examples=True))
+    assert result["sync"]["written"] == 1
+    exported = next((sandbox / "n8n-workflows").rglob("*.json"))
+    assert "pinData" not in exported.read_text() and "staticData" not in exported.read_text()
+    assert result["artifacts"]["indices"] == result["artifacts"]["examples"] == 1
+    for directory in ("indices", "examples"):
+        text = next((sandbox / ".n8n-agent" / directory).glob("*.json")).read_text()
+        assert "n8n-nodes-base.set" in text
+        assert "sensitive-operational-value" not in text and "operational-pin" not in text
+    local = json.loads(exported.read_text())
+    local["name"] = "Locally modified"
+    exported.write_text(json.dumps(local))
+    result = run({"root": sandbox})
+    assert result["sync"]["blocked"]
+    assert json.loads(exported.read_text())["name"] == "Locally modified"
+    assert not any(method == "POST" for method, *_ in api.calls)
+
+
+def test_real_cli_dry_run_json_and_missing_fields_do_not_prompt(sandbox):
+    process = subprocess.run([sys.executable, "-m", "n8n_agent.cli", "project", "setup", "--root", str(sandbox), "--local-only", "--non-interactive", "--dry-run", "--format", "json"], text=True, capture_output=True, input="", timeout=10)
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout)["dry_run"]
+    assert not sandbox.exists()
+    process = subprocess.run([sys.executable, "-m", "n8n_agent.cli", "project", "setup", "--root", str(sandbox), "--non-interactive"], text=True, capture_output=True, input="", timeout=10)
+    assert process.returncode != 0
+    assert "Escolha --local-only ou --connected" in process.stderr
+    assert "API key REST (oculta)" not in process.stderr
+    assert not sandbox.exists()
+
+
+def test_sensitive_url_rejected_before_interactive_prompt(sandbox, api):
+    prompts = []
+    def prompt(text):
+        prompts.append(text)
+        return ""
+    with pytest.raises(setup.SetupError, match="sem usuário"):
+        run(connected(sandbox, host="https://example.test/automation?token=must-not-print"), interactive=True, prompt=prompt)
+    assert "must-not-print" not in "\n".join(prompts)
+
+
+def test_existing_config_name_choice_preserves_unknown_fields(sandbox, api):
+    run(connected(sandbox))
+    path = sandbox / "n8n-agent.json"
+    raw = json.loads(path.read_text())
+    raw["custom"] = {"keep": True}
+    path.write_text(json.dumps(raw))
+    run({"root": sandbox, "name": "Chosen name"})
+    updated = json.loads(path.read_text())
+    assert updated["name"] == "Chosen name" and updated["custom"] == {"keep": True}
+    assert updated["id"] == raw["id"]
+
+
+def test_resume_init_interrupted_after_config_creation(sandbox, monkeypatch):
+    original = setup.project_init.collect_payload
+    def partial(args):
+        sandbox.mkdir(exist_ok=True)
+        (sandbox / "n8n-agent.json").write_text(json.dumps(setup.project_init._config_payload(sandbox, args)))
+        raise KeyboardInterrupt
+    monkeypatch.setattr(setup.project_init, "collect_payload", partial)
+    assert run({"root": sandbox, "local_only": True})["status"] == "cancelled"
+    assert not (sandbox / "n8n-workflows").exists()
+    monkeypatch.setattr(setup.project_init, "collect_payload", original)
+    result = run({"root": sandbox})
+    assert result["status"] == "prepared"
+    assert (sandbox / "n8n-workflows").is_dir()
+    assert list((sandbox / "context/n8n-agent").glob("*.md"))
+
+
+def test_failed_replacement_key_preserves_previously_saved_credentials(sandbox, api):
+    run(connected(sandbox))
+    api.auth_failure = True
+    with pytest.raises(setup.SetupError, match="Teste REST falhou"):
+        run(connected(sandbox, api_key="synthetic-invalid-key"))
+    assert resolve_project_credentials(sandbox)["api_key"] == "synthetic-rest-secret"
