@@ -101,7 +101,7 @@ def test_project_init_and_scope_show(tmp_path: Path) -> None:
     assert (project / ".n8n-agent" / "cloud-scope.json").exists()
     assert (project / "context" / "n8n-agent" / "credenciais-e-profiles.md").exists()
     mcp = json.loads((project / ".mcp.json").read_text(encoding="utf-8"))
-    assert mcp["mcpServers"]["n8n-agent"]["env"]["N8N_AGENT_ROOT"] == "."
+    assert mcp["mcpServers"]["n8n-agent"]["args"] == ["mcp", "--project-id", json.loads((project / "n8n-agent.json").read_text())["id"]]
 
     shown = run_cli(["project", "scope", "--root", str(project), "--format", "json", "show"], tmp_path)
     assert shown.returncode == 0, shown.stderr
