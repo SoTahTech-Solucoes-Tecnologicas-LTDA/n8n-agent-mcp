@@ -8,7 +8,8 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 
 - CLI global: `n8n-agent`.
 - Servidor MCP: `n8n-agent mcp`.
-- Bootstrap de projeto: `n8n-agent project init`.
+- Setup guiado e retomável: `n8n-agent project setup` (alias `start`).
+- Bootstrap não interativo compatível: `n8n-agent project init`.
 - Registro de MCP e skill por cliente, com plano e merge de configuração.
 - Doctor offline e diagnóstico remoto opcional.
 - Leitura e edição local de workflows JSON.
@@ -41,7 +42,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos ficam fora do repo. O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
+Segredos ficam fora do repo. Pull e diff bloqueiam literais de segredo reconhecidos antes de escrever ou apresentar conteúdo; [formatos cobertos e isolamento de identidade](docs/EXPORT_SAFETY.md). O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
 
 ## Instalação
 
@@ -60,6 +61,24 @@ n8n-agent --help
 ```
 
 ## Criar Um Projeto n8n
+
+Para começar pelo assistente:
+
+```bash
+mkdir meu-projeto-n8n
+cd meu-projeto-n8n
+n8n-agent project setup
+```
+
+O assistente prepara arquivos, escolhe profile e modo, configura REST com segredo fora do repositório e registra os clientes selecionados. Criação remota e pull exigem plano autorizado; salvar registros exige também recarregar e aprovar o MCP no cliente. Cancelamento pode ser retomado no mesmo root/profile. Veja [setup, uso sem perguntas e recuperação](docs/SETUP.md) e o [quickstart](docs/QUICKSTART.md).
+
+Para começar sem rede e registrar dois clientes:
+
+```bash
+n8n-agent project setup --non-interactive --local-only --client codex --client claude
+```
+
+O modo local-only persiste até uma mudança explícita de modo. A preparação não comprova catálogo remoto ou execução; o resultado informa essas pendências. Para preparação manual, `project init` mantém o fluxo anterior:
 
 ```bash
 mkdir meu-projeto-n8n
@@ -95,7 +114,7 @@ Ele não inicializa Git. Revise os arquivos e rode `git init` manualmente quando
 Salve credenciais fora do repositório:
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
+printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set \
   --profile prod \
   --host https://n8n.sotahtech.com/ \
   --api-key-stdin
@@ -132,7 +151,7 @@ N8N_AGENT_PROFILE=staging n8n-agent cloud status --scope
 Para reutilizar a mesma instância em vários projetos, use uma instância global local:
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
+printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set \
   --profile prod \
   --instance acme-prod \
   --host https://n8n.acme.example \
@@ -381,3 +400,5 @@ Ignorado por padrão:
 - `.claude/`, `.idea/`, `.vscode/`
 
 Arquivos legados sensíveis de projetos n8n, como `env.json` e `n8nac-config.json`, também ficam ignorados.
+
+A [matriz de compatibilidade](docs/COMPATIBILITY.md) separa contratos exercitados de validação externa pendente. Os comandos para reproduzir testes, build e smoke do wheel estão em [validação](docs/VALIDATION.md).

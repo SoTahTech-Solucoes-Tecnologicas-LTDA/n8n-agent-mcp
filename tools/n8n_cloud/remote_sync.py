@@ -17,6 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.capabilities import _identity
+from common.export_safety import assert_versionable_export, ExportSafetyError
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope
 from common.pagination import TRANSPORT_ERRORS
@@ -55,6 +56,7 @@ def _export(remote: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     # Folder placement is synchronized by identity, never echoed from GET to PUT.
     data.pop("parentFolderId", None)
     data.pop("homeProject", None)
+    assert_versionable_export(data)
     return data, ignored
 
 
@@ -165,6 +167,10 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
                 "id": workflow_id, "name": remote.get("name"), "file": item["to"], "remote_folder_id": folder_id,
                 "remote_project_id": project, "connection_identity": identity, "ignored_operational_fields": ignored,
                 "remote_hash": sync_content_hash(remote, ignored), "local_hash": sync_content_hash(payload), "remote_updatedAt": remote.get("updatedAt")}})
+        except ExportSafetyError as exc:
+            complete = False
+            actions.append({"id": workflow_id, "action": "blocked", "reason": "unsafe_versionable_export",
+                            "paths": list(exc.paths)[:20], "diagnostic": "Inline secret content; use credential/environment references."})
         except (ValueError, OSError, *TRANSPORT_ERRORS):
             complete = False
             actions.append({"id": workflow_id, "action": "unknown", "diagnostic": "Leitura/caminho/árvore não comprovado; nenhuma exclusão inferida."})
