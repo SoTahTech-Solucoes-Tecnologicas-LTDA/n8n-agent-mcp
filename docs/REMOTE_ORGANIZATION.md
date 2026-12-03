@@ -83,7 +83,7 @@ n8n-agent cloud workflow move WORKFLOW_ID --to-root --write
 n8n-agent cloud workflow duplicate WORKFLOW_ID --name 'Cópia' --write
 n8n-agent cloud workflow duplicate WORKFLOW_ID --name 'Cópia' --project-id PROJECT_ID --folder-id FOLDER_ID --write
 n8n-agent cloud workflow archive WORKFLOW_ID --write
-n8n-agent cloud workflow unarchive WORKFLOW_ID --write
+n8n-agent cloud workflow unarchive WORKFLOW_ID --archived only --write
 n8n-agent cloud workflow transfer WORKFLOW_ID --project-id DEST_PROJECT_ID --write
 n8n-agent cloud create workflows/novo.json --project-id PROJECT_ID --parent-folder-id FOLDER_ID
 ```
@@ -101,6 +101,8 @@ sem copiar pinData/staticData. Sem destino explícito, preserva projeto propriet
 quando conhecido e pasta do original. Transfer usa somente o endpoint público
 anunciado com destinationProjectId e verifica a relação de propriedade por GET.
 Archive/unarchive também exigem anúncio e leitura do campo isArchived.
+
+Os seletores `profiles.<profile>.remote` restringem a origem também no push e nas operações dedicadas; `--force` não os amplia. A família `cloud workflow` aceita `--remote-project-id`, `--remote-folder-id`, `--recursive`/`--no-recursive` e `--archived` para escolher a fonte explicitamente. No MCP, use `remote_project_id`, `remote_folder_id`, `recursive` e `archived`. `--project-id` continua sendo destino em duplicate/transfer. Para desarquivar, inclua a origem com `--archived only` ou `include`; a ação não muda esse filtro implicitamente.
 
 Mutações nunca são repetidas automaticamente. Uma falha após persistência pode
 retornar confirmação por leitura com `partial=true`; falha de reconciliação mantém

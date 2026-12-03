@@ -42,7 +42,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos ficam fora do repo. O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
+Segredos ficam fora do repo. Pull e diff bloqueiam literais de segredo reconhecidos antes de escrever ou apresentar conteúdo; [formatos cobertos e isolamento de identidade](docs/EXPORT_SAFETY.md). O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
 
 ## Instalação
 
@@ -400,3 +400,5 @@ Ignorado por padrão:
 - `.claude/`, `.idea/`, `.vscode/`
 
 Arquivos legados sensíveis de projetos n8n, como `env.json` e `n8nac-config.json`, também ficam ignorados.
+
+A [matriz de compatibilidade](docs/COMPATIBILITY.md) separa contratos exercitados de validação externa pendente. Os comandos para reproduzir testes, build e smoke do wheel estão em [validação](docs/VALIDATION.md).
