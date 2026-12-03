@@ -52,15 +52,17 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Tarefa | API pública REST | MCP nativo | Situação neste cliente |
 | --- | --- | --- | --- |
 | Editar arquivos locais, diff, índice e exemplos TOON | Não trabalha nos arquivos do repo | Não trabalha nos arquivos do repo | CLI e MCP local |
-| Pastas, mover/renomear e arquivar workflows | Operações públicas confirmadas | Depende das ferramentas anunciadas; arquivamento confirmado | API genérica para rotas permitidas; comandos dedicados e sync por pasta pendentes |
+| Pastas, mover/renomear e arquivar workflows | Operações públicas na referência 2.50.6 | Depende das ferramentas anunciadas | `cloud projects/folders/workflow/sync` e MCP equivalentes; árvore por IDs e seletores por profile |
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
 | Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
 | Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
 | Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | `nodes list/search/describe/scaffold/options` e `n8n_nodes_*`; bridge opcional, snapshots autorizados e fallback TOON |
-| Executar workflow manualmente | `/workflows/{id}/run` confirmado | Execução manual confirmada | Comando dedicado de execução pendente |
+| Executar workflow manualmente | `/workflows/{id}/run` na referência 2.50.6 | Depende das tools anunciadas | `cloud lifecycle run/watch` e `n8n_cloud_lifecycle`; intenção de escrita explícita e acompanhamento sem repetir execução |
 | Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push salva rascunho; publicação exige ação explícita. Sem contrato seguro, salvar workflow publicado é bloqueado |
 
 O token MCP não dá acesso equivalente à API key REST. São autenticações e superfícies de operações distintas, sujeitas também à conta, ao projeto, à licença e aos scopes. A mesma URL de host não garante a mesma identidade.
+
+`cloud lifecycle` também oferece history/version/dependencies e rollback para rascunho. Executar pode produzir efeitos nos serviços conectados e usa a última versão salva no servidor, que pode diferir da publicada e do arquivo local. Timeout/cancelamento só interrompe a observação local. Rótulos da versão histórica não renomeiam o workflow durante rollback; publicação continua separada. Consulte [contratos, acompanhamento e limites da restauração](LIFECYCLE.md).
 
 ### Operações REST já acessíveis pelo comando genérico
 

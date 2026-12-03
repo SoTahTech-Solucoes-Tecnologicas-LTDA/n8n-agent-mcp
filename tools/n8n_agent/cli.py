@@ -44,6 +44,7 @@ COMMANDS = {
     ("cloud", "create"): "n8n_cloud.create",
     ("cloud", "publish"): "n8n_cloud.publish",
     ("cloud", "activate"): "n8n_cloud.activate",
+    ("cloud", "lifecycle"): "n8n_cloud.lifecycle",
     ("cloud", "executions"): "n8n_cloud.executions",
     ("cloud", "data-tables"): "n8n_cloud.data_tables",
     ("cloud", "credentials"): "n8n_cloud.credentials",
@@ -78,7 +79,7 @@ Usage:
   n8n-agent project scope <init|show|add|remove> [...]
   n8n-agent examples <ingest|search|read> [...]
   n8n-agent local <list|index|get-node|get-connections|search|diff|edit-node|add-node|remove-node|connect|format|validate> [...]
-  n8n-agent cloud <list|status|diff|pull|push|create|publish|activate|executions|tags|api|discover|credentials|data-tables|projects|folders|workflow|sync> [...]
+  n8n-agent cloud <list|status|diff|pull|push|create|publish|activate|executions|lifecycle|tags|api|discover|credentials|data-tables|projects|folders|workflow|sync> [...]
 
 Install globally:
   uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
