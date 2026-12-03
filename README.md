@@ -333,6 +333,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Capacidades, paginação e gateway](docs/API_CAPABILITIES.md)
 - [Tags](docs/TAGS.md)
 - [Credenciais remotas por schema](docs/REMOTE_CREDENTIALS.md)
+- [Data Tables, schema e preview de linhas](docs/DATA_TABLES.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
