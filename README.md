@@ -15,6 +15,7 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 - Sync explícito com a API pública do n8n.
 - Escopo cloud por projeto para evitar varrer a instância inteira.
 - Organização remota por IDs e sync opcional da árvore de pastas.
+- Execução explícita com acompanhamento, histórico, versões e rollback para rascunho.
 - Profiles e credenciais locais fora do repo.
 - Modo `local-only` para bloquear cloud.
 - Biblioteca TOON de exemplos de nodes reais.
@@ -339,6 +340,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Catálogo e scaffold de nodes](docs/NODE_CATALOG.md)
 - [Organização de projetos, pastas e workflows](docs/REMOTE_ORGANIZATION.md)
 - [Sync da árvore remota e migração](docs/REMOTE_TREE_SYNC.md)
+- [Execução, histórico e rollback](docs/LIFECYCLE.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
