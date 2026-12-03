@@ -30,7 +30,7 @@ Regras: minúsculo, sem caracteres especiais, espaços como `-`. Se houver colis
 
 ## Pastas da nuvem
 
-A API pública do n8n não expõe folders. Não tente criar ou mover pastas por API key.
+Pastas dependem da versão, licença, permissões e capacidades anunciadas pela API pública. Use `n8n-agent cloud discover` para investigar a conexão; não use rotas privadas do editor como fallback. O ID local de `n8n-agent.json` não é um ID de projeto remoto.
 
 Para organização local, use:
 
@@ -94,14 +94,20 @@ n8n-agent local validate workflows/<workflow>.json
 n8n-agent cloud push workflows/<workflow>.json --profile prod
 ```
 
-Não ative workflow sem pedido explícito.
+Push salva o rascunho. Publicação exige intenção explícita:
+
+```bash
+n8n-agent cloud publish <id-remoto> --profile prod
+```
+
+Sem contrato que permita salvar um workflow publicado sem republicar, o cliente bloqueia a escrita. Falha parcial ou estado desconhecido exige conferir o remoto antes de repetir; mutações não têm retry automático. Veja `cloud diff` e o resultado de reconciliação.
 
 ## Estado local
 
 O kit mantém estado por profile em:
 
 ```text
-.n8n-agent/state/<profile>.json
+.n8n-agent/state/
 ```
 
-Esse arquivo ajuda a mapear workflow remoto para arquivo local sem depender só do `id` dentro do JSON. Não versionar.
+Os arquivos isolam profiles e conexões e ajudam a mapear workflow remoto para arquivo local. Não versione esse estado. Metadados voláteis não entram no hash editável; `settings` obrigatório permanece no DTO. Pull omite dados operacionais por padrão; não os acrescente a exports ou exemplos sem intenção explícita e sanitização.

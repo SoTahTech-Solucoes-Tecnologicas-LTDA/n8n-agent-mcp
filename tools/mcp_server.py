@@ -339,6 +339,25 @@ def _cloud_list(args: Json) -> str:
     return _run_script("n8n_cloud/list.py", args, cmd)
 
 
+def _cloud_data_tables(args: Json) -> str:
+    from n8n_cloud.data_tables import ACTIONS
+    action = str(args.get("action") or "list")
+    if action not in ACTIONS:
+        raise RuntimeError("Ação de Data Tables inválida.")
+    cmd = [action]
+    for key, flag in (("table_id", "--table-id"), ("column_id", "--column-id"), ("name", "--name"), ("column_type", "--type"), ("index", "--index"), ("project_id", "--project-id"), ("schema_file", "--schema-file"), ("data_file", "--data-file"), ("data_env", "--data-env"), ("search", "--search"), ("sort_by", "--sort-by"), ("limit", "--limit"), ("cursor", "--cursor"), ("max_pages", "--max-pages"), ("return_type", "--return-type"), ("profile", "--profile")):
+        if args.get(key) is not None:
+            cmd.append(flag + "=" + str(args[key]))
+    if args.get("columns") is not None:
+        cmd.append("--columns-json=" + json.dumps(args["columns"], ensure_ascii=False))
+    if args.get("filter") is not None:
+        cmd.append("--filter-json=" + json.dumps(args["filter"], ensure_ascii=False))
+    for key, flag in (("write", "--write"), ("confirm_destructive", "--confirm-destructive"), ("dry_run", "--dry-run"), ("preview", "--preview"), ("include_data", "--include-data")):
+        _flag(cmd, flag, args.get(key))
+    _allow_cloud(cmd, args)
+    return _run_script("n8n_cloud/data_tables.py", args, cmd)
+
+
 def _cloud_credentials(args: Json) -> str:
     action = args.get("action", "schema")
     if action not in {"schema", "create", "rename", "update", "delete"}:
@@ -816,6 +835,42 @@ TOOLS: dict[str, ToolDef] = {
             }
         ),
         _cloud_list,
+    ),
+    "n8n_cloud_data_tables": ToolDef(
+        "n8n_cloud_data_tables",
+        "CRUD público de Data Tables/colunas/linhas; update/upsert/delete-rows usam preview remoto por padrão; dry_run é local sem rede.",
+        _schema(
+            {
+                "action": _str("Operação explícita.", default="list", enum=["list", "get", "create", "rename", "delete", "columns", "column-create", "column-update", "column-delete", "rows", "rows-insert", "rows-update", "rows-upsert", "rows-delete", "rows-clear", "dependencies", "schema-export"]),
+                "table_id": _str("ID da tabela; necessário exceto list/create."),
+                "column_id": _str("ID para column-update/column-delete."),
+                "name": _str("Nome de tabela/coluna."),
+                "column_type": _str("Somente criação de coluna.", enum=["string", "number", "boolean", "date"]),
+                "index": _int("Posição da coluna, não negativa."),
+                "columns": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string", "enum": ["string", "number", "boolean", "date"]}}, "required": ["name", "type"], "additionalProperties": False}, "description": "Schema de colunas para create."},
+                "project_id": _str("Projeto de destino em create."),
+                "schema_file": _str("Schema name/columns dentro do projeto, sem dados operacionais."),
+                "data_file": _str("JSON explícito de seed/dados dentro do projeto."),
+                "data_env": _str("Nome de variável contendo JSON de dados, nunca o valor inline."),
+                "filter": {"type": "object", "description": "Filtro público estruturado; obrigatório e não vazio em mutações de linhas."},
+                "search": _str("Busca textual de rows."),
+                "sort_by": _str("columnName:asc/desc; list aceita name/createdAt/updatedAt/size."),
+                "limit": _int("Itens por página, 1 a 250.", default=100),
+                "cursor": _str("Inicia coleta nesse cursor."),
+                "max_pages": _int("Limite de páginas; incompletude é explícita.", default=1000),
+                "return_type": _str("Insert count/id/all.", default="count", enum=["count", "id", "all"]),
+                "include_data": _bool("Permite mostrar valores operacionais solicitados explicitamente."),
+                "write": _bool("Persiste a mutação selecionada."),
+                "confirm_destructive": _bool("Confirma remoção persistente de tabela/coluna/linhas."),
+                "dry_run": _bool("Valida localmente, sem rede e sem escrita."),
+                "preview": _bool("Consulta preview remoto em update/upsert/delete-rows; sem persistência."),
+                "profile": _str("Profile REST selecionado."),
+                "allow_cloud": _bool("Override local-only somente a pedido explícito."),
+                "max_results": _int("Limite de apresentação, separado da coleta.", default=10),
+                "format": _common_format(),
+            },
+        ),
+        _cloud_data_tables,
     ),
     "n8n_cloud_credentials": ToolDef(
         "n8n_cloud_credentials",
