@@ -293,6 +293,38 @@ def _cloud_list(args: Json) -> str:
     return _run_script("n8n_cloud/list.py", args, cmd)
 
 
+def _cloud_credentials(args: Json) -> str:
+    action = args.get("action", "schema")
+    if action not in {"schema", "create", "rename", "update", "delete"}:
+        raise RuntimeError("Ação de credencial inválida.")
+    cmd: list[str] = [action]
+    if action == "schema":
+        if not args.get("credential_type"):
+            raise RuntimeError("Informe credential_type.")
+        # --type form is mapped to positional by the CLI schema contract below.
+        credential_type = str(args["credential_type"])
+        if credential_type.startswith("-"):
+            raise RuntimeError("Tipo inválido.")
+        cmd.append(credential_type)
+    elif action != "create":
+        credential_id = str(args.get("credential_id") or "")
+        if not credential_id or credential_id.startswith("-"):
+            raise RuntimeError("Informe credential_id válido.")
+        cmd.append(credential_id)
+    for key, flag in (("name", "--name"), ("profile", "--profile"), ("project_id", "--project-id"), ("community_package", "--community-package"), ("data_file", "--data-file"), ("data_env", "--data-env")):
+        if args.get(key) is not None:
+            cmd.append(flag + "=" + str(args[key]))
+    if action != "schema" and args.get("credential_type"):
+        cmd.append("--type=" + str(args["credential_type"]))
+    for value in args.get("secret_refs") or []:
+        cmd.append("--secret-ref=" + str(value))
+    _flag(cmd, "--change-type", args.get("change_type"))
+    _flag(cmd, "--allow-sensitive", args.get("allow_sensitive"))
+    _flag(cmd, "--write", args.get("write"))
+    _allow_cloud(cmd, args)
+    return _run_script("n8n_cloud/credentials.py", args, cmd)
+
+
 def _cloud_tags(args: Json) -> str:
     cmd: list[str] = []
     _allow_cloud(cmd, args)
@@ -708,6 +740,30 @@ TOOLS: dict[str, ToolDef] = {
             }
         ),
         _cloud_list,
+    ),
+    "n8n_cloud_credentials": ToolDef(
+        "n8n_cloud_credentials",
+        "Schema e mutações de credenciais remotas de nodes. Nunca recebe valores secretos inline; use referências env ou arquivo protegido externo ao projeto.",
+        _schema(
+            {
+                "action": _str("Operação explícita.", default="schema", enum=["schema", "create", "rename", "update", "delete"]),
+                "credential_type": _str("Tipo disponível na instância; necessário em schema/create/update."),
+                "credential_id": _str("ID remoto para rename/update/delete."),
+                "name": _str("Nome público para create/rename."),
+                "project_id": _str("Projeto de destino para create."),
+                "community_package": _str("Pacote community cuja disponibilidade precisa ser confirmada."),
+                "data_env": _str("Nome da variável de ambiente contendo JSON; nunca o conteúdo."),
+                "data_file": _str("Arquivo JSON protegido do usuário, fora do projeto."),
+                "secret_refs": _array("Referências FIELD=ENV_NAME; nunca valores inline."),
+                "change_type": _bool("Troca explícita de tipo em update, com dados completos."),
+                "write": _bool("Autoriza create/rename/update/delete."),
+                "allow_sensitive": _bool("Autoriza acesso explícito a credenciais remotas."),
+                "profile": _str("Profile REST, separado do token MCP nativo."),
+                "allow_cloud": _bool("Override local-only apenas a pedido explícito."),
+                "format": _common_format(),
+            },
+        ),
+        _cloud_credentials,
     ),
     "n8n_cloud_tags": ToolDef(
         "n8n_cloud_tags",
