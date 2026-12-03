@@ -37,16 +37,15 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.fs import write_json_canonical
+from common.export_safety import assert_versionable_export
 from common.sync_state import upsert_workflow_state, sync_content_hash, load_state
 from common.capabilities import _identity
-from common.workflow_model import workflow_hash
 from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
     build_client,
     clean_workflow_payload,
     assert_scope_is_safe_for_bulk_write,
-    fetch_workflows_for_args,
     handle_cloud_error,
     local_destination,
     maybe_filter_by_scope,
@@ -71,13 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _pull_one(
+def _plan_pull_one(
     args: argparse.Namespace,
     *,
     root: Path,
     client: object,
     remote: dict[str, object],
     selection_context: dict[str, object] | None = None,
+    reserved_paths: set[Path] | None = None,
 ) -> dict[str, object]:
     workflow_id = str(remote.get("id") or args.workflow_id or "")
     remote_full = client.get(f"/workflows/{workflow_id}") if workflow_id else remote
@@ -92,6 +92,7 @@ def _pull_one(
             if field in payload:
                 payload.pop(field)
                 excluded.append(field)
+    assert_versionable_export(payload)
     if args.path:
         target = resolve_project_output_path(root, args.path, allow_external=bool(args.allow_external_path))
     else:
@@ -109,14 +110,40 @@ def _pull_one(
                 target = resolve_project_output_path(root, target)
             else:
                 target = local_destination(root, remote)
-            if target.exists():
+            if target.exists() or target in (reserved_paths or set()):
                 # No identity proof for this path: do not overwrite another profile,
                 # connection or an untracked file simply because its name/ID matches.
                 suffix = hashlib.sha256((identity + ":" + workflow_id).encode()).hexdigest()[:12]
                 target = target.with_name(f"{target.stem}--{suffix}.json")
-                if target.exists():
+                if target.exists() or target in (reserved_paths or set()):
                     raise ValueError("Destino sem identidade comprovada já existe; revise e informe --path explicitamente.")
+    if reserved_paths is not None:
+        if target in reserved_paths:
+            raise ValueError("Batch export destination collision; no files written.")
+        reserved_paths.add(target)
     before = read_workflow_json(target) if target.exists() else {}
+    assert_versionable_export(before)
+    result = {
+        "workflow": {"id": remote.get("id"), "name": remote.get("name")},
+        "path": target,
+        "written": not args.dry_run,
+        "excluded_operational_fields": excluded,
+        "diff": structural_diff_data(
+            before,
+            payload,
+            side_a_label="local_file",
+            side_b_label="remote_n8n",
+            side_a_lines=node_line_index(target) if before else None,
+        )
+        if before
+        else {"created": True, "compare": {"side_a": "local_file", "side_b": "remote_n8n"}},
+    }
+
+    return {"result": result, "remote": remote, "payload": payload, "excluded": excluded, "target": target}
+
+
+def _apply_pull_plan(args: argparse.Namespace, root: Path, client: object, plan: dict[str, object]) -> dict[str, object]:
+    remote, payload, excluded, target = (plan[key] for key in ("remote", "payload", "excluded", "target"))
     if not args.dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
         write_json_canonical(target, payload)
@@ -132,21 +159,13 @@ def _pull_one(
             connection_identity=_identity(client, getattr(args, "profile", None), root),
             local_hash=canonical_hash(payload),
         )
-    return {
-        "workflow": {"id": remote.get("id"), "name": remote.get("name")},
-        "path": target,
-        "written": not args.dry_run,
-        "excluded_operational_fields": excluded,
-        "diff": structural_diff_data(
-            before,
-            payload,
-            side_a_label="local_file",
-            side_b_label="remote_n8n",
-            side_a_lines=node_line_index(target) if before else None,
-        )
-        if before
-        else {"created": True, "compare": {"side_a": "local_file", "side_b": "remote_n8n"}},
-    }
+    return plan["result"]
+
+
+def _pull_one(args: argparse.Namespace, *, root: Path, client: object, remote: dict[str, object],
+              selection_context: dict[str, object] | None = None) -> dict[str, object]:
+    plan = _plan_pull_one(args, root=root, client=client, remote=remote, selection_context=selection_context)
+    return _apply_pull_plan(args, root, client, plan)
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
@@ -181,9 +200,13 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     from common.remote_scope import fetch_selected_workflows
     selected_catalog = fetch_selected_workflows(client, root, profile=args.profile, args=args)
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
-    records = []
-    for remote in remote_workflows:
-        records.append(_pull_one(args, root=root, client=client, remote=remote, selection_context={"selectors": selected_catalog["selectors"], "listed": remote}))
+    # Preflight the entire batch, including existing files and diffs, before any
+    # write/state mutation. A later unsafe workflow cannot leave silent partial output.
+    reserved_paths: set[Path] = set()
+    plans = [_plan_pull_one(args, root=root, client=client, remote=remote, reserved_paths=reserved_paths,
+                            selection_context={"selectors": selected_catalog["selectors"], "listed": remote})
+             for remote in remote_workflows]
+    records = [_apply_pull_plan(args, root, client, plan) for plan in plans]
     written = sum(1 for item in records if item.get("written"))
     payload: dict[str, object] = {
         "scope": scope_payload,

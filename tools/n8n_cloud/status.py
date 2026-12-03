@@ -37,14 +37,14 @@ from common.cli import add_common_output_args, emit_result
 from common.workflow_model import publication_status
 from n8n_cloud.workflow_write import preserve_omitted_operational
 from common.cloud_scope import workflow_matches_scope
-from common.sync_state import load_state
+from common.sync_resolution import resolve_managed_local
+from common.capabilities import _identity
 from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
     build_client,
     clean_workflow_payload,
     fetch_workflows_for_args,
-    local_hash,
     local_workflows_by_id,
     local_workflows_by_name,
     handle_cloud_error,
@@ -55,7 +55,7 @@ from n8n_cloud._shared import (
 from n8n_local._shared import canonical_hash, project_root, read_workflow_json, workflows_root
 
 
-STATUSES = ("in-sync", "local-newer", "remote-newer", "local-only", "remote-only")
+STATUSES = ("in-sync", "local-newer", "remote-newer", "local-only", "remote-only", "identity_mismatch")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,29 +85,20 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     remote_by_id = {str(item.get("id")): item for item in remote_workflows if item.get("id")}
     local_by_id = local_workflows_by_id(root)
     local_by_name = local_workflows_by_name(root)
-    state = load_state(root, getattr(args, "profile", None))
-    state_by_id = state.get("workflows") if isinstance(state.get("workflows"), dict) else {}
+    identity = _identity(client, getattr(args, "profile", None), root)
     matched_local_paths: set[Path] = set()
     records = []
     for workflow_id in sorted(remote_by_id):
         remote = remote_by_id.get(workflow_id)
         assert remote is not None
-        local_path = local_by_id.get(workflow_id)
-        id_mismatch = False
+        resolution = resolve_managed_local(root, workflow_id, profile=getattr(args, "profile", None),
+                                           connection_identity=identity, remote_name=remote.get("name"),
+                                           by_id=local_by_id, by_name=local_by_name)
+        local_path, id_mismatch = resolution["path"], resolution["id_mismatch"]
         if not local_path:
-            state_record = state_by_id.get(workflow_id)
-            if isinstance(state_record, dict) and state_record.get("file"):
-                candidate = (root / str(state_record["file"])).resolve()
-                if candidate.exists():
-                    local_path = candidate
-        if not local_path:
-            same_name = local_by_name.get(str(remote.get("name") or ""), [])
-            if len(same_name) == 1:
-                local_path = same_name[0]
-                id_mismatch = True
-        if not local_path:
-            status = "remote-only"
-            record = {"id": workflow_id, "name": remote.get("name"), "status": status, "remote_updatedAt": remote.get("updatedAt")}
+            status = "identity_mismatch" if resolution["status"] == "identity_mismatch" else "remote-only"
+            record = {"id": workflow_id, "name": remote.get("name"), "status": status,
+                      "mapping_status": resolution["status"], "remote_updatedAt": remote.get("updatedAt")}
         else:
             matched_local_paths.add(local_path.resolve())
             local = read_workflow_json(local_path)
@@ -184,6 +175,8 @@ def main() -> None:
     args = parser.parse_args()
     try:
         payload = collect_payload(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, lambda data: render_text(data, summary_only=args.summary_only))
