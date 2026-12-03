@@ -36,6 +36,8 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from n8n_cloud.workflow_write import publication
+from n8n_local._shared import project_root
 from n8n_cloud._shared import add_cloud_args, build_client, fetch_all_workflows, handle_cloud_error, workflow_light_record
 
 
@@ -61,9 +63,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         return payload
     if not args.workflow:
         raise SystemExit("Informe --workflow para --on/--off.")
-    endpoint = "activate" if args.on else "deactivate"
-    response = client.post(f"/workflows/{args.workflow}/{endpoint}")
-    return {"workflow": args.workflow, "active": bool(args.on), "response": response}
+    result = publication(client, args.workflow, publish=args.on, root=project_root(args), profile=args.profile)
+    result.pop("observed", None)
+    return {"workflow": args.workflow, "active": result.get("publication", {}).get("published"), **result}
 
 
 def render_text(payload: dict[str, object], *, summary_only: bool) -> str:
@@ -86,6 +88,8 @@ def main() -> None:
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, lambda data: render_text(data, summary_only=args.summary_only))
+    if "publication_confirmed" in payload and (not payload["publication_confirmed"] or payload.get("error")):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,22 @@ def state_path(root: Path, profile: str | None = None) -> Path:
     config = load_project_config(root)
     selected = active_profile(config, profile)
     safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
-    return state_dir(root) / f"{safe}.json"
+    digest = hashlib.sha256(selected.encode()).hexdigest()[:12]
+    return state_dir(root) / f"{safe}-{digest}.json"
 
 
 def load_state(root: Path, profile: str | None = None) -> dict[str, Any]:
     path = state_path(root, profile)
+    selected = active_profile(load_project_config(root), profile)
     if not path.exists():
-        return {"version": 1, "profile": active_profile(load_project_config(root), profile), "workflows": {}}
+        safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
+        legacy = state_dir(root) / f"{safe}.json"
+        if legacy.exists():
+            candidate = json.loads(legacy.read_text(encoding="utf-8"))
+            # Sanitized legacy filenames can collide; recorded identity must match exactly.
+            if candidate.get("profile") == selected:
+                return candidate
+        return {"version": 1, "profile": selected, "workflows": {}}
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data.get("workflows"), dict):
         data["workflows"] = {}
@@ -54,6 +64,7 @@ def upsert_workflow_state(
     remote_updated_at: str | None = None,
     remote_hash: str | None = None,
     local_hash: str | None = None,
+    connection_identity: str | None = None,
 ) -> dict[str, Any]:
     state = load_state(root, profile)
     state["updatedAt"] = datetime.now(timezone.utc).isoformat()
@@ -69,6 +80,7 @@ def upsert_workflow_state(
         "remote_updatedAt": remote_updated_at,
         "remote_hash": remote_hash,
         "local_hash": local_hash,
+        "connection_identity": connection_identity,
         "last_seen_at": state["updatedAt"],
     }
     save_state(root, state, profile)
