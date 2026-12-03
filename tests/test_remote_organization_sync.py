@@ -594,3 +594,31 @@ def test_case_only_workflow_rename_is_reported_without_duplicate_path(project, s
     action = next(a for a in result["actions"] if a["id"] == "w1")
     assert action["action"] == "rename" and action["changes"] == ["rename"]
     assert load_state(project, "dev")["workflows"]["w1"]["file"] == before
+
+
+@pytest.mark.parametrize("policy,workflow_id,archived", [("exclude", "w1", True), ("only", "w3", False)])
+def test_sync_archive_race_blocks_export(project, server, monkeypatch, policy, workflow_id, archived):
+    original = server.get
+    def changed_read(endpoint, **kwargs):
+        result = original(endpoint, **kwargs)
+        if endpoint == f"/workflows/{workflow_id}":
+            result["isArchived"] = archived
+        return result
+    monkeypatch.setattr(server, "get", changed_read)
+    result = remote_sync.sync_remote_tree(project, server, profile="dev", selectors=select(archived=policy),
+                                          allow_all_scope=True, write=True)
+    assert not result["complete"] and result["blocked"] and result["written"] == 0
+    assert not (project / "workflows").exists()
+
+
+@pytest.mark.parametrize("module", [pull, diff])
+def test_legacy_explicit_id_honors_archive_only_profile_without_project(module, project, server, monkeypatch):
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["sync"]["layout"] = "flat"
+    config["profiles"]["dev"]["remote"] = {"archived": "only"}
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    monkeypatch.setattr(module, "build_client", lambda args: server)
+    with pytest.raises(ValueError, match="ID não pertence"):
+        module.collect_payload(args(module, project, "w1"))
+    assert not any(c[1] == "/workflows/w1" for c in server.calls)
+    assert not (project / "workflows").exists()

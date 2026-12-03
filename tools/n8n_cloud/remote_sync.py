@@ -21,7 +21,7 @@ from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope
 from common.pagination import TRANSPORT_ERRORS
 from common.project_config import active_profile, ensure_inside_root, load_project_config
-from common.remote_scope import add_remote_args, fetch_selected_workflows, remote_selectors
+from common.remote_scope import add_remote_args, fetch_selected_workflows, remote_selectors, validate_selected_detail
 from common.sync_state import load_state, save_state, sync_content_hash
 from common.text import slugify
 from common.workflow_model import canonical_workflow
@@ -115,18 +115,8 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
             remote = client.get(f"/workflows/{workflow_id}")
             if not isinstance(remote, dict) or str(remote.get("id")) != workflow_id or "parentFolder" not in remote:
                 raise ValueError("GET não confirmou ID e relação parentFolder.")
-            evidence_projects = []
-            if remote.get("projectId") is not None:
-                evidence_projects.append(str(remote["projectId"]))
-            if isinstance(remote.get("homeProject"), dict) and remote["homeProject"].get("id"):
-                evidence_projects.append(str(remote["homeProject"]["id"]))
-            if evidence_projects and any(p != project for p in evidence_projects):
-                raise ValueError("Projeto mudou entre catálogo e GET; replaneje.")
-            if isinstance(remote.get("shared"), list) and remote["shared"] and not any(str(share.get("projectId")) == project for share in remote["shared"] if isinstance(share, dict)):
-                raise ValueError("GET não confirmou vínculo com projeto selecionado; replaneje.")
+            validate_selected_detail(remote, {"selectors": catalog["selectors"], "listed": listed})
             folder_id = str((remote.get("parentFolder") or {}).get("id") or "0")
-            if "parentFolder" in listed and str((listed.get("parentFolder") or {}).get("id") or "0") != folder_id:
-                raise ValueError("Pasta mudou entre catálogo e GET; replaneje.")
             relative_folder = folder_path(folder_id)
             for rule in config.get("sync", {}).get("pathRules", []):
                 pattern = rule.get("match") or rule.get("nameRegex")

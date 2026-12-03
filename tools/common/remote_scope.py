@@ -103,7 +103,11 @@ def fetch_selected_workflows(client: Any, root: Any, *, profile: str | None = No
 def selected_workflow_context(client: Any, root: Any, workflow_id: str, *, profile: str | None = None, args: Any = None) -> dict[str, Any] | None:
     """Guard an explicit ID when profile/CLI selects a remote universe."""
     selectors = remote_selectors(root, profile=profile, args=args)
-    configured = bool(selectors.get("projectId") or selectors.get("folderId") is not None or getattr(args, "archived", None))
+    config = load_project_config(root)
+    selected_profile = active_profile(config, profile)
+    profile_remote = (config.get("profiles", {}).get(selected_profile) or {}).get("remote") or {}
+    configured = bool(selectors.get("projectId") or selectors.get("folderId") is not None or
+                      "archived" in profile_remote or getattr(args, "archived", None))
     if not configured:
         return None  # preserve legacy explicit-ID behavior without new remote selectors
     catalog = fetch_selected_workflows(client, root, profile=profile, args=args, selectors=selectors)
