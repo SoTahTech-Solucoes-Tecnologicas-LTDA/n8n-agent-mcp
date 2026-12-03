@@ -13,6 +13,7 @@ from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scop
 from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
 from common.project_mode import assert_cloud_allowed
 from common.sync_state import workflow_file_by_remote_id
+from common.remote_scope import add_remote_args, fetch_selected_workflows
 from n8n_local._shared import (
     canonical_hash,
     connection_edges_count,
@@ -64,6 +65,7 @@ def add_cloud_args(parser: Any) -> None:
 
 
 def add_scope_arg(parser: Any) -> None:
+    add_remote_args(parser)
     parser.add_argument(
         "--scope",
         action="store_true",
@@ -87,6 +89,10 @@ def fetch_all_workflows(client: N8nClient, *, params: dict[str, Any] | None = No
             f"{result['pagination']['reason']}. No bulk operation performed."
         )
     return result["data"]
+
+
+def fetch_workflows_for_args(client: N8nClient, root: Path, args: Any) -> list[dict[str, Any]]:
+    return fetch_selected_workflows(client, root, profile=getattr(args, "profile", None), args=args)["data"]
 
 
 def maybe_filter_by_scope(

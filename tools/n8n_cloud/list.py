@@ -42,7 +42,7 @@ from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
     build_client,
-    fetch_all_workflows,
+    fetch_workflows_for_args,
     handle_cloud_error,
     maybe_filter_by_scope,
     render_scope_lines,
@@ -69,7 +69,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     records = []
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
         root,
-        fetch_all_workflows(client),
+        fetch_workflows_for_args(client, root, args),
         enabled=bool(args.scope),
     )
     warnings.extend(scope_warnings)
