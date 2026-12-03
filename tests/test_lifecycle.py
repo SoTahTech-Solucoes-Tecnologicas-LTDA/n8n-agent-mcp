@@ -505,3 +505,23 @@ def test_optional_execution_data_can_be_absent():
     assert executions._summarize_run_data({"data": None}) == {}
     assert executions._summarize_run_data({"data": {"resultData": None}}) == {}
     assert executions._summarize_run_data({"data": {"resultData": {"runData": {"Node": [None, {"data": None}]}}}}) == {"Node": [{"executionTime": None, "items": 0}, {"executionTime": None, "items": 0}]}
+
+
+@pytest.mark.parametrize("returned_id", [None, "another-execution"])
+def test_watch_requires_correlated_execution_id(returned_id):
+    class WrongExecution:
+        def get(self, *args, **kwargs):
+            return {"id": returned_id, "status": "success", "data": SENSITIVE}
+    result = lc.watch_execution(WrongExecution(), "e1", include_data=True)
+    assert result["ok"] is False and result["state"] == "invalid_response"
+    assert result["reason"] == "execution_id_mismatch" and result["executionId"] == "e1"
+    assert "execution" not in result and "detail" not in result
+
+
+@pytest.mark.parametrize("returned_id", [None, 123, "   "])
+def test_run_requires_a_nonempty_execution_id(returned_id):
+    api = FixtureAPI()
+    api.post = lambda *args, **kwargs: {"executionId": returned_id}
+    result = lc.run_workflow(api, "w1", destination_node="Manual")
+    assert result["ok"] is False and result["state"] == "unknown"
+    assert result["reason"] == "missing_execution_id" and result["retry_safe"] is False

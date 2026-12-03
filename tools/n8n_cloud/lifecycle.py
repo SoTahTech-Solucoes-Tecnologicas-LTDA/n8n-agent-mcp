@@ -143,6 +143,9 @@ def watch_execution(client: Any, execution_id: str, *, wait_timeout: float = 60,
                 result.update(state="observation_failed", error=_safe_failure(observation["error"]))
                 return result
             data = observation["data"]
+            if not isinstance(data, dict) or data.get("id") != execution_id:
+                result.update(state="invalid_response", reason="execution_id_mismatch")
+                return result
             try:
                 metadata = execution_metadata(data)
             except ValueError:
@@ -210,7 +213,7 @@ def run_workflow(client: Any, workflow_id: str, *, destination_node: str, mode: 
                       diagnostic="Execution may have started. Inspect execution history before any deliberate retry.")
         return result
     execution_id = response.get("executionId") if isinstance(response, dict) else None
-    if not isinstance(execution_id, str) or not execution_id:
+    if not isinstance(execution_id, str) or not execution_id.strip():
         result.update(reason="missing_execution_id", retry_safe=False)
         return result
     result.update(ok=True, state="started", executionId=execution_id)
