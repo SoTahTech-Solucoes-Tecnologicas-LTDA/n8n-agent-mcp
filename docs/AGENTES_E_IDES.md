@@ -43,7 +43,7 @@ Há duas conexões diferentes:
 | MCP local deste projeto | `n8n-agent mcp`, via stdio | Profiles/credential store para operações cloud | Edição local, índices, diffs, exemplos TOON e sync pela API pública |
 | MCP nativo da instância | URL terminada em `/mcp-server/http`, via HTTP | OAuth ou token próprio do MCP nativo | Buscar tipos de nodes, obter schemas, validar parâmetros e usar ferramentas nativas de workflows/Data Tables |
 
-O MCP nativo é um complemento opcional. A CLI e o MCP local continuam funcionando com a API pública sem habilitá-lo. Para melhorar a construção de nodes com os tipos da própria instância, conecte também o nativo. Essas ferramentas nativas não são adicionadas automaticamente ao servidor `n8n-agent`.
+O MCP nativo é um complemento opcional. A CLI e o MCP local continuam funcionando com a API pública sem habilitá-lo. Para construir nodes com os tipos da própria instância, conecte também o nativo. As ferramentas locais `n8n_nodes_*` oferecem uma bridge de leitura quando `native=true` é solicitado; não reexportam automaticamente todas as tools anunciadas pela instância.
 
 ### Qual conexão usar para cada tarefa
 
@@ -56,7 +56,7 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
 | Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
 | Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
-| Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | Conectar o nativo separadamente; catálogo/scaffold próprio pendente |
+| Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | `nodes list/search/describe/scaffold/options` e `n8n_nodes_*`; bridge opcional, snapshots autorizados e fallback TOON |
 | Executar workflow manualmente | `/workflows/{id}/run` confirmado | Execução manual confirmada | Comando dedicado de execução pendente |
 | Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push salva rascunho; publicação exige ação explícita. Sem contrato seguro, salvar workflow publicado é bloqueado |
 
@@ -152,7 +152,18 @@ Alguns campos são carregados dinamicamente; `explore_node_resources` pode consu
 
 Confirme também que o pacote está instalado e carregado. Na investigação da versão 2.50.6, `validate_node_config` retornou `valid=true` para um tipo de node inexistente; esse resultado, sozinho, não comprova que o node poderá executar. `search_nodes` também pode oferecer community nodes verificados **ainda não instalados**, em uma seção separada. Preserve essa distinção ao montar o workflow.
 
-Este repositório ainda não oferece um comando de catálogo que escolha o node e preencha seu JSON base automaticamente. `local add-node` já cria UUID e insere o node, mas exige tipo, versão e parâmetros. As rotas internas `/types/nodes.json` não são uma API pública de catálogo: na instância 2.50.6 usada na investigação, retornaram `401` com API key REST.
+O [catálogo e scaffold local](NODE_CATALOG.md) oferecem essa seleção sem exigir o JSON inteiro do node:
+
+```bash
+n8n-agent nodes search --query 'http request' --native
+n8n-agent nodes describe n8n-nodes-base.httpRequest --native --version 4.5
+n8n-agent nodes scaffold n8n-nodes-base.httpRequest --native --version 4.5 \
+  --workflow workflows/demo.json --param url=https://example.com --dry-run
+```
+
+Esses comandos consultam o MCP nativo explicitamente; o workflow local precisa existir. `--dry-run` impede alterar o arquivo, mas permite as leituras nativas solicitadas. Use `--catalog-file` com snapshot autorizado para trabalhar sem rede. O parser interpreta um subconjunto conservador das definições TypeScript; variantes, tipos e obrigatoriedades não resolvidos ficam em `pending`. `local_ready` descreve a estrutura local: execução e credenciais em runtime continuam `not_validated`. `--apply` insere somente no arquivo local; push/publicação são ações separadas.
+
+`local add-node` continua disponível para inserção explícita. Add/remove/connect/format também têm ferramentas MCP locais com diff e aplicação deliberada. As rotas internas `/types/nodes.json` não são uma API pública de catálogo e não são usadas como fallback.
 
 ### Credenciais e community nodes
 
