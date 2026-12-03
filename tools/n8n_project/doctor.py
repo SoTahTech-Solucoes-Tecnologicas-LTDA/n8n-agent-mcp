@@ -143,15 +143,18 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
         if expected_project_id is not None and project_id != expected_project_id:
             raise ValueError("wrong project id")
         result["project"].update(status="ok", project_id=project_id, config=str(find_project_config(root)))
+    except (ValueError, OSError, RuntimeError, TypeError):
+        result["project"].update(status="invalid_root", action="Passe --root do projeto inicializado e confira seu ID; use project init para uma pasta nova.")
+        return finish(result)
+    try:
         credentials = resolve_project_credentials(root, profile=profile)
         connection = native_connection(root, profile)
         sensitive.extend(str(value) for value in (credentials.get("api_key"), connection.token) if value)
         result["connection"] = {"profile": credentials["profile"], "host": safe_url(credentials["host"]),
                                 "credentialRef": credentials["credential_ref"], "api_key_present": bool(credentials["api_key"]),
                                 "native_url": safe_url(connection.url), "native_token_present": bool(connection.token)}
-    except (ValueError, OSError, RuntimeError, TypeError):
-        result["project"].update(status="invalid_root", action="Passe --root do projeto inicializado e confira seu ID; use project init para uma pasta nova.")
-        return finish(result)
+    except (ValueError, OSError, RuntimeError, TypeError, AttributeError):
+        result["connection"] = {"status": "invalid_configuration", "action": "Corrija o credential store/profile pessoal; conteúdo omitido. Diagnóstico local continua disponível."}
     try:
         skill = asset_root().joinpath("skills/n8n-agent/SKILL.md").read_text(encoding="utf-8")
         validate_skill(skill)
@@ -205,7 +208,7 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
                 client.deadline = time.monotonic() + timeout
                 init = client.initialize()
                 tools = client.list_tools()
-                result["native"] = {"status": "connected", "optional": True, "url": safe_url(connection.url), "protocol": init["protocolVersion"], "tools": sorted(t["name"] for t in tools), "tools_count": len(tools), "namespace": connection.namespace}
+                result["native"] = {"status": "connected", "optional": True, "url": safe_url(client.url), "protocol": init["protocolVersion"], "tools": sorted(t["name"] for t in tools), "tools_count": len(tools), "namespace": client.namespace}
                 # Accessible personal projects permit mismatch detection, never proof of same actor.
                 if any(t["name"] == "search_projects" for t in tools):
                     try:
@@ -220,7 +223,7 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
                                 path = parsed.path.removesuffix("/api/v1").removesuffix("/mcp-server/http").rstrip("/")
                                 return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), path, "", ""))
                             rest_origin = {**rest_evidence, "authority": authority(rest_evidence["authority"])} if rest_evidence else None
-                            result["identity"] = compare_personal_project_access(rest_origin, projects, native_authority=authority(connection.url))
+                            result["identity"] = compare_personal_project_access(rest_origin, projects, native_authority=authority(client.url))
                     except NativeMCPError as exc:
                         result["native"]["identity_probe"] = {"status": exc.status, "diagnostic": str(exc)}
                 result["identity"]["rest_operations_allowed"] = True

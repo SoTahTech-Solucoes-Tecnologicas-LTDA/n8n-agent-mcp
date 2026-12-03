@@ -328,3 +328,16 @@ def test_native_streamable_http_against_disposable_local_mock():
         assert [method for method,_ in calls]==['initialize','notifications/initialized','tools/list']
     finally:
         server.shutdown();server.server_close();thread.join(timeout=2)
+
+
+def test_invalid_personal_store_does_not_misdiagnose_project_root(project,tmp_path):
+    from common.project_config import secret_store_path
+    path=secret_store_path();path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text('{invalid-personal-store')
+    report=doctor.diagnose(project,home=tmp_path/'home')
+    assert report['project']['status']=='ok'
+    assert report['connection']['status']=='invalid_configuration'
+    assert report['local_mcp']['status']=='ok'
+    with pytest.raises(NativeMCPError) as error:
+        NativeMCPClient.from_profile(project)
+    assert error.value.status=='invalid_configuration'

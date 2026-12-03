@@ -62,14 +62,17 @@ def _secret(value: Any) -> str | None:
 def native_connection(root: Path, profile: str | None = None) -> NativeConnection:
     """Resolve only personal secrets/env, never keys/tokens in versioned config."""
     root = require_project_root(Path(root), operation="native MCP")
-    config = load_project_config(root)
-    selected = active_profile(config, profile)
-    store = load_secret_store()
-    stored = (store.get("projects", {}).get(str(config.get("id")), {}).get("profiles", {}).get(selected, {}))
-    profile_config = config.get("profiles", {}).get(selected, {})
-    ref = profile_config.get("credentialRef") or profile_config.get("credential_ref") or stored.get("credentialRef") or stored.get("credential_ref")
-    instance = store.get("instances", {}).get(str(ref), {}) if ref else {}
-    secrets = {**instance.get("secrets", {}), **stored.get("secrets", {})}
+    try:
+        config = load_project_config(root)
+        selected = active_profile(config, profile)
+        store = load_secret_store()
+        stored = (store.get("projects", {}).get(str(config.get("id")), {}).get("profiles", {}).get(selected, {}))
+        profile_config = config.get("profiles", {}).get(selected, {})
+        ref = profile_config.get("credentialRef") or profile_config.get("credential_ref") or stored.get("credentialRef") or stored.get("credential_ref")
+        instance = store.get("instances", {}).get(str(ref), {}) if ref else {}
+        secrets = {**instance.get("secrets", {}), **stored.get("secrets", {})}
+    except (ValueError, OSError, TypeError, AttributeError):
+        raise NativeMCPError("invalid_configuration", "Configuração pessoal de profiles/segredos inválida; conteúdo omitido por segurança.") from None
     url = os.environ.get("N8N_MCP_URL") or _secret(secrets.get("nativeMcpUrl"))
     token = os.environ.get("N8N_MCP_TOKEN") or _secret(secrets.get("nativeMcpToken"))
     namespace = hashlib.sha256(json.dumps([str(root.resolve()), selected, url, token]).encode()).hexdigest()
