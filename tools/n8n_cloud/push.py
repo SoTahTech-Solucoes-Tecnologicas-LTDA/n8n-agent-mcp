@@ -39,6 +39,7 @@ from common.sync_state import load_state, upsert_workflow_state, sync_content_ha
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import update_workflow_dto, workflow_hash, publication_status
+from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
 from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
@@ -75,8 +76,10 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             return {"file": path, "pushed": False, "blocked": True, "validation": validation}
     client = build_client(args)
     profile = getattr(args, "profile", None)
+    selection = selected_workflow_context(client, root, str(workflow_id), profile=profile, args=args)
     identity = _identity(client, profile, root)
     remote = client.get(f"/workflows/{workflow_id}")
+    validate_selected_detail(remote, selection)
     record = (load_state(root, profile).get("workflows") or {}).get(str(workflow_id), {})
     if not getattr(args, "force", False):
         if not record.get("remote_hash") or record.get("connection_identity") != identity:

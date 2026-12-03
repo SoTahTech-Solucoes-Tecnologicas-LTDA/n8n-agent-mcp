@@ -283,6 +283,11 @@ def test_duplicate_archive_unarchive_and_transfer_use_real_readback(server, proj
     copy_workflow = server.workflows[result["workflow_id"]]
     assert "pinData" not in copy_workflow and "staticData" not in copy_workflow and copy_workflow["parentFolder"]["id"] == "f2"
     assert workflow_organization(server, action="archive", workflow_id="w1", root=project, write=True)["written"]
+    # Selecting archived sources is explicit; the default exclude policy must
+    # not silently expand when unarchive is requested.
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["profiles"]["dev"]["remote"]["archived"] = "include"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
     assert workflow_organization(server, action="unarchive", workflow_id="w1", root=project, write=True)["written"]
     assert workflow_organization(server, action="transfer", workflow_id="w1", root=project, project_id="p2", write=True)["written"]
     assert server.workflows["w1"]["shared"][0]["projectId"] == "p2"
@@ -584,6 +589,160 @@ def test_legacy_explicit_id_respects_profile_remote_universe(module, restriction
         module.collect_payload(args(module, project, "w1"))
     assert not (project / "workflows").exists()
     assert not any(c[1] == "/workflows/w1" for c in server.calls)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("restriction", ["project", "folder", "archive"])
+def test_push_rejects_sync_record_outside_changed_profile_scope(force, restriction, project, server, monkeypatch):
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["sync"]["layout"] = "flat"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    monkeypatch.setattr(pull, "build_client", lambda args: server)
+    monkeypatch.setattr(push, "build_client", lambda args: server)
+    path = pull.collect_payload(args(pull, project, "w1"))["path"]
+    local = json.loads(path.read_text())
+    local["name"] = "Local edit after profile scope changed"
+    path.write_text(json.dumps(local))
+    if restriction == "project":
+        config["profiles"]["dev"]["remote"]["projectId"] = "p2"
+    elif restriction == "folder":
+        config["profiles"]["dev"]["remote"].update(folderId="f1", recursive=False)
+    else:
+        config["profiles"]["dev"]["remote"]["archived"] = "only"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    before = copy.deepcopy(server.workflows["w1"])
+    server.calls.clear()
+    with pytest.raises(ValueError, match="ID não pertence"):
+        push.collect_payload(args(push, project, str(path), *(["--force"] if force else [])))
+    assert server.workflows["w1"] == before
+    assert not any(method != "GET" or endpoint == "/workflows/w1" for method, endpoint, _ in server.calls)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("changed", ["project", "folder", "archive"])
+def test_push_rechecks_detail_scope_before_write_even_with_force(force, changed, project, server, monkeypatch):
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["sync"]["layout"] = "flat"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    monkeypatch.setattr(pull, "build_client", lambda args: server)
+    monkeypatch.setattr(push, "build_client", lambda args: server)
+    path = pull.collect_payload(args(pull, project, "w1"))["path"]
+    original = server.get
+    def changed_detail(endpoint, **kwargs):
+        result = original(endpoint, **kwargs)
+        if endpoint == "/workflows/w1":
+            if changed == "project": result["shared"] = [{"role": "workflow:owner", "projectId": "p2"}]
+            elif changed == "folder": result["parentFolder"] = {"id": "f3"}
+            else: result["isArchived"] = True
+        return result
+    monkeypatch.setattr(server, "get", changed_detail)
+    server.calls.clear()
+    with pytest.raises(ValueError, match="Projeto|projeto|Pasta|Arquivamento"):
+        push.collect_payload(args(push, project, str(path), *(["--force"] if force else [])))
+    assert not any(method != "GET" for method, _, _ in server.calls)
+
+
+def test_push_with_unchanged_profile_scope_still_saves_draft(project, server, monkeypatch):
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["sync"]["layout"] = "flat"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    monkeypatch.setattr(pull, "build_client", lambda args: server)
+    monkeypatch.setattr(push, "build_client", lambda args: server)
+    path = pull.collect_payload(args(pull, project, "w1"))["path"]
+    local = json.loads(path.read_text())
+    local["name"] = "Allowed draft update"
+    path.write_text(json.dumps(local))
+    result = push.collect_payload(args(push, project, str(path)))
+    assert result["pushed"]
+    assert server.workflows["w1"]["name"] == "Allowed draft update"
+    assert server.workflows["w1"]["activeVersionId"] == "v1"
+
+
+@pytest.mark.parametrize("action", ["rename", "move", "archive", "unarchive", "duplicate", "transfer"])
+def test_workflow_organization_refuses_source_outside_profile_selection(action, project, server):
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["profiles"]["dev"]["remote"]["projectId"] = "p2"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    before = copy.deepcopy(server.workflows)
+    with pytest.raises(ValueError, match="ID não pertence"):
+        workflow_organization(server, action=action, workflow_id="w1", root=project,
+                              profile="dev", name="Explicit rename/copy", to_root=True,
+                              project_id="p2", write=True)
+    assert server.workflows == before
+    assert not any(method != "GET" or endpoint == "/workflows/w1" for method, endpoint, _ in server.calls)
+
+
+def test_workflow_transfer_checks_source_and_allows_explicit_destination_outside_profile(project, server):
+    result = workflow_organization(server, action="transfer", workflow_id="w1", root=project,
+                                   profile="dev", project_id="p2", write=True)
+    assert result["written"] and result["confirmed"]
+    assert server.workflows["w1"]["shared"][0]["projectId"] == "p2"
+    mutations = [(method, endpoint) for method, endpoint, _ in server.calls if method != "GET"]
+    assert mutations == [("PUT", "/workflows/w1/transfer")]
+
+
+def test_workflow_archive_revalidates_source_detail_after_catalogue(project, server, monkeypatch):
+    original = server.get
+    def changed_detail(endpoint, **kwargs):
+        result = original(endpoint, **kwargs)
+        if endpoint == "/workflows/w1":
+            result["shared"] = [{"role": "workflow:owner", "projectId": "p2"}]
+        return result
+    monkeypatch.setattr(server, "get", changed_detail)
+    with pytest.raises(ValueError, match="projeto"):
+        workflow_organization(server, action="archive", workflow_id="w1", root=project, profile="dev", write=True)
+    assert not any(method != "GET" for method, _, _ in server.calls)
+
+
+def test_workflow_unarchive_requires_explicit_archived_source_selection(project, server):
+    with pytest.raises(ValueError, match="ID não pertence"):
+        workflow_organization(server, action="unarchive", workflow_id="w3", root=project, profile="dev", write=True)
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["profiles"]["dev"]["remote"]["archived"] = "only"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    result = workflow_organization(server, action="unarchive", workflow_id="w3", root=project, profile="dev", write=True)
+    assert result["written"] and server.workflows["w3"]["isArchived"] is False
+
+
+def test_workflow_cli_source_override_unarchives_without_editing_profile(project, server, monkeypatch):
+    monkeypatch.setattr(organization_cli, "build_client", lambda args: server)
+    original = (project / "n8n-agent.json").read_bytes()
+    with pytest.raises(ValueError, match="ID não pertence"):
+        workflow.collect_payload(args(workflow, project, "unarchive", "w3", "--write"))
+    result = workflow.collect_payload(args(workflow, project, "unarchive", "w3", "--remote-project-id", "p1",
+                                          "--remote-folder-id", "f1", "--no-recursive", "--archived", "only", "--write"))
+    assert result["written"] and server.workflows["w3"]["isArchived"] is False
+    assert (project / "n8n-agent.json").read_bytes() == original
+
+
+@pytest.mark.parametrize("transport", ["cli", "mcp"])
+def test_workflow_source_overrides_keep_transfer_destination_separate(transport, project, server, monkeypatch):
+    from jsonschema import validate
+    monkeypatch.setattr(organization_cli, "build_client", lambda args: server)
+    config = json.loads((project / "n8n-agent.json").read_text())
+    config["profiles"]["dev"]["remote"]["projectId"] = "p2"
+    (project / "n8n-agent.json").write_text(json.dumps(config))
+    if transport == "cli":
+        result = workflow.collect_payload(args(workflow, project, "transfer", "w3", "--remote-project-id", "p1",
+                                              "--remote-folder-id", "f1", "--no-recursive", "--archived", "only",
+                                              "--project-id", "p2", "--write"))
+    else:
+        def run_workflow(script, arguments, extra):
+            assert script == "n8n_cloud/workflow.py"
+            parsed = workflow.build_parser().parse_args([*extra, "--root", str(project)])
+            return json.dumps(workflow.collect_payload(parsed))
+        monkeypatch.setattr(mcp_server, "_run_script", run_workflow)
+        arguments = {"action": "transfer", "resource_id": "w3", "profile": "dev", "remote_project_id": "p1",
+                     "remote_folder_id": "f1", "recursive": False, "archived": "only", "project_id": "p2", "write": True}
+        validate(arguments, mcp_server.TOOLS["n8n_cloud_workflow"].input_schema)
+        response = mcp_server._handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                       "params": {"name": "n8n_cloud_workflow", "arguments": arguments}})
+        assert not response["result"]["isError"]
+        result = json.loads(response["result"]["content"][0]["text"])
+    assert result["written"] and server.workflows["w3"]["shared"][0]["projectId"] == "p2"
+    mutation = next(call for call in server.calls if call[0] != "GET")
+    assert mutation[0:2] == ("PUT", "/workflows/w3/transfer")
+    assert mutation[2]["json"] == {"destinationProjectId": "p2"}
 
 
 def test_case_only_workflow_rename_is_reported_without_duplicate_path(project, server):
