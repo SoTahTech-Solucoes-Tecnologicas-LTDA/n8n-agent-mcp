@@ -33,6 +33,7 @@ packages = [
   "n8n_cloud",
   "n8n_examples",
   "n8n_local",
+  "n8n_nodes",
   "n8n_project",
   "paths",
   "prompts",

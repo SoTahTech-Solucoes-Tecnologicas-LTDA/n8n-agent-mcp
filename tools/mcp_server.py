@@ -586,7 +586,86 @@ def _project_doctor(args: Json) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _nodes_command(operation: str, args: Json) -> str:
+    from n8n_nodes.cli import build_parser, collect_payload
+    command=[operation]
+    if args.get("target"): command.append(str(args["target"]))
+    command.extend(["--root", str(PROJECT_ROOT)])
+    for key in ("query", "workflow", "catalog_file", "profile", "timeout", "ttl", "version", "resource", "mode", "name", "position", "property", "credential_type", "credential_id", "filter", "pagination_token", "max_results"):
+        if args.get(key) is not None: command.extend(["--"+key.replace("_","-"),str(args[key])])
+    if args.get("operation"): command.extend(["--operation",str(args["operation"])])
+    for key in ("native", "allow_cloud", "refresh", "apply", "dry_run", "validate_native", "cross_connection_ids"):
+        if args.get(key): command.append("--"+key.replace("_","-"))
+    for key,value in (args.get("parameters") or {}).items(): command.extend(["--param",str(key)+"="+json.dumps(value)])
+    for kind,ref in (args.get("credentials") or {}).items():
+        if not isinstance(ref,dict) or set(ref)-{"id","name"}: raise ValueError("Somente referências de credenciais {id,name} são aceitas.")
+        command.extend(["--credential-ref",str(kind)+"="+str(ref["id"])+":"+str(ref["name"])])
+    try:
+        payload=collect_payload(build_parser().parse_args(command))
+    except SystemExit:
+        raise ValueError("Operação nodes recusada; confira argumentos, root e bloqueio local-only.") from None
+    return json.dumps(payload,ensure_ascii=False,default=str)
+
+
+def _local_add_node(args: Json) -> str:
+    cmd=[str(args["workflow"]),"--name",str(args["name"]),"--type",str(args["type"]),"--typeVersion",str(args["typeVersion"])]
+    _opt(cmd,"--position",args.get("position"));_opt(cmd,"--params-file",args.get("params_file"))
+    _flag(cmd,"--apply",args.get("apply"))
+    return _run_script("n8n_local/add_node.py",args,cmd)
+
+
+def _local_remove_node(args: Json) -> str:
+    cmd=[str(args["workflow"])]
+    _opt(cmd,"--name",args.get("name"));_opt(cmd,"--id",args.get("id"))
+    _flag(cmd,"--force",args.get("force"));_flag(cmd,"--apply",args.get("apply"))
+    return _run_script("n8n_local/remove_node.py",args,cmd)
+
+
+def _local_connect(args: Json) -> str:
+    cmd=[str(args["workflow"])]
+    for key in ("from","to","from_index","to_index","kind"):_opt(cmd,"--"+key.replace("_","-"),args.get(key))
+    _flag(cmd,"--remove",args.get("remove"));_flag(cmd,"--apply",args.get("apply"))
+    return _run_script("n8n_local/connect.py",args,cmd)
+
+
+def _local_format(args: Json) -> str:
+    cmd=[str(args["workflow"])]
+    _flag(cmd,"--apply",args.get("apply"))
+    return _run_script("n8n_local/format.py",args,cmd)
+
+
+_NODE_PROPERTIES = {
+    "target": _str("Tipo de node para describe/scaffold/options ou termo de search."),
+    "query": _str("Termo da busca; resultados nativos são parciais."),
+    "workflow": _str("Workflow local para scaffold."),
+    "catalog_file": _str("Snapshot de catálogo autorizado com proveniência."),
+    "native": _bool("Consulta MCP nativo explicitamente; token separado."),
+    "profile": _str("Profile isolado da conexão."),
+    "allow_cloud": _bool("Exceção local-only somente com autorização explícita."),
+    "refresh": _bool("Atualiza cache; use após mudança de pacote."),
+    "ttl": _int("TTL de observações/snapshot.",default=300),
+    "timeout": _int("Prazo por chamada nativa.",default=15),
+    "version": {"type":"number","description":"Versão numérica do node, não do servidor."},
+    "resource": _str("Discriminator resource."), "operation": _str("Discriminator operation."), "mode": _str("Discriminator mode."),
+    "parameters": {"type":"object","description":"Parâmetros explícitos; campos obrigatórios ausentes permanecem pendentes."},
+    "credentials": {"type":"object","description":"Somente referências por tipo: {id,name}; sem data/segredos."},
+    "name": _str("Nome base; colisões recebem sufixo."), "position": _str("Posição x,y."),
+    "apply": _bool("Grava alteração somente local."), "dry_run": _bool("Não grava, mesmo se apply=true."),
+    "validate_native": _bool("Valida parâmetros nativamente após confirmar existência/carregamento."),
+    "property": _str("Propriedade com annotation de método dinâmico."), "credential_type": _str("Tipo da credencial nativa."),
+    "credential_id": _str("Referência obtida por list_credentials na conexão nativa."),
+    "filter": _str("Filtro de opções dinâmicas."), "pagination_token": _str("Próxima página de opções."),
+    "cross_connection_ids": _bool("Exige identidade verificada ao reutilizar referência de outra conexão."),
+    "max_results": _int("Limite de apresentação, sem afirmar completude.",default=10),
+}
+
+
 TOOLS: dict[str, ToolDef] = {
+    **{f"n8n_nodes_{operation}": ToolDef(f"n8n_nodes_{operation}","Catálogo por instância e edição local via scaffold; origem/completude e pendências explícitas.",_schema(_NODE_PROPERTIES),lambda args, operation=operation: _nodes_command(operation,args)) for operation in ("list","search","describe","scaffold","options")},
+    "n8n_local_add_node": ToolDef("n8n_local_add_node","Adiciona node explícito local com UUID; dry-run/diff por padrão.",_schema({"workflow":_str("Workflow local."),"name":_str("Nome único."),"type":_str("Tipo completo."),"typeVersion":{"type":"number"},"position":_str("x,y."),"params_file":_str("Parâmetros locais."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow","name","type","typeVersion"]),_local_add_node),
+    "n8n_local_remove_node": ToolDef("n8n_local_remove_node","Remove node/conexões locais; protege único trigger.",_schema({"workflow":_str("Workflow local."),"name":_str("Nome."),"id":_str("ID."),"force":_bool("Permite remover único trigger."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow"]),_local_remove_node),
+    "n8n_local_connect": ToolDef("n8n_local_connect","Conecta/remove conexão local, incluindo kind AI; dry-run/diff.",_schema({"workflow":_str("Workflow local."),"from":_str("Origem."),"to":_str("Destino."),"from_index":_int("Índice de saída."),"to_index":_int("Índice de entrada."),"kind":_str("Tipo, default main."),"remove":_bool("Remove conexão."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow","from","to"]),_local_connect),
+    "n8n_local_format": ToolDef("n8n_local_format","Formata um workflow local com diff; apply explícito.",_schema({"workflow":_str("Workflow local."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow"]),_local_format),
     "project_doctor": ToolDef(
         "project_doctor", "Diagnóstico offline read-only de instalação/root/skill/MCP; online/native exigem flags explícitas.",
         _schema({
