@@ -1241,7 +1241,7 @@ def _error(message_id: Any, code: int, message: str, data: Any = None) -> Json:
 def _invoke_tool(tool: ToolDef, arguments: Json) -> str:
     # Direct Python handlers need the same session guard as subprocess wrappers.
     # Dispatch is synchronous; restore the process environment after every call.
-    enforce = _SESSION_LOCAL_ONLY and tool.name != "project_mode_set"
+    enforce = _SESSION_LOCAL_ONLY and tool.name not in {"project_mode_set", "project_mode_read"}
     previous = os.environ.get(MODE_ENV)
     if enforce:
         os.environ[MODE_ENV] = "1"
