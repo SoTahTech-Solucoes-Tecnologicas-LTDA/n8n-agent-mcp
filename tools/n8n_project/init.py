@@ -114,20 +114,6 @@ def _config_payload(root: Path, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _mcp_payload() -> dict[str, Any]:
-    return {
-        "mcpServers": {
-            "n8n-agent": {
-                "command": "n8n-agent",
-                "args": ["mcp"],
-                "env": {
-                    "N8N_AGENT_ROOT": "."
-                },
-            }
-        }
-    }
-
-
 def _readme_content(name: str, workflows_dir: str, profile: str) -> str:
     return f"""# {name}
 
@@ -203,7 +189,14 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
     if args.with_readme:
         _write_text(root / "README.md", _readme_content(config["name"], args.workflows_dir, args.profile), force=args.force, written=written, skipped=skipped)
     if args.with_mcp:
-        _write_json(root / ".mcp.json", _mcp_payload(), force=args.force, written=written, skipped=skipped)
+        from n8n_project.registration import register_client
+        try:
+            registration = register_client("claude", "project", root, components="mcp", apply=True)
+        except ValueError as exc:
+            raise SystemExit(f"Projeto inicializado; MCP pendente: {exc}") from None
+        if not registration["applied"]:
+            raise SystemExit("Registro MCP incompleto; execute project register --client claude para recuperar.")
+        written.extend(Path(path) for path in registration["written"])
     if args.with_context:
         _install_context(root, force=args.force, written=written, skipped=skipped)
 
@@ -213,6 +206,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
         "workflows_dir": root / args.workflows_dir,
         "written": written,
         "skipped": skipped,
+        "next_steps": ["n8n-agent project register --client codex --scope project (revise; acrescente --apply)", "Recarregue/aprove o MCP no cliente; MCP nativo é opcional e tem autenticação própria."],
     }
 
 
@@ -228,6 +222,7 @@ def render_text(payload: dict[str, Any]) -> str:
     lines.append(f"skipped: {len(payload['skipped'])}")
     for path in payload["skipped"]:
         lines.append(f"  = {display_path(path)}")
+    lines.extend(payload.get("next_steps", []))
     return "\n".join(lines)
 
 

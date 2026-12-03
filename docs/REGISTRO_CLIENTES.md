@@ -1,0 +1,59 @@
+# Instalar a skill e registrar o MCP
+
+Instalar o wheel disponibiliza a **CLI** `n8n-agent` e o **servidor MCP local** `n8n-agent mcp`. A **skill** é um conjunto de instruções em `SKILL.md`; ela precisa ser descoberta pelo cliente. Um **plugin** agrupa assets e configuração, mas sua presença no checkout ou no wheel não o ativa. Não existe post-install hook que registre esses componentes automaticamente.
+
+O wheel inclui a skill, o manifest de compatibilidade Codex e o template MCP via `importlib.resources`, diretamente da mesma origem usada em `plugins/n8n-agent-mcp`. O frontmatter é validado com PyYAML antes de instalar. O nome do diretório de manifest não é usado como prova de validade ou invalidade.
+
+Dentro de um projeto inicializado:
+
+```bash
+n8n-agent project register --client codex --scope project --format json
+# Confira destinos, ações e conflitos; o primeiro comando só planeja.
+n8n-agent project register --client codex --scope project --apply
+```
+
+Substitua `codex` por `claude`, `gemini` ou `copilot` (GitHub Copilot **CLI**). Para instalar somente um componente, use `--components skill` ou `--components mcp`. `--dry-run` prevalece sobre `--apply` e não cria diretórios. A ferramenta MCP `project_register` usa a mesma implementação e só grava com `apply=true`.
+
+| Cliente | MCP de projeto | MCP pessoal | Skill de projeto / pessoal |
+| --- | --- | --- | --- |
+| Codex | `.codex/config.toml` | `~/.codex/config.toml` | `.agents/skills/n8n-agent/` / `~/.agents/skills/n8n-agent/` |
+| Claude Code | `.mcp.json` | `~/.claude.json` | `.claude/skills/n8n-agent/` / `~/.claude/skills/n8n-agent/` |
+| Gemini CLI | `.gemini/settings.json` | `~/.gemini/settings.json` | `.gemini/skills/n8n-agent/` / `~/.gemini/skills/n8n-agent/` |
+| GitHub Copilot CLI | `.github/mcp.json` | `~/.copilot/mcp-config.json` | `.github/skills/n8n-agent/` / `~/.copilot/skills/n8n-agent/` |
+
+Configuração Codex usa `mcp_servers`; os outros adaptadores usam `mcpServers`. Copilot CLI recebe `type: local` e `tools: ["*"]`. Isso não configura VS Code/Copilot, que usa outro contrato. Em Copilot CLI, uma `.mcp.json` existente tem precedência sobre `.github/mcp.json`: confira `/mcp` se ambos existirem. Não removemos arquivos existentes para mudar precedência.
+
+Exemplo Codex produzido pelo comando (o ID vem de `n8n-agent.json`):
+
+```toml
+[mcp_servers.n8n-agent]
+command = "n8n-agent"
+args = ["mcp", "--project-id", "ID_DO_PROJETO"]
+```
+
+Claude/Gemini recebem a mesma entrada `command`/`args` dentro de `mcpServers.n8n-agent`. O registro de projeto não fixa o caminho do checkout: ao iniciar, procura `n8n-agent.json` no diretório atual e ancestrais e confere o ID. Ele funciona após mover/clonar o projeto, inclusive a partir de uma subpasta, e recusa outro projeto. Inicie o cliente dentro do projeto, não de uma pasta externa. Esse ID é identidade de projeto local; não prova identidade da conta REST/MCP remota.
+
+Para registro pessoal:
+
+```bash
+n8n-agent project register --client gemini --scope user --apply
+```
+
+O root fica **absoluto**, junto do ID do projeto, nos argumentos MCP. Um registro pessoal aponta explicitamente para aquele projeto, mesmo se o cliente iniciar em outro diretório. Se mover o projeto, registre novamente: o caminho antigo falha em vez de operar em outro repo. O comando respeita `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` e `COPILOT_HOME` para configuração pessoal; testes e automações devem usar diretórios isolados.
+
+O merge preserva outros servidores e chaves; TOML mantém comentários. JSON é reformatado preservando dados. Conflitos com a entrada `n8n-agent` ou com sua skill exigem `--replace`, que substitui somente esse componente. Outros servidores e skills continuam presentes. Configuração inválida é recusada. Uma aplicação que falhe após escrever algum arquivo informa `state: partial` e `written`; corrija a causa e execute novamente. Planos conferem hashes antes de escrever e recusam alterações concorrentes detectadas. A operação usa arquivos temporários e substituição por arquivo; não promete transação atômica de todos os destinos.
+
+A saída não contém o conteúdo da configuração existente, que pode incluir segredos de outros servidores. APIs internas `plan_registration`/`apply_registration_plan` contêm conteúdo completo para realizar o merge e **não devem ser logadas ou emitidas**. Doctor/setup/MCP devem usar `register_client`, que sanitiza o resultado. O registro nunca adiciona chave REST nem token MCP.
+
+Confira `executable` no plano e o PATH visível ao processo do cliente antes do handshake. Recarregue o cliente e aceite as aprovações de projeto/servidor quando pedidas. Não há alteração automática de trust ou permissões. A descoberta da skill é uma verificação distinta:
+
+- Gemini CLI: `gemini skills list` ou `/skills list`; a pasta de projeto precisa ser confiável. Para skill pessoal, confira a origem/caminho exibidos.
+- Claude Code: confira `/n8n-agent` no menu de skills/comandos após reiniciar.
+- Codex: confira a skill no seletor de skills da sessão, em projeto confiável.
+- Copilot CLI: `copilot skill list` ou `/skills get n8n-agent`; use `/skills reload` em sessão existente.
+
+O smoke de desenvolvimento desta entrega instalou o wheel em venv limpo, fora do checkout, registrou os quatro formatos e confirmou descoberta real pelo `gemini skills list` com skill pessoal em HOME temporário. Não usou modelos, credenciais ou rede n8n. Parse dos demais formatos e handshake MCP não equivalem à descoberta real nesses clientes; sua descoberta/aprovação continua sendo verificação manual de cliente.
+
+O MCP nativo n8n é opcional, tem endpoint e autenticação próprios e não é ativado por este comando. Consulte [o guia de agentes](AGENTES_E_IDES.md) antes de conectar essa superfície.
+
+Contratos oficiais consultados em 02/12/2026: [Codex MCP](https://developers.openai.com/codex/mcp), [skills Codex](https://developers.openai.com/codex/skills), [Claude MCP](https://code.claude.com/docs/en/mcp), [Claude skills](https://code.claude.com/docs/en/skills), [Gemini MCP](https://geminicli.com/docs/tools/mcp-server/), [Gemini skills](https://geminicli.com/docs/cli/skills/), [Copilot CLI MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers), [Copilot CLI skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills).
