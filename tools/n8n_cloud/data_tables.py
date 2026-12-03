@@ -18,6 +18,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.api import AuthError, NotFound
 from common.capabilities import capability_state, discover_capabilities
 from common.cli import add_common_output_args, emit_result
+from common.dependencies import collect_dependencies
 from common.pagination import TRANSPORT_ERRORS, collect_pages
 from common.project_config import ensure_inside_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -90,22 +91,7 @@ def versionable_schema(table: dict[str, Any]) -> dict[str, Any]:
 
 
 def table_dependencies(client: Any, table_id: str, *, params: dict[str, Any] | None = None, max_pages: int = 1000) -> dict[str, Any]:
-    inaccessible: list[int | None] = []
-    class DependencyPages:
-        def get(self, endpoint, **kwargs):
-            response = client.get(endpoint, **kwargs)
-            count = response.get("inaccessibleCount") if isinstance(response, dict) else None
-            inaccessible.append(count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None)
-            return response
-    result = collect_pages(DependencyPages(), f"/data-tables/{quote(table_id, safe='')}/dependencies", params=params, max_pages=max_pages)
-    result["accessible_complete"] = result["complete"]
-    known = bool(inaccessible) and all(count is not None for count in inaccessible)
-    result["inaccessibleCount"] = max(inaccessible) if known else None
-    if not known or result["inaccessibleCount"]:
-        result["complete"] = False
-        if result["accessible_complete"]:
-            result["pagination"]["reason"] = "inaccessible_dependencies" if known else "missing_access_metadata"
-    return result
+    return collect_dependencies(client, f"/data-tables/{quote(table_id, safe='')}/dependencies", params=params, max_pages=max_pages)
 
 
 def validate_filter(value: Any, *, mutation: bool = False, legacy: bool = False) -> dict[str, Any]:

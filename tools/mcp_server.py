@@ -509,14 +509,31 @@ def _cloud_discover(args: Json) -> str:
     return _run_script("n8n_cloud/discover.py", args, cmd)
 
 
+def _cloud_lifecycle(args: Json) -> str:
+    from n8n_cloud.lifecycle import ACTIONS
+    action = str(args.get("action") or "history")
+    if action not in ACTIONS:
+        raise RuntimeError("Ação de ciclo de vida inválida.")
+    cmd = [action]
+    for key, flag in (("profile", "--profile"), ("workflow_id", "--workflow-id"), ("execution_id", "--execution-id"), ("version_id", "--version-id"), ("expected_version_id", "--expected-version-id"), ("destination_node", "--destination-node"), ("mode", "--mode"), ("run_data_file", "--run-data-file"), ("run_data_env", "--run-data-env"), ("wait_timeout", "--wait-timeout"), ("poll_interval", "--poll-interval"), ("limit", "--limit"), ("cursor", "--cursor"), ("max_pages", "--max-pages")):
+        if args.get(key) is not None:
+            cmd.append(flag + "=" + str(args[key]))
+    _repeat(cmd, "--dirty-node", args.get("dirty_node_names"))
+    for key, flag in (("write", "--write"), ("dry_run", "--dry-run"), ("wait", "--wait"), ("include_data", "--include-data")):
+        _flag(cmd, flag, args.get(key))
+    _allow_cloud(cmd, args)
+    # Give bounded observation time to the CLI, which returns the execution ID on local timeout.
+    subprocess_args = dict(args)
+    subprocess_args["timeout"] = max(180, float(args.get("wait_timeout") or 60) + 90)
+    return _run_script("n8n_cloud/lifecycle.py", subprocess_args, cmd)
+
+
 def _cloud_executions(args: Json) -> str:
     cmd: list[str] = []
     _allow_cloud(cmd, args)
-    _opt(cmd, "--profile", args.get("profile"))
-    _opt(cmd, "--workflow-id", args.get("workflow_id"))
-    _opt(cmd, "--status", args.get("status"))
-    _opt(cmd, "--limit", args.get("limit"))
-    _opt(cmd, "--detail", args.get("detail"))
+    for key, flag in (("profile", "--profile"), ("workflow_id", "--workflow-id"), ("status", "--status"), ("limit", "--limit"), ("detail", "--detail"), ("cursor", "--cursor"), ("max_pages", "--max-pages")):
+        _opt(cmd, flag, args.get(key))
+    _flag(cmd, "--include-data", args.get("include_data"))
     return _run_script("n8n_cloud/executions.py", args, cmd)
 
 
@@ -1162,6 +1179,36 @@ TOOLS: dict[str, ToolDef] = {
         ),
         _cloud_api,
     ),
+    "n8n_cloud_lifecycle": ToolDef(
+        "n8n_cloud_lifecycle",
+        "Execução manual explícita por capacidade, acompanhamento local, histórico, versões, dependências e rollback para rascunho. run/rollback exigem write=true; nunca publica. Executar pode produzir efeitos em serviços conectados.",
+        _schema({
+            "action": _str("Operação.", enum=["run", "watch", "history", "version", "dependencies", "rollback"]),
+            "profile": _str("Perfil da conexão REST."),
+            "workflow_id": _str("Workflow remoto; obrigatório exceto watch."),
+            "execution_id": _str("Execução para watch."),
+            "version_id": _str("Versão histórica selecionada."),
+            "expected_version_id": _str("Versão editada atual observada; obrigatória para rollback."),
+            "destination_node": _str("Nome do node até onde executar."),
+            "mode": _str("Destino inclusive/exclusive.", default="inclusive", enum=["inclusive", "exclusive"]),
+            "run_data_file": _str("Arquivo JSON explícito com runData operacional; valores não entram na chamada MCP."),
+            "run_data_env": _str("Nome de variável com runData JSON, sem valores inline."),
+            "dirty_node_names": _array("Nodes alterados cujos resultados não devem ser reutilizados."),
+            "wait": _bool("Aguardar após run; cancelar/timeout interrompe somente observação local."),
+            "wait_timeout": {"type": "number", "exclusiveMinimum": 0, "default": 60},
+            "poll_interval": {"type": "number", "minimum": 0, "default": 1},
+            "limit": _int("Itens por página (1..250).", default=100),
+            "cursor": _str("Cursor inicial; cobertura explicitada."),
+            "max_pages": _int("Máximo de páginas.", default=1000),
+            "max_results": _int("Limite de apresentação, separado da coleta.", default=10),
+            "write": _bool("Intenção explícita de executar ou salvar rascunho selecionado."),
+            "dry_run": _bool("Plano somente local, sem rede/escrita."),
+            "include_data": _bool("Opt-in para conteúdo histórico/dados operacionais de execução."),
+            "allow_cloud": _bool("Override local-only somente mediante pedido explícito."),
+            "format": _common_format(),
+        }, required=["action"]),
+        _cloud_lifecycle,
+    ),
     "n8n_cloud_executions": ToolDef(
         "n8n_cloud_executions",
         "Lista execuções remotas ou detalha uma execução.",
@@ -1169,9 +1216,13 @@ TOOLS: dict[str, ToolDef] = {
             {
                 "profile": _str("Perfil do n8n-agent.json / credentials store."),
                 "workflow_id": _str("ID remoto do workflow."),
-                "status": _str("Status.", enum=["success", "error", "running"]),
+                "status": _str("Status aceito pelo contrato remoto; inclui estados novos sem enum local."),
                 "limit": _int("Limite.", default=10),
-                "detail": _str("ID de execução para detalhe."),
+                "detail": _str("ID de execução para metadata por padrão."),
+                "cursor": _str("Cursor inicial."),
+                "max_pages": _int("Máximo de páginas.", default=1000),
+                "max_results": _int("Limite de apresentação.", default=10),
+                "include_data": _bool("Opt-in explícito para dados operacionais do detalhe."),
                 "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
                 "format": _common_format(),
             }
