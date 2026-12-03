@@ -362,6 +362,10 @@ def save_workflow(path: Path, data: dict[str, Any]) -> None:
 
 
 def flattened(value: Any, prefix: str = "") -> dict[str, Any]:
+    # Empty containers are editable values too: dropping them hid changes in
+    # unknown node parameters, even though the canonical hash changed.
+    if isinstance(value, (dict, list)) and not value and prefix:
+        return {prefix: value}
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, item in value.items():
