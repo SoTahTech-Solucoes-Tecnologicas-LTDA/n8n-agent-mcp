@@ -47,7 +47,11 @@ Para ler somente a chave de stdin, use `--api-key-stdin`. Para ler um objeto JSO
 
 O mesmo objeto pode vir de `--config /caminho/config.json`. Se contiver `api_key` ou `native_token`, o arquivo deve ficar fora do root e ter permissão 0600 em POSIX. Prefira store pessoal, ambiente ou stdin para segredos. `--api-key` inline é recusado pelo setup; `--api-key-stdin`, `--stdin-config` e `--native-token-stdin` não podem compartilhar uma execução. Nunca coloque segredos em comandos salvos no histórico.
 
+O destino do store pessoal também deve ficar fora do repositório. Se `XDG_CONFIG_HOME` resolver para uma pasta dentro do root, o setup recusa a conexão antes de acessar a rede ou gravar credenciais.
+
 Um pull exige manifesto existente com filtros, `--tag`, `--workflow-id` ou `--name-regex`. Para selecionar todo o universo do projeto/pasta, use `--allow-all-scope` explicitamente. O setup não amplia um escopo vazio silenciosamente.
+
+Em um profile já configurado, o setup preserva pasta, recursividade e filtro de arquivados do mesmo projeto. No assistente, escolher `todas` remove explicitamente o filtro de pasta; escolher `nova:NOME` substitui a seleção anterior pela pasta criada.
 
 ```bash
 # Exibe plano remoto e prepara arquivos locais; sem autorização não cria/puxa.
@@ -68,6 +72,8 @@ O pull usa os helpers de planejamento/sync por IDs, exporta sem `pinData`/`stati
 Ctrl+C preserva arquivos, credenciais já salvas e registros de clientes concluídos. Execute novamente no mesmo root/profile, sem `--force`. As escolhas públicas ficam em `.n8n-agent/state/setup/<hash-do-profile>.json`, ignorado pelo Git. O journal contém intenção antes das mutações, status e IDs confirmados; não contém chaves ou tokens.
 
 Uma criação com resposta incerta, parcial ou interrompida não é repetida automaticamente. Confira o recurso no n8n e informe `--remote-project-id`/`--remote-folder-id` do recurso existente para prosseguir. Não apague o journal para tentar novamente sem verificar o estado remoto. Uma criação confirmada é reutilizada na retomada. Autorizações permanecem válidas para a mesma intenção; alterações no plano exigem nova autorização.
+
+O journal vincula IDs e autorizações ao host REST normalizado e a um fingerprint não reversível da credencial. Trocar host ou chave exige outro profile, inclusive na rotação da chave: o setup não presume que credenciais diferentes representam a mesma conta. A recusa preserva o segredo anterior no store.
 
 Um lock não bloqueante por root/profile impede duas execuções simultâneas de repetirem o mesmo POST. Uma segunda execução recebe instrução para aguardar e retomar. O adapter usa `fcntl` em POSIX e `msvcrt` no Windows; Windows tem teste do adapter simulado, sem validação em máquina Windows nesta entrega.
 

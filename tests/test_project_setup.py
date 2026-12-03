@@ -445,3 +445,49 @@ def test_unadvertised_create_does_not_poison_journal_as_unknown(sandbox, api, mo
         run(connected(sandbox, new_folder="Chosen", apply_remote=True))
     assert "create_folder" not in journal(sandbox)["steps"]
     assert not any(method == "POST" for method, *_ in api.calls)
+
+
+@pytest.mark.parametrize("replacement", [{"host": "https://other.test"}, {"api_key": "different-account-key"}])
+def test_remote_journal_cannot_reuse_ids_or_authorization_on_another_connection(sandbox, api, replacement):
+    run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+    previous_secret = resolve_project_credentials(sandbox)
+    with pytest.raises(setup.SetupError, match="conexão REST difere"):
+        run({"root": sandbox, "new_folder": "Another", "remote_folder_id": None, **replacement})
+    assert sum(method == "POST" for method, *_ in api.calls) == 1
+    assert resolve_project_credentials(sandbox) == previous_secret
+    assert "different-account-key" not in json.dumps(journal(sandbox))
+
+
+def test_existing_profile_folder_scope_is_preserved_during_setup(sandbox, api):
+    run(connected(sandbox, remote_folder_id="f1"))
+    config_path = sandbox / "n8n-agent.json"
+    config = json.loads(config_path.read_text())
+    config["profiles"]["default"]["remote"].update(recursive=False, archived="only")
+    config_path.write_text(json.dumps(config))
+    # A preexisting repository may have no setup journal (e.g. scope configured manually).
+    next((sandbox / ".n8n-agent/state/setup").glob("*.json")).unlink()
+    result = run({"root": sandbox, "local_only": False, "bootstrap": "pull", "tags": ["safe"]})
+    assert result["status"] == "awaiting_authorization"
+    assert result["plan"]["remote"][0]["folder_id"] == "f1"
+    run({"root": sandbox, "apply_remote": True})
+    assert json.loads(config_path.read_text())["profiles"]["default"]["remote"] == config["profiles"]["default"]["remote"]
+
+
+def test_personal_credential_store_must_remain_outside_repository(sandbox, api, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(sandbox / "config"))
+    with pytest.raises(setup.SetupError, match="store pessoal.*fora do root"):
+        run(connected(sandbox))
+    assert not (sandbox / "config/n8n-agent/credentials.json").exists()
+    assert not api.calls
+
+
+@pytest.mark.parametrize(("selection", "folder_id"), [("todas", None), ("nova:Chosen", "fnew")])
+def test_interactive_folder_choice_can_replace_previous_filter(sandbox, api, selection, folder_id):
+    run(connected(sandbox, remote_folder_id="f1"))
+    result = run({"root": sandbox, "apply_remote": True}, interactive=True,
+                 prompt=lambda label: selection if label.startswith("Pasta:") else "")
+    assert result["status"] == "prepared"
+    assert json.loads((sandbox / "n8n-agent.json").read_text())["profiles"]["default"]["remote"]["folderId"] == folder_id
+    assert run({"root": sandbox})["status"] == "prepared"
+    assert json.loads((sandbox / "n8n-agent.json").read_text())["profiles"]["default"]["remote"]["folderId"] == folder_id
+    assert sum(method == "POST" for method, *_ in api.calls) == (1 if folder_id else 0)

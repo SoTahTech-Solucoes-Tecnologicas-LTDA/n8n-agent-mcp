@@ -26,7 +26,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import load_cloud_scope, write_cloud_scope
-from common.project_config import active_profile, ensure_inside_root, find_project_config, load_project_config, resolve_project_credentials, set_project_credentials
+from common.project_config import active_profile, ensure_inside_root, find_project_config, load_project_config, resolve_project_credentials, secret_store_path, set_project_credentials
 from common.project_mode import is_local_only, write_mode
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -277,6 +277,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             client = None
             report = None
             if not local:
+                if secret_store_path().resolve().is_relative_to(root.resolve()):
+                    raise SetupError("O store pessoal precisa ficar fora do root; ajuste XDG_CONFIG_HOME antes de conectar.")
                 host = options.get("host") or credentials.get("host")
                 if host:
                     host = normalize_host(str(host))
@@ -295,6 +297,11 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     client.get("/workflows", params={"limit": 1, "excludePinnedData": "true"})
                 except Exception:
                     raise SetupError("Teste REST falhou; confira host, API key e scopes. Conteúdo da resposta omitido.") from None
+                identity = hashlib.sha256(json.dumps([host, str(key)]).encode()).hexdigest()
+                if state.get("remote_identity") not in {None, identity}:
+                    raise SetupError("A conexão REST difere do journal; use outro profile para outro host/credencial. IDs e autorizações anteriores não serão reutilizados.")
+                state["remote_identity"] = identity
+                _save(journal_path, state)
                 _step(journal_path, state, "credentials", "intent")
                 set_project_credentials(root, profile=profile, host=host, api_key=str(key))
                 _step(journal_path, state, "credentials", "done")
@@ -313,6 +320,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         else:
                             options["remote_project_id"] = selected
                 project = options.get("remote_project_id") or profile_data.get("remote", {}).get("projectId")
+                existing_remote = profile_data.get("remote", {})
+                if "remote_folder_id" not in options and not options.get("new_folder") and not options.get("new_project") and project == existing_remote.get("projectId"):
+                    options["remote_folder_id"] = existing_remote.get("folderId")
                 if options.get("new_project") and not project:
                     # All creates share the final explicit plan/authorization below.
                     pass
@@ -336,6 +346,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         selection = _ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(options.get("remote_folder_id") or "todas"))
                         if selection.startswith("nova:"):
                             options["new_folder"] = selection[5:]
+                            options["remote_folder_id"] = None
+                        elif selection == "todas":
+                            options["remote_folder_id"] = None
                         elif selection != "todas":
                             options["remote_folder_id"] = resource_id(selection, label="folderId")
                     folder_id = options.get("remote_folder_id")
@@ -357,7 +370,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                             raise SetupError("ID informado não permitiu confirmar pastas; confira scopes e ID real.")
                 if options.get("bootstrap") not in {None, "empty", "pull"}:
                     raise SetupError("bootstrap exige empty ou pull.")
-                state["choices"].update({key: options[key] for key in ("bootstrap", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope") if options.get(key) is not None})
+                state["choices"].update({key: options[key] for key in ("bootstrap", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope") if key in options and (options[key] is not None or key == "remote_folder_id")})
                 _save(journal_path, state)
                 plan = _public_plan(options, root, profile, local)
                 result["plan"] = plan
@@ -409,7 +422,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 result["resolved_project_id"] = project if project != "personal" else None
                 if project == "personal":
                     result["pending"].append("ID real pessoal não comprovado; informe --remote-project-id antes de filtrar/puxar workflows.")
-                selectors = {"projectId": project, "folderId": options.get("remote_folder_id"), "recursive": options.get("recursive", True), "archived": options.get("archived", "exclude")}
+                prior_selectors = existing_remote if project == existing_remote.get("projectId") else {}
+                selectors = {"projectId": project, "folderId": options.get("remote_folder_id"), "recursive": options.get("recursive", prior_selectors.get("recursive", True)), "archived": options.get("archived", prior_selectors.get("archived", "exclude"))}
                 raw = json.loads(path.read_text())
                 raw.setdefault("profiles", {}).setdefault(profile, {})["remote"] = selectors
                 _step(journal_path, state, "scope", "intent")
