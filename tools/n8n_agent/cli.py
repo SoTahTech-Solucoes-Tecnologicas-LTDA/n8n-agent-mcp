@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 COMMANDS = {
     ("mcp",): "n8n_agent.mcp_launcher",
+    ("nodes",): "n8n_nodes.cli",
     ("doctor",): "n8n_project.doctor",
     ("project", "doctor"): "n8n_project.doctor",
     ("project", "register"): "n8n_project.registration",
@@ -62,6 +63,7 @@ HELP = """n8n-agent
 
 Usage:
   n8n-agent mcp
+  n8n-agent nodes <list|search|describe|scaffold|options> [...]
   n8n-agent doctor [--online] [--native] [--root ...]
   n8n-agent project init [...]
   n8n-agent project register --client <codex|claude|gemini|copilot> --scope <project|user> [--apply]
@@ -80,6 +82,7 @@ Install globally:
 
 MCP command for agents:
   n8n-agent mcp
+  n8n-agent nodes <list|search|describe|scaffold|options> [...]
   n8n-agent doctor [--online] [--native] [--root ...]
 """
 
