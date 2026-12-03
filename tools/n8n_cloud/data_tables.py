@@ -57,7 +57,7 @@ def _columns(columns: Any) -> list[dict[str, str]]:
         if not isinstance(column, dict) or set(column) != {"name", "type"}:
             raise DataTableError("Coluna de criação aceita apenas name/type, sem IDs ou metadados.")
         name = _name(column["name"], column=True)
-        if column["type"] not in TYPES:
+        if not isinstance(column["type"], str) or column["type"] not in TYPES:
             raise DataTableError("Tipo de coluna deve ser string, number, boolean ou date.")
         if name in seen:
             raise DataTableError("Nomes de colunas repetidos.")
@@ -80,7 +80,9 @@ def versionable_schema(table: dict[str, Any]) -> dict[str, Any]:
     """Only editable structure in source order; no project binding, IDs, dates or rows."""
     if not isinstance(table, dict) or not isinstance(table.get("columns"), list):
         raise DataTableError("Resposta de tabela sem columns; schema não exportado.", code="invalid_response")
-    columns = sorted(table["columns"], key=lambda column: column.get("index", 0) if isinstance(column, dict) else 0)
+    if any(not isinstance(column, dict) or not isinstance(column.get("index", 0), int) for column in table["columns"]):
+        raise DataTableError("Resposta contém índice de coluna inválido.", code="invalid_response")
+    columns = sorted(table["columns"], key=lambda column: column.get("index", 0))
     safe_columns = [{"name": column.get("name"), "type": column.get("type")} for column in columns if isinstance(column, dict)]
     if len(safe_columns) != len(columns):
         raise DataTableError("Resposta contém coluna inválida; schema não exportado.", code="invalid_response")
@@ -88,11 +90,26 @@ def versionable_schema(table: dict[str, Any]) -> dict[str, Any]:
 
 
 def table_dependencies(client: Any, table_id: str, *, params: dict[str, Any] | None = None, max_pages: int = 1000) -> dict[str, Any]:
-    return collect_pages(client, f"/data-tables/{quote(table_id, safe='')}/dependencies", params=params, max_pages=max_pages)
+    inaccessible: list[int | None] = []
+    class DependencyPages:
+        def get(self, endpoint, **kwargs):
+            response = client.get(endpoint, **kwargs)
+            count = response.get("inaccessibleCount") if isinstance(response, dict) else None
+            inaccessible.append(count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None)
+            return response
+    result = collect_pages(DependencyPages(), f"/data-tables/{quote(table_id, safe='')}/dependencies", params=params, max_pages=max_pages)
+    result["accessible_complete"] = result["complete"]
+    known = bool(inaccessible) and all(count is not None for count in inaccessible)
+    result["inaccessibleCount"] = max(inaccessible) if known else None
+    if not known or result["inaccessibleCount"]:
+        result["complete"] = False
+        if result["accessible_complete"]:
+            result["pagination"]["reason"] = "inaccessible_dependencies" if known else "missing_access_metadata"
+    return result
 
 
 def validate_filter(value: Any, *, mutation: bool = False, legacy: bool = False) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) - {"type", "filters"} or value.get("type", "and") not in {"and", "or"} or not isinstance(value.get("filters", []), list):
+    if not isinstance(value, dict) or set(value) - {"type", "filters"} or (not isinstance(value.get("type", "and"), str) or value.get("type", "and") not in {"and", "or"}) or not isinstance(value.get("filters", []), list):
         raise DataTableError("Filtro requer type and/or e lista filters.")
     records = value.get("filters", [])
     if mutation and not records:
@@ -105,7 +122,7 @@ def validate_filter(value: Any, *, mutation: bool = False, legacy: bool = False)
         if not isinstance(record, dict) or set(record) - {"columnName", "condition", "value"} or "value" not in record:
             raise DataTableError("Cada filtro requer columnName, condition e value primitivo/null.")
         condition = record.get("condition", "eq")
-        if condition not in conditions or not _primitive(record["value"]):
+        if not isinstance(condition, str) or condition not in conditions or not _primitive(record["value"]):
             raise DataTableError("Condição/valor de filtro incompatível com esta operação.")
         result.append({"columnName": _name(record.get("columnName"), column=True, system=True), "condition": condition, "value": record["value"]})
     return {"type": value.get("type", "and"), "filters": result}
@@ -120,7 +137,8 @@ def _row_data(data: Any, *, schema: dict[str, Any] | None = None) -> dict[str, A
         raise DataTableError("Dados de linha requerem objeto não vazio.")
     columns = {column["name"]: column["type"] for column in _columns(schema["columns"])} if schema else None
     for name, value in data.items():
-        _name(name, column=True)
+        if _name(name, column=True) != name:
+            raise DataTableError("Nome de campo não pode conter espaços externos.")
         if not _primitive(value):
             raise DataTableError("Valores de linha devem ser string, number finito, boolean, data ISO ou null.")
         if columns is None:
@@ -195,8 +213,29 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _plan(args: argparse.Namespace, root: Path) -> dict[str, Any]:
+    applicable = (
+        (args.search is not None, {"rows"}, "search"),
+        (args.sort_by is not None, {"list", "rows"}, "sort-by"),
+        (args.project_id is not None, {"create"}, "project-id"),
+        (args.column_id is not None, {"column-update", "column-delete"}, "column-id"),
+        (args.index is not None, {"column-create", "column-update"}, "index"),
+        (args.name is not None, {"create", "rename", "column-create", "column-update"}, "name"),
+        (args.columns_json is not None, {"create"}, "columns-json"),
+        (args.cursor is not None, {"list", "rows", "dependencies"}, "cursor"),
+        (args.data_file is not None or args.data_stdin or args.data_env is not None, {"rows-insert", "rows-update", "rows-upsert"}, "dados"),
+        (args.schema_file is not None, {"create", "rows-insert", "rows-update", "rows-upsert"}, "schema-file"),
+        (args.return_type != "count", {"rows-insert"}, "return-type"),
+    )
+    for supplied, actions, option in applicable:
+        if supplied and args.action not in actions:
+            raise DataTableError(f"Opção {option} não se aplica a esta ação; nenhum parâmetro é ignorado silenciosamente.")
     if args.max_results < 0 or not 1 <= args.limit <= 250 or args.max_pages < 1 or (args.index is not None and args.index < 0):
         raise DataTableError("max-results/index não negativos; limit entre 1 e 250; max-pages positivo.")
+    if args.action in {"list", "create"} and args.table_id:
+        raise DataTableError("List/create não recebem table-id.")
+    for identifier in (args.table_id, args.column_id):
+        if identifier is not None and not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
+            raise DataTableError("ID inválido; use identificador simples do recurso.")
     if args.action not in {"list", "create"} and not args.table_id:
         raise DataTableError("Esta operação requer --table-id.")
     if args.action in {"column-update", "column-delete"} and not args.column_id:
@@ -318,22 +357,46 @@ def _plan(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     return {"method": method, "endpoint": endpoint, "params": params, "body": body, "remote_preview": remote_preview, "validation": "column_schema" if schema else "dto"}
 
 
+def _public_metadata(value: Any, *, column: bool = False, dependency: bool = False) -> Any:
+    if not isinstance(value, dict):
+        return None
+    allowed = {"id", "name", "type", "projectId"} if dependency else ({"id", "name", "type", "index", "createdAt", "updatedAt", "dataTableId"} if column else {"id", "name", "projectId", "createdAt", "updatedAt", "sizeBytes"})
+    result = {key: item for key, item in value.items() if key in allowed and isinstance(item, (str, int, float, bool))}
+    if not column and not dependency and isinstance(value.get("columns"), list):
+        result["columns"] = [_public_metadata(item, column=True) for item in value["columns"] if isinstance(item, dict)]
+    return result
+
+
 def _presentation(response: Any, args: argparse.Namespace) -> dict[str, Any]:
     operational = args.action.startswith("rows")
+    metadata = lambda value: _public_metadata(value, column=args.action.startswith("column"), dependency=args.action == "dependencies")
     if isinstance(response, list):
         items = response
-        if operational and not args.include_data:
-            return {"count": len(items), "data_omitted": True}
-        return {"data": items[:args.max_results], "count": len(items), "shown": len(items[:args.max_results]), "truncated": len(items) > args.max_results}
-    if operational and isinstance(response, dict) and isinstance(response.get("data"), list):
-        items = response["data"]
-        if not args.include_data:
-            return {**{key: value for key, value in response.items() if key in {"collected", "complete", "nextCursor", "pagination"}}, "count": len(items), "data_omitted": True}
+        counts = {"count": len(items)}
+        if args.action in PREVIEW_ACTIONS and (args.preview or not args.write):
+            counts = {"preview_entries": len(items), "before_count": sum(isinstance(item, dict) and item.get("dryRunState") == "before" for item in items), "after_count": sum(isinstance(item, dict) and item.get("dryRunState") == "after" for item in items)}
+        if args.action == "rows-insert" and args.return_type == "id":
+            items = [{"id": item["id"]} for item in items if isinstance(item, dict) and isinstance(item.get("id"), int)]
+        elif operational and not args.include_data:
+            return {**counts, "data_omitted": True}
+        elif not operational:
+            items = [metadata(item) for item in items if isinstance(item, dict)]
+        return {"data": items[:args.max_results], **counts, "shown": len(items[:args.max_results]), "truncated": len(items) > args.max_results}
     if isinstance(response, dict) and isinstance(response.get("data"), list):
-        return {**response, "data": response["data"][:args.max_results], "shown": len(response["data"][:args.max_results]), "truncated": len(response["data"]) > args.max_results}
-    if operational and isinstance(response, dict):
-        return {key: value for key, value in response.items() if key in {"success", "insertedRows", "deletedCount"}}
-    return {"result": response}
+        items = response["data"]
+        collected_metadata = {key: value for key, value in response.items() if key in {"collected", "complete", "nextCursor", "pagination", "accessible_complete", "inaccessibleCount"}}
+        if operational and not args.include_data:
+            return {**collected_metadata, "count": len(items), "data_omitted": True}
+        if not operational:
+            items = [metadata(item) for item in items if isinstance(item, dict)]
+        return {**collected_metadata, "data": items[:args.max_results], "shown": len(items[:args.max_results]), "truncated": len(items) > args.max_results}
+    if operational:
+        if isinstance(response, dict):
+            return {key: value for key, value in response.items() if key in {"success", "insertedRows", "deletedCount"} and isinstance(value, (bool, int))}
+        if isinstance(response, (bool, int)) or response is None:
+            return {"result": response}
+        return {"data_omitted": True, "unrecognized_shape": True}
+    return {"result": metadata(response)}
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
@@ -350,6 +413,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
         raise DataTableError("Operação não anunciada para esta conexão; confira suporte/scopes/projeto. Nenhuma escrita enviada.", code="not_advertised")
     mode = "remote_preview" if plan["remote_preview"] else ("read" if args.action in READ_ACTIONS else "write")
     base: dict[str, Any] = {"operation": args.action, "ok": True, "mode": mode, "network": True, "write": mode == "write", "capability": capability, "validation": plan["validation"]}
+    base.update({key: value for key, value in (("table_id", args.table_id), ("column_id", args.column_id)) if value is not None})
+    if args.action == "create":
+        base["requested_table_name"] = plan["body"]["name"]
     try:
         if args.action in {"list", "rows", "dependencies"}:
             if args.action == "dependencies":
@@ -398,6 +464,11 @@ def main() -> None:
         payload = {"operation": args.action, "ok": False, "mode": "not_sent", "error": {"code": exc.code, "message": str(exc)}}
     except KeyboardInterrupt:
         payload = {"operation": args.action, "ok": False, "mode": "not_sent", "error": {"code": "cancelled", "message": "Cancelado antes da operação."}}
+    if args.action == "schema-export" and args.output and payload["ok"] and not args.dry_run:
+        # Export is itself a create-compatible JSON document, not a response wrapper.
+        args.format = "json"
+        emit_result(args, payload["schema"], lambda schema: json.dumps(schema, ensure_ascii=False, indent=2))
+        return
     # dry-run is local and cannot create --output files.
     if args.dry_run and args.output:
         args.output = None
