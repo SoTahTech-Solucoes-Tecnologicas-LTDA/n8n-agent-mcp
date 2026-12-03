@@ -394,6 +394,7 @@ def _cloud_credentials(args: Json) -> str:
 
 def _cloud_tags(args: Json) -> str:
     cmd: list[str] = []
+    _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     action = args.get("action", "list")
@@ -465,6 +466,8 @@ def _cloud_pull(args: Json) -> str:
 
 def _cloud_write(args: Json, operation: str) -> str:
     cmd: list[str] = []
+    if operation == "publish":
+        _remote_options(cmd, args)
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     if operation in {"push", "create"}:
@@ -1033,6 +1036,10 @@ TOOLS: dict[str, ToolDef] = {
                 "name": _str("Nome para criação, até 24 caracteres no contrato conservador."),
                 "names": _array("Nomes para associação; substitui todas as tags do workflow."),
                 "workflow_id": _str("ID remoto para apply/clear."),
+                "remote_project_id": _str("ID remoto do projeto de origem para apply/clear."),
+                "remote_folder_id": _str("ID da pasta de origem; 0 raiz."),
+                "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                "archived": _str("Política de arquivados de origem.", enum=["exclude", "include", "only"]),
                 "profile": _str("Perfil do projeto."),
                 "allow_cloud": _bool("Override local-only somente a pedido explícito."),
                 "max_results": _int("Máximo exibido; coleta percorre todas as páginas.", default=10),
@@ -1124,6 +1131,9 @@ TOOLS: dict[str, ToolDef] = {
     "n8n_cloud_publish": ToolDef(
         "n8n_cloud_publish", "Publica versão deliberadamente ou despublica com unpublish=true; não executa webhook para testar prontidão.",
         _schema({"workflow_id": _str("ID remoto."), "profile": _str("Perfil da conexão."), "version_id": _str("Versão selecionada quando suportada."),
+                 "remote_project_id": _str("ID remoto do projeto de origem."), "remote_folder_id": _str("ID da pasta de origem; 0 raiz."),
+                 "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
+                 "archived": _str("Política de arquivados de origem.", enum=["exclude", "include", "only"]),
                  "unpublish": _bool("Despublica explicitamente."), "allow_cloud": _bool("Override local-only somente por pedido explícito."),
                  "format": _common_format()}, required=["workflow_id"]),
         lambda args: _cloud_write(args, "publish"),

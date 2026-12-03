@@ -54,6 +54,7 @@ fora do checkout.
 | --- | --- |
 | Discovery, schema público, paginação | `test_capabilities_pagination.py`: descoberta incompleta, estados HTTP, cache isolado, cursor/skip e truncamento |
 | Workflow read/write, save/publicação | `test_workflow_write_contracts.py`: GET não ecoado no PUT, settings, null, draft, erro parcial e reconciliação sem retry de mutação |
+| Seleção da origem em publicação/tags | `test_publication_scope.py`: bloqueio por projeto/pasta/arquivamento antes de qualquer mutação, catálogo→GET e identidade divergentes, profiles/overrides CLI/MCP, list-active completo, reconciliação sem retry, push parcialmente salvo e create com destino explícito fora da origem |
 | Hash/diff | `test_canonical_diff_regressions.py`: projeção versionável e contêineres vazios |
 | Export versionável e identidade de sync | `test_export_safety.py`: bloqueio de segredos inline reconhecidos antes de arquivo/estado/output, preflight de bulk/remote-tree e recusa de mapeamento pertencente a outro profile/conexão |
 | Tags | `test_cloud_tags.py`: payloads, relações, renderização, paginação e limite |

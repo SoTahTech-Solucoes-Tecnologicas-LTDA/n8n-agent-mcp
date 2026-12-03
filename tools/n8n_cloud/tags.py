@@ -14,7 +14,9 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.api import Conflict, N8nApiError
 from common.cli import add_common_output_args, emit_result
 from common.pagination import collect_pages
+from common.remote_scope import add_remote_args, selected_workflow_context, validate_selected_detail
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, response_items
+from n8n_local._shared import project_root
 
 
 # Conservative contract verified on n8n 2.50.6. Do not infer this from API info.version.
@@ -26,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gerencia tags n8n. Apply substitui todas as associações.")
     add_common_output_args(parser)
     add_cloud_args(parser)
+    add_remote_args(parser)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--create")
@@ -128,6 +131,14 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             return {"operation": "create", "ok": True, "created": tag, "state": "confirmed"}
         except (*REMOTE_FAILURES, ValueError) as exc:
             return {"operation": "create", "ok": False, "created": None, "state": "unknown", "error": _error(exc, operation="create")}
+    # Check the workflow before creating missing tags as well as before the
+    # association write: a rejected source must leave no accessory mutations.
+    selection = selected_workflow_context(client, project_root(args), workflow_id, profile=args.profile, args=args)
+    if selection is not None:
+        current = client.get(f"/workflows/{quote(workflow_id, safe='')}")
+        if not isinstance(current, dict) or str(current.get("id")) != str(workflow_id):
+            raise ValueError("Workflow read did not confirm tag association source; no mutation attempted.")
+        validate_selected_detail(current, selection)
     endpoint = f"/workflows/{quote(workflow_id, safe='')}/tags"
     payload: dict[str, object] = {
         "operation": "clear" if args.clear is not None else "apply", "workflow": workflow_id,

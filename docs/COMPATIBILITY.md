@@ -29,12 +29,14 @@ prova de que a instalação não suporta o recurso. Falhas de descoberta permane
 distintas de endpoint não anunciado e de ausência de credenciais. Veja
 [API_CAPABILITIES.md](API_CAPABILITIES.md) e [DOCTOR.md](DOCTOR.md).
 
-`profiles.<profile>.remote` restringe o workflow **de origem** em push e nas
-operações dedicadas rename/move/archive/unarchive/duplicate/transfer. O catálogo
+`profiles.<profile>.remote` restringe o workflow **de origem** em push, publish,
+activate, tags apply/clear e nas operações dedicadas
+rename/move/archive/unarchive/duplicate/transfer. O catálogo
 selecionado deve conter o ID e o GET seguinte é revalidado antes da escrita;
 um registro antigo de sync e `push --force` não ampliam essa seleção. Para
 desarquivar, selecione explicitamente `--archived include` ou `--archived only`,
-ou configure `remote.archived` no profile. A família `cloud workflow` aceita
+ou configure `remote.archived` no profile. As famílias `cloud workflow`,
+`cloud publish`, `cloud activate` e `cloud tags` aceitam
 `--remote-project-id`, `--remote-folder-id`, `--recursive`/`--no-recursive` e
 `--archived` para a origem; no MCP, os campos equivalentes são
 `remote_project_id`, `remote_folder_id`, `recursive` e `archived`. Destinos
@@ -50,6 +52,12 @@ n8n-agent cloud workflow transfer WORKFLOW_ID --remote-project-id SOURCE_PROJECT
 
 `--project-id` é destino; não substitui o seletor `--remote-project-id` da origem.
 As operações não aplicam override de archive implicitamente pelo nome da ação.
+`activate --list-active` usa a mesma seleção de origem e exige catálogo completo.
+Em tags apply/clear, a origem é validada antes de criar tags ausentes ou substituir
+associações. A publicação separada de `push --activate-after` revalida a origem;
+se ela sair da seleção após save, o resultado preserva o rascunho salvo e relata
+publicação não tentada como parcial. `create --activate-after` continua publicando
+somente o novo ID confirmado no destino explícito, mesmo fora da seleção de origem.
 
 ## Artefatos e clientes
 

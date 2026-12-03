@@ -118,9 +118,10 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         result["error"] = mutation_error
     if getattr(args, "activate_after", False) and save_state == "saved" and not mutation_error:
         try:
-            published = publication(client, str(workflow_id), publish=True, contract=contract)
+            published = publication(client, str(workflow_id), publish=True, contract=contract,
+                                    root=root, profile=profile, source_args=args)
             published.pop("observed", None)
-        except ValueError as exc:
+        except (ValueError, N8nApiError, PermissionError, TimeoutError, OSError) as exc:
             published = {"publication_confirmed": False, "state": "not_attempted", "error": str(exc)}
         result.update(publish_result=published, activated=published["publication_confirmed"],
                       partial=bool(not published["publication_confirmed"] or published.get("error")), deprecation="--activate-after is deprecated; use cloud publish explicitly.")

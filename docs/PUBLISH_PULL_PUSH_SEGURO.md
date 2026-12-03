@@ -39,6 +39,21 @@ n8n-agent cloud publish <workflow-id> --unpublish --profile prod
 
 O cliente usa `/publish` e `/unpublish` quando anunciados; usa `/activate` e `/deactivate` como fallback público para uma ação explícita. Selecionar versão exige `versionId` no schema anunciado. `cloud activate --workflow <id> --on/--off` continua disponível com a mesma implementação e reconciliação. `--activate-after` em push/create está depreciado: significa salvar e depois tentar uma publicação explícita, com resultado parcial se a segunda etapa falhar. Prefira comandos separados.
 
+Publish/unpublish e activate respeitam a seleção de origem de
+`profiles.<profile>.remote`. Antes da mutação, o catálogo selecionado deve conter
+o ID e o GET seguinte deve confirmar identidade, projeto, pasta e arquivamento.
+As duas CLIs aceitam `--remote-project-id`, `--remote-folder-id`,
+`--recursive`/`--no-recursive` e `--archived`; no MCP publish, os campos são
+`remote_project_id`, `remote_folder_id`, `recursive` e `archived`. A seleção de
+arquivados nunca é ampliada implicitamente. `activate --list-active` também usa
+essa seleção e exige catálogo completo.
+
+Push com `--activate-after` revalida a origem antes da publicação separada. Se
+o workflow sair da seleção após save, `pushed=true` preserva o resultado confirmado
+e `partial=true` informa que a publicação não foi tentada. Create com
+`--activate-after` publica somente o novo ID cuja criação foi reconciliada; o
+destino explícito pode ficar fora da seleção de origem do profile.
+
 Status e diff informam `draft_version_id`, `published_version_id` e `has_unpublished_changes`. Uma resposta HTTP 2xx não prova que triggers/webhooks estão prontos. `readiness` é `unknown` quando o servidor não informa o estado do serviço de publicação; se `publicationStatus` estiver disponível, o cliente apresenta seu estado e contagens de triggers ativados/falhos, sem ecoar mensagens arbitrárias de erro. Nenhum webhook é executado automaticamente para testar prontidão.
 
 As ferramentas MCP `n8n_cloud_push`, `n8n_cloud_create` e `n8n_cloud_publish` usam os mesmos comandos e garantias. `n8n_cloud_publish` recebe `unpublish=true` para despublicar. Local-only continua bloqueando rede antes de discovery ou write; `allow_cloud` só deve ser usado a pedido explícito do usuário.

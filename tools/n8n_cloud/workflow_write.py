@@ -8,6 +8,7 @@ from typing import Any
 
 from common.api import N8nApiError
 from common.capabilities import capability_state, discover_capabilities, request_schema
+from common.remote_scope import selected_workflow_context, validate_selected_detail
 from common.workflow_model import publication_status, workflow_hash
 
 
@@ -63,7 +64,14 @@ def discover_write_contract(client: Any, *, root: Any = None, profile: str | Non
 
 
 def publication(client: Any, workflow_id: str, *, publish: bool, version_id: str | None = None,
-                contract: dict[str, Any] | None = None, root: Any = None, profile: str | None = None) -> dict[str, Any]:
+                contract: dict[str, Any] | None = None, root: Any = None, profile: str | None = None,
+                source_args: Any = None) -> dict[str, Any]:
+    if root is not None:
+        selection = selected_workflow_context(client, root, workflow_id, profile=profile, args=source_args)
+        current = client.get(f"/workflows/{workflow_id}")
+        if not isinstance(current, dict) or str(current.get("id")) != str(workflow_id):
+            raise ValueError("Workflow read did not confirm publication source; no mutation attempted.")
+        validate_selected_detail(current, selection)
     contract = contract or discover_write_contract(client, root=root, profile=profile)
     report = contract["report"]
     action, legacy = ("publish", "activate") if publish else ("unpublish", "deactivate")

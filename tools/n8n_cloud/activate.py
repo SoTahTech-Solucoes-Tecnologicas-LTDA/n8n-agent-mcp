@@ -36,15 +36,17 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.remote_scope import add_remote_args, fetch_selected_workflows
 from n8n_cloud.workflow_write import publication
 from n8n_local._shared import project_root
-from n8n_cloud._shared import add_cloud_args, build_client, fetch_all_workflows, handle_cloud_error, workflow_light_record
+from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, workflow_light_record
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ativa/desativa workflows remotos.")
     add_common_output_args(parser)
     add_cloud_args(parser)
+    add_remote_args(parser)
     parser.add_argument("--workflow")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--on", action="store_true")
@@ -56,14 +58,16 @@ def build_parser() -> argparse.ArgumentParser:
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     client = build_client(args)
     if args.list_active:
-        records = [workflow_light_record(item) for item in fetch_all_workflows(client) if item.get("active")]
-        payload = {"mode": "list_active", "active": records[: args.max_results], "total": len(records)}
+        catalog = fetch_selected_workflows(client, project_root(args), profile=args.profile, args=args)
+        records = [workflow_light_record(item) for item in catalog["data"] if item.get("active")]
+        payload = {"mode": "list_active", "active": records[: args.max_results], "total": len(records),
+                   "selectors": catalog["selectors"], "pagination": catalog["pagination"]}
         if not records:
             payload["message"] = "nenhum workflow ativo encontrado"
         return payload
     if not args.workflow:
         raise SystemExit("Informe --workflow para --on/--off.")
-    result = publication(client, args.workflow, publish=args.on, root=project_root(args), profile=args.profile)
+    result = publication(client, args.workflow, publish=args.on, root=project_root(args), profile=args.profile, source_args=args)
     result.pop("observed", None)
     return {"workflow": args.workflow, "active": result.get("publication", {}).get("published"), **result}
 
