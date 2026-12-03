@@ -81,7 +81,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     if not args.scope:
         remote_full = client.get(f"/workflows/{args.workflow_id}")
         remote = clean_workflow_payload(remote_full)
-        local_path = resolve_local_for_id(root, args.workflow_id, against=args.against)
+        local_path = resolve_local_for_id(root, args.workflow_id, against=args.against, profile=getattr(args, "profile", None))
         local = clean_workflow_payload(preserve_omitted_operational(read_workflow_json(local_path), remote))
         return {
             "workflow_id": args.workflow_id,

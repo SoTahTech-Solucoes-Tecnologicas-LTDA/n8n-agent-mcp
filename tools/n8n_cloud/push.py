@@ -40,8 +40,8 @@ from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import update_workflow_dto, workflow_hash, publication_status
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
-from n8n_cloud._shared import add_cloud_args, build_client, clean_workflow_payload, handle_cloud_error, validate_before_push
-from n8n_local._shared import canonical_hash, project_root, read_workflow_json, resolve_workflow_file, structural_diff_data
+from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
+from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,8 +110,11 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     if mutation_error:
         result["error"] = mutation_error
     if getattr(args, "activate_after", False) and save_state == "saved" and not mutation_error:
-        published = publication(client, str(workflow_id), publish=True, contract=contract)
-        published.pop("observed", None)
+        try:
+            published = publication(client, str(workflow_id), publish=True, contract=contract)
+            published.pop("observed", None)
+        except ValueError as exc:
+            published = {"publication_confirmed": False, "state": "not_attempted", "error": str(exc)}
         result.update(publish_result=published, activated=published["publication_confirmed"],
                       partial=bool(not published["publication_confirmed"] or published.get("error")), deprecation="--activate-after is deprecated; use cloud publish explicitly.")
     return result

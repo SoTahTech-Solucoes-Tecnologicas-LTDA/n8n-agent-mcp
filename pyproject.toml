@@ -8,7 +8,6 @@ dependencies = [
   "PyYAML>=6",
   "tomlkit>=0.13",
   "jsonschema>=4.23",
-  "pyyaml>=6.0",
 ]
 
 [dependency-groups]

@@ -39,8 +39,8 @@ from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import create_workflow_dto, workflow_hash
 from n8n_cloud.workflow_write import discover_write_contract, publication, reconcile_save
-from n8n_cloud._shared import add_cloud_args, build_client, clean_workflow_payload, handle_cloud_error, validate_before_push
-from n8n_local._shared import canonical_hash, project_root, read_workflow_json, resolve_workflow_file, save_workflow
+from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
+from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file, save_workflow
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cloud_args(parser)
     parser.add_argument("workflow")
     parser.add_argument("--no-validate", action="store_true")
-    parser.add_argument("--activate-after", action="store_true")
+    parser.add_argument("--activate-after", action="store_true", help="Deprecated: explicit publication after verified creation; prefer cloud publish.")
     return parser
 
 
@@ -88,8 +88,11 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     activated = False
     published = None
     if workflow_id and args.activate_after and state == "saved":
-        published = publication(client, str(workflow_id), publish=True, contract=contract)
-        published.pop("observed", None)
+        try:
+            published = publication(client, str(workflow_id), publish=True, contract=contract)
+            published.pop("observed", None)
+        except ValueError as exc:
+            published = {"publication_confirmed": False, "state": "not_attempted", "error": str(exc)}
         activated = published["publication_confirmed"]
     return {
         "file": path,
@@ -98,9 +101,10 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         "name": response.get("name") if isinstance(response, dict) else data.get("name"),
         "activated": activated,
         "state": state if workflow_id else "unknown",
-        "partial": bool(workflow_id and (state != "saved" or args.activate_after and not activated)),
+        "partial": bool(workflow_id and (state != "saved" or args.activate_after and (not activated or published and published.get("error")))),
         "publish_result": published,
         "validation": validation,
+        "deprecation": "--activate-after is deprecated; use cloud publish explicitly." if args.activate_after else None,
     }
 
 

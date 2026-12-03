@@ -82,9 +82,10 @@ class WorkflowServer:
         data = kwargs["json"]
         assert "activeVersionId" not in data and "id" not in data
         assert data["settings"] == {}
-        self.workflow.update(copy.deepcopy(data), versionId="v2")
+        next_version = "v" + str(int(self.workflow["versionId"].removeprefix("v")) + 1)
+        self.workflow.update(copy.deepcopy(data), versionId=next_version)
         if kwargs.get("params", {}).get("publishIfActive") != "false" and self.workflow.get("activeVersionId"):
-            self.workflow["activeVersionId"] = "v2"  # reproduce unsafe server default
+            self.workflow["activeVersionId"] = next_version  # reproduce unsafe server default
         if self.fail_update:
             raise self.fail_update
         return copy.deepcopy(self.workflow)
@@ -168,6 +169,11 @@ def test_full_pull_edit_diff_push_publish_sequence(project, remote, monkeypatch)
     assert "pinData" not in json.loads(path.read_text())  # write reconciliation must not pollute export
     published = publication(server, "w1", publish=True, version_id="v2", root=project, profile="test")
     assert published["publication_confirmed"] is True
+    assert server.workflow["activeVersionId"] == "v2"
+    local["name"] = "Draft v3"
+    path.write_text(json.dumps(local))
+    draft_v3 = push.collect_payload(arguments(push, project, str(path)))
+    assert draft_v3["pushed"] and server.workflow["versionId"] == "v3"
     assert server.workflow["activeVersionId"] == "v2"
     result = publication(server, "w1", publish=False, root=project, profile="test")
     assert result["publication_confirmed"] is True and server.workflow["activeVersionId"] is None
@@ -432,3 +438,49 @@ def test_api_endpoint_injection_is_rejected_before_transport(monkeypatch, endpoi
     monkeypatch.setattr(api.requests, "request", lambda *a, **kw: pytest.fail("Unsafe URL reached transport with key"))
     with pytest.raises(ValueError):
         N8nClient("https://test.invalid", "SYNTHETIC_KEY").get(endpoint)
+
+
+def test_publish_capability_failure_after_save_still_reports_partial(project, remote, monkeypatch):
+    server = WorkflowServer(remote); bind(monkeypatch, server)
+    path = pull.collect_payload(arguments(pull, project, "w1", "--path", "n8n-workflows/demo.json"))["path"]
+    monkeypatch.setattr(push, "discover_write_contract", lambda *a, **kw: {"report": {"status": "supported", "resources": {}}, "draft_parameter": True})
+    result = push.collect_payload(arguments(push, project, str(path), "--activate-after"))
+    assert result["pushed"] and result["partial"]
+    assert result["publish_result"]["state"] == "not_attempted"
+    assert server.workflow["activeVersionId"] == "v1"
+
+
+@pytest.mark.parametrize("settings", [[], ["wrong"], False, "wrong", 42])
+def test_invalid_settings_fails_clearly_before_write(remote, settings):
+    remote["settings"] = settings
+    with pytest.raises(ValueError, match="settings must be a JSON object"):
+        update_workflow_dto(remote)
+
+
+def test_local_and_cloud_text_diff_show_content_and_connection_changes():
+    from n8n_local.diff import render_text as local_text
+    from n8n_cloud.diff import render_text as cloud_text
+    difference = structural_diff_data({"name": "one", "nodes": [], "connections": {}}, {"name": "two", "nodes": [], "connections": {}})
+    local = local_text({"workflow": "demo.json", "against": "HEAD", "diff": difference})
+    cloud = cloud_text({"workflow_id": "w1", "local": "demo.json", "diff": difference})
+    assert "workflow_fields_changed: 1" in local and "connections_changed: 0" in local
+    assert "workflow_fields_changed: 1" in cloud and "connections_changed: 0" in cloud
+
+
+@pytest.mark.parametrize('folder_id', [None, 'new-folder'])
+def test_reconciliation_verifies_folder_from_get_relation_not_put_shape(remote, folder_id):
+    intended = update_workflow_dto(remote)
+    intended['parentFolderId'] = folder_id
+    observed = copy.deepcopy(remote)
+    observed['parentFolder'] = {'id': folder_id} if folder_id else None
+    observed['versionId'] = 'v2'
+    # The public update response may omit the relation; only the following GET is evidence.
+    client = SimpleNamespace(get=lambda endpoint: copy.deepcopy(observed))
+    _, state = reconcile_save(client, 'w1', intended)
+    assert state == 'saved'
+    observed['parentFolder'] = {'id': 'unexpected-folder'}
+    assert reconcile_save(client, 'w1', intended)[1] == 'different'
+    observed.pop('parentFolder')
+    assert reconcile_save(client, 'w1', intended)[1] == 'unknown'
+    observed['parentFolderId'] = folder_id
+    assert reconcile_save(client, 'w1', intended)[1] == 'saved'

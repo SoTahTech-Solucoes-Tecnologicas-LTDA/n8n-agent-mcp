@@ -136,8 +136,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
     client = build_client(args)
     if not args.scope:
-        remote = client.get(f"/workflows/{args.workflow_id}")
-        return _pull_one(args, root=root, client=client, remote=remote)
+        return _pull_one(args, root=root, client=client, remote={"id": args.workflow_id})
 
     assert_scope_is_safe_for_bulk_write(root, allow_all_scope=bool(args.allow_all_scope))
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(

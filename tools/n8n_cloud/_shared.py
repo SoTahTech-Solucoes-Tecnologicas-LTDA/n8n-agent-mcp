@@ -25,9 +25,6 @@ from n8n_local._shared import (
 )
 
 
-READ_ONLY_TOP_LEVEL = {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}
-READ_ONLY_SETTINGS = {"binaryMode"}
-
 
 def build_client(args: Any) -> N8nClient:
     root = require_project_root(project_root(args), operation=Path(sys.argv[0]).stem or "cloud")
@@ -172,14 +169,14 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None) -> Path:
+def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None, profile: str | None = None) -> Path:
     if against:
         path = Path(against)
         if not path.is_absolute():
             path = (root / path).resolve()
         if path.exists():
             return path
-    state_path = workflow_file_by_remote_id(root, workflow_id)
+    state_path = workflow_file_by_remote_id(root, workflow_id, profile)
     if state_path:
         return state_path
     for path in workflows_root(root).rglob("*.json"):

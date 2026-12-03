@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+import yaml
 from typing import Any
 
 from common.api import N8nApiError
@@ -42,7 +43,6 @@ def discover_write_contract(client: Any, *, root: Any = None, profile: str | Non
                 return contract
             spec = client.get(str(spec_url))
             if isinstance(spec, str):
-                import yaml
                 spec = yaml.safe_load(spec)
             if isinstance(spec, dict):
                 contract["spec"] = spec
@@ -57,7 +57,7 @@ def discover_write_contract(client: Any, *, root: Any = None, profile: str | Non
                             param = resolve_local_ref(spec, param)
                             if param.get("in") == "query" and param.get("name") == "publishIfActive":
                                 contract["draft_parameter"] = True
-        except (N8nApiError, PermissionError, OSError, ValueError, ImportError):
+        except (N8nApiError, PermissionError, OSError, ValueError, yaml.YAMLError):
             pass
     return contract
 
@@ -90,6 +90,9 @@ def publication(client: Any, workflow_id: str, *, publish: bool, version_id: str
               "publication_confirmed": False, "state": "unknown", "readiness": "unknown"}
     try:
         remote = client.get(f"/workflows/{workflow_id}")
+        if not isinstance(remote, dict):
+            result["reconciliation_error"] = "Malformed workflow read; publication state unknown."
+            return result
         status = publication_status(remote)
         result.update(publication=status, state="verified", observed=remote, readiness=status["readiness"])
         target_version = version_id or remote.get("versionId")
@@ -113,6 +116,8 @@ def reconcile_save(client: Any, workflow_id: str, intended: dict[str, Any]) -> t
         observed = client.get(f"/workflows/{workflow_id}")
     except (N8nApiError, PermissionError, TimeoutError, OSError):
         return None, "unknown"
+    if not isinstance(observed, dict):
+        return None, "unknown"
     comparable = preserve_omitted_operational(intended, observed)
     if "nodeGroups" not in comparable and "nodeGroups" in observed:
         comparable["nodeGroups"] = copy.deepcopy(observed["nodeGroups"])
@@ -121,10 +126,13 @@ def reconcile_save(client: Any, workflow_id: str, intended: dict[str, Any]) -> t
         expected_folder = comparable.pop("parentFolderId")
         if "parentFolder" in observed:
             actual_folder = (observed.get("parentFolder") or {}).get("id")
-            folder_matches = expected_folder == actual_folder
+        elif "parentFolderId" in observed:
+            actual_folder = observed["parentFolderId"]
         else:
             return observed, "unknown"
-    return observed, "saved" if folder_matches and workflow_hash(observed) == workflow_hash(comparable) else "different"
+        folder_matches = expected_folder == actual_folder
+    observed_content = {key: value for key, value in observed.items() if key != "parentFolderId"}
+    return observed, "saved" if folder_matches and workflow_hash(observed_content) == workflow_hash(comparable) else "different"
 
 
 def preserve_omitted_operational(data: dict[str, Any], remote: dict[str, Any]) -> dict[str, Any]:
