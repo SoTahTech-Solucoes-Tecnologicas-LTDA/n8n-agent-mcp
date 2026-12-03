@@ -38,6 +38,8 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.fs import write_json_canonical
 from common.sync_state import upsert_workflow_state
+from common.capabilities import _identity
+from common.workflow_model import workflow_hash
 from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
@@ -62,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("workflow_id", nargs="?")
     parser.add_argument("--path")
     parser.add_argument("--keep-meta", action="store_true")
+    parser.add_argument("--include-operational-data", action="store_true", help="Explicitly include pinned/static execution data; review before versioning.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--allow-external-path", action="store_true", help="Permite --path fora do root do projeto.")
     parser.add_argument("--allow-all-scope", action="store_true", help="Permite pull por escopo quando cloudScope.mode=all.")
@@ -79,6 +82,13 @@ def _pull_one(
     remote_full = client.get(f"/workflows/{workflow_id}") if workflow_id else remote
     remote = remote_full if isinstance(remote_full, dict) else remote
     payload = remote if args.keep_meta else clean_workflow_payload(remote)
+    excluded = []
+    if not getattr(args, "include_operational_data", False):
+        payload = dict(payload)
+        for field in ("pinData", "staticData"):
+            if field in payload:
+                payload.pop(field)
+                excluded.append(field)
     if args.path:
         target = resolve_project_output_path(root, args.path, allow_external=bool(args.allow_external_path))
     else:
@@ -94,13 +104,15 @@ def _pull_one(
             name=remote.get("name"),
             file=target,
             remote_updated_at=remote.get("updatedAt"),
-            remote_hash=canonical_hash(payload),
+            remote_hash=workflow_hash(remote),
+            connection_identity=_identity(client, getattr(args, "profile", None), root),
             local_hash=canonical_hash(payload),
         )
     return {
         "workflow": {"id": remote.get("id"), "name": remote.get("name")},
         "path": target,
         "written": not args.dry_run,
+        "excluded_operational_fields": excluded,
         "diff": structural_diff_data(
             before,
             payload,

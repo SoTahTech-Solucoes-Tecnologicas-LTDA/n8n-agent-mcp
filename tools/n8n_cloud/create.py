@@ -35,6 +35,10 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.sync_state import upsert_workflow_state
+from common.api import N8nApiError
+from common.capabilities import _identity, request_schema
+from common.workflow_model import create_workflow_dto, workflow_hash
+from n8n_cloud.workflow_write import discover_write_contract, publication, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, clean_workflow_payload, handle_cloud_error, validate_before_push
 from n8n_local._shared import canonical_hash, project_root, read_workflow_json, resolve_workflow_file, save_workflow
 
@@ -61,31 +65,41 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         if not validation["ok"]:
             return {"file": path, "created": False, "blocked": True, "validation": validation}
     client = build_client(args)
-    response = client.post("/workflows", json=clean_workflow_payload(data, for_create=True))
+    profile = getattr(args, "profile", None)
+    contract = discover_write_contract(client, root=root, profile=profile)
+    dto = create_workflow_dto(data, request_schema(contract["report"], "POST", "/workflows"))
+    try:
+        response = client.post("/workflows", json=dto)
+    except (N8nApiError, PermissionError, TimeoutError, OSError) as exc:
+        return {"file": path, "created": False, "id": None, "state": "unknown", "error": str(exc),
+                "diagnostic": "Creation may have persisted. No automatic retry or name-based identity inference.", "validation": validation}
+
     workflow_id = response.get("id") if isinstance(response, dict) else None
     if workflow_id:
         data["id"] = workflow_id
         save_workflow(path, data)
-        upsert_workflow_state(
-            root,
-            profile=getattr(args, "profile", None),
-            workflow_id=str(workflow_id),
-            name=response.get("name") if isinstance(response, dict) else data.get("name"),
-            file=path,
-            remote_updated_at=response.get("updatedAt") if isinstance(response, dict) else None,
-            remote_hash=canonical_hash(clean_workflow_payload(response)) if isinstance(response, dict) else None,
-            local_hash=canonical_hash(clean_workflow_payload(data)),
-        )
+        observed, state = reconcile_save(client, str(workflow_id), dto)
+        if state == "saved":
+            upsert_workflow_state(
+                root, profile=profile, workflow_id=str(workflow_id), name=observed.get("name"),
+                file=path, remote_updated_at=observed.get("updatedAt"), remote_hash=workflow_hash(observed),
+                connection_identity=_identity(client, profile, root), local_hash=workflow_hash(data),
+            )
     activated = False
-    if workflow_id and args.activate_after:
-        client.post(f"/workflows/{workflow_id}/activate")
-        activated = True
+    published = None
+    if workflow_id and args.activate_after and state == "saved":
+        published = publication(client, str(workflow_id), publish=True, contract=contract)
+        published.pop("observed", None)
+        activated = published["publication_confirmed"]
     return {
         "file": path,
         "created": bool(workflow_id),
         "id": workflow_id,
         "name": response.get("name") if isinstance(response, dict) else data.get("name"),
         "activated": activated,
+        "state": state if workflow_id else "unknown",
+        "partial": bool(workflow_id and (state != "saved" or args.activate_after and not activated)),
+        "publish_result": published,
         "validation": validation,
     }
 
@@ -111,6 +125,8 @@ def main() -> None:
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, render_text)
+    if not payload.get("created") or payload.get("partial") or payload.get("state") != "saved":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

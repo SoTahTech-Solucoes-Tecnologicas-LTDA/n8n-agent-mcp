@@ -33,6 +33,8 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.workflow_model import publication_status
+from n8n_cloud.workflow_write import preserve_omitted_operational
 from common.sync_state import workflow_file_by_remote_id
 from n8n_cloud._shared import (
     add_cloud_args,
@@ -77,11 +79,13 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         raise SystemExit("Informe workflow_id para diff unitário ou use --scope para diff do escopo do projeto.")
     client = build_client(args)
     if not args.scope:
-        remote = clean_workflow_payload(client.get(f"/workflows/{args.workflow_id}"))
+        remote_full = client.get(f"/workflows/{args.workflow_id}")
+        remote = clean_workflow_payload(remote_full)
         local_path = resolve_local_for_id(root, args.workflow_id, against=args.against)
-        local = clean_workflow_payload(read_workflow_json(local_path))
+        local = clean_workflow_payload(preserve_omitted_operational(read_workflow_json(local_path), remote))
         return {
             "workflow_id": args.workflow_id,
+            "publication": publication_status(remote_full),
             "local": local_path,
             "diff": structural_diff_data(
                 local,
@@ -121,7 +125,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
                 }
             )
             continue
-        local = clean_workflow_payload(read_workflow_json(local_path))
+        local = clean_workflow_payload(preserve_omitted_operational(read_workflow_json(local_path), remote))
         diff = structural_diff_data(
             local,
             remote,

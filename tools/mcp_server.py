@@ -50,7 +50,7 @@ if PROJECT_ROOT != KIT_ROOT.resolve():
 SERVER_INSTRUCTIONS = """Use este MCP para workflows n8n JSON do projeto atual.
 Fluxo obrigatório: n8n_local_index ou n8n_local_search primeiro; depois n8n_local_get_node/get_connections usando lines/locations; nunca carregue um workflow JSON inteiro sem necessidade.
 Edições locais: n8n_local_edit_node é dry-run por padrão; só use apply=true depois de conferir o diff; rode n8n_local_validate nos arquivos alterados.
-Cloud: use n8n_cloud_status/list com scope=true para resolver IDs remotos e id_mismatch; compare com n8n_cloud_diff antes de pull/write. Só consulte a instância inteira quando o usuário pedir explicitamente. Push/create/activate não estão expostos por segurança.
+Cloud: use n8n_cloud_status/list com scope=true para resolver IDs remotos e id_mismatch; compare com n8n_cloud_diff antes de pull/write. Só consulte a instância inteira quando o usuário pedir explicitamente. Push/create/publicação são mutações explícitas: confirme intenção do usuário; push salva rascunho e nunca publica implicitamente.
 API: use n8n_cloud_api para casos específicos não cobertos pelas tools; nunca leia arquivos de credenciais nem use API key direta em scripts.
 Local-only: se o usuário pedir para trabalhar só local neste chat, chame project_mode_set scope=session mode=local-only e não use n8n_cloud_*; só use allow_cloud=true quando o usuário pedir cloud/sync/pull/push/diff explicitamente.
 Exemplos: use n8n_examples_search/read antes de criar nodes desconhecidos ou community nodes; use n8n_examples_ingest para atualizar biblioteca a partir de workflows de referência.
@@ -331,8 +331,27 @@ def _cloud_pull(args: Json) -> str:
     if not args.get("write"):
         cmd.append("--dry-run")
     _flag(cmd, "--keep-meta", args.get("keep_meta"))
+    _flag(cmd, "--include-operational-data", args.get("include_operational_data"))
     _flag(cmd, "--allow-all-scope", args.get("allow_all_scope"))
     return _run_script("n8n_cloud/pull.py", args, cmd)
+
+
+def _cloud_write(args: Json, operation: str) -> str:
+    cmd: list[str] = []
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    if operation in {"push", "create"}:
+        cmd.append(str(args["workflow"]))
+        if operation == "push":
+            _opt(cmd, "--id", args.get("workflow_id"))
+            _flag(cmd, "--force", args.get("force"))
+        _flag(cmd, "--no-validate", args.get("no_validate"))
+        _flag(cmd, "--activate-after", args.get("activate_after"))
+    else:
+        cmd.append(str(args["workflow_id"]))
+        _opt(cmd, "--version-id", args.get("version_id"))
+        _flag(cmd, "--unpublish", args.get("unpublish"))
+    return _run_script(f"n8n_cloud/{operation}.py", args, cmd)
 
 
 def _cloud_api(args: Json) -> str:
@@ -686,12 +705,35 @@ TOOLS: dict[str, ToolDef] = {
                 "path": _str("Arquivo local destino."),
                 "write": _bool("Escreve no disco. Default false."),
                 "keep_meta": _bool("Mantém campos read-only."),
+                "include_operational_data": _bool("Inclui pinData/staticData explicitamente; revise antes de versionar."),
                 "allow_all_scope": _bool("Permite scope mode=all para pull em massa."),
                 "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
                 "format": _common_format(),
             },
         ),
         _cloud_pull,
+    ),
+    "n8n_cloud_push": ToolDef(
+        "n8n_cloud_push", "Salva rascunho remoto explicitamente, com comparação da base e reconciliação; não publica por padrão.",
+        _schema({"workflow": _str("Arquivo local."), "workflow_id": _str("Override do ID remoto."),
+                 "profile": _str("Perfil da conexão."), "force": _bool("Sobrescreve divergência após decisão explícita."),
+                 "no_validate": _bool("Pula validação local explicitamente."), "activate_after": _bool("Depreciado: publicação explícita após save."),
+                 "allow_cloud": _bool("Override local-only somente por pedido explícito."), "format": _common_format()}, required=["workflow"]),
+        lambda args: _cloud_write(args, "push"),
+    ),
+    "n8n_cloud_create": ToolDef(
+        "n8n_cloud_create", "Cria workflow remoto explicitamente como rascunho; falha ambígua nunca é repetida automaticamente.",
+        _schema({"workflow": _str("Arquivo local sem ID."), "profile": _str("Perfil da conexão."),
+                 "no_validate": _bool("Pula validação local explicitamente."), "activate_after": _bool("Depreciado: publicação explícita após save."),
+                 "allow_cloud": _bool("Override local-only somente por pedido explícito."), "format": _common_format()}, required=["workflow"]),
+        lambda args: _cloud_write(args, "create"),
+    ),
+    "n8n_cloud_publish": ToolDef(
+        "n8n_cloud_publish", "Publica versão deliberadamente ou despublica com unpublish=true; não executa webhook para testar prontidão.",
+        _schema({"workflow_id": _str("ID remoto."), "profile": _str("Perfil da conexão."), "version_id": _str("Versão selecionada quando suportada."),
+                 "unpublish": _bool("Despublica explicitamente."), "allow_cloud": _bool("Override local-only somente por pedido explícito."),
+                 "format": _common_format()}, required=["workflow_id"]),
+        lambda args: _cloud_write(args, "publish"),
     ),
     "n8n_cloud_discover": ToolDef(
         "n8n_cloud_discover",

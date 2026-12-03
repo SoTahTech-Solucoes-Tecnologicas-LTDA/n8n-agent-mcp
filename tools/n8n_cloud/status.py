@@ -34,6 +34,8 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.workflow_model import publication_status
+from n8n_cloud.workflow_write import preserve_omitted_operational
 from common.cloud_scope import workflow_matches_scope
 from common.sync_state import load_state
 from n8n_cloud._shared import (
@@ -103,7 +105,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             matched_local_paths.add(local_path.resolve())
             local = read_workflow_json(local_path)
             remote_full = client.get(f"/workflows/{workflow_id}")
-            local_clean = clean_workflow_payload(local)
+            local_clean = clean_workflow_payload(preserve_omitted_operational(local, remote_full))
             remote_clean = clean_workflow_payload(remote_full)
             if canonical_hash(local_clean) == canonical_hash(remote_clean):
                 status = "in-sync"
@@ -118,6 +120,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
                 "file": local_path.relative_to(root),
                 "local_id": local.get("id"),
                 "id_mismatch": id_mismatch,
+                "publication": publication_status(remote_full),
                 "remote_updatedAt": remote.get("updatedAt"),
             }
         if args.filter and record["status"] != args.filter:

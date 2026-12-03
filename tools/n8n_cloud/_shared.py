@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from common.api import N8nApiError, N8nClient
+from common.workflow_model import publication_status
 from common.pagination import collect_pages
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
 from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
@@ -152,20 +153,10 @@ def render_scope_lines(scope: dict[str, Any]) -> list[str]:
 
 
 def clean_workflow_payload(data: dict[str, Any], *, keep_meta: bool = False, for_create: bool = False) -> dict[str, Any]:
-    payload = copy.deepcopy(data)
-    for key in READ_ONLY_TOP_LEVEL:
-        if keep_meta and key in {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}:
-            continue
-        payload.pop(key, None)
-    if for_create:
-        payload.pop("id", None)
-    settings = payload.get("settings")
-    if isinstance(settings, dict):
-        for key in READ_ONLY_SETTINGS:
-            settings.pop(key, None)
-        if not settings:
-            payload.pop("settings", None)
-    return payload
+    if keep_meta:
+        return copy.deepcopy(data)
+    from common.workflow_model import canonical_workflow, create_workflow_dto
+    return create_workflow_dto(data) if for_create else canonical_workflow(data)
 
 
 def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -173,6 +164,7 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
         "id": workflow.get("id"),
         "name": workflow.get("name"),
         "active": workflow.get("active"),
+        "publication": publication_status(workflow),
         "tags": tag_names(workflow.get("tags")),
         "updatedAt": workflow.get("updatedAt"),
         "nodes_count": len(workflow.get("nodes") or []),
