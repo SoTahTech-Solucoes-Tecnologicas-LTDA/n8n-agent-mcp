@@ -578,7 +578,26 @@ def _project_register(args: Json) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _project_doctor(args: Json) -> str:
+    from n8n_project.doctor import diagnose
+    result = diagnose(PROJECT_ROOT, profile=args.get("profile"), online=bool(args.get("online", False)),
+                      native=bool(args.get("native", False)), allow_cloud=bool(args.get("allow_cloud", False)),
+                      timeout=float(args.get("timeout", 10)), expected_project_id=args.get("project_id"))
+    return json.dumps(result, ensure_ascii=False)
+
+
 TOOLS: dict[str, ToolDef] = {
+    "project_doctor": ToolDef(
+        "project_doctor", "Diagnóstico offline read-only de instalação/root/skill/MCP; online/native exigem flags explícitas.",
+        _schema({
+            "profile": _str("Profile da conexão."),
+            "online": _bool("Consulta REST explicitamente."),
+            "native": _bool("Consulta MCP nativo com autenticação própria."),
+            "allow_cloud": _bool("Exceção local-only somente com autorização explícita."),
+            "timeout": _int("Prazo por handshake/chamada.", default=10),
+            "project_id": _str("ID esperado do projeto."),
+        }), _project_doctor,
+    ),
     "project_register": ToolDef(
         "project_register",
         "Planeja registro de skill/MCP no cliente. apply=true grava; padrão somente plano.",
