@@ -13,6 +13,13 @@ Nomes iniciados por hífen podem ser enviados com `--apply WORKFLOW_ID --tag-nam
 O cliente não inventa um endpoint DELETE de tag. Os guards de root, profile e
 local-only continuam aplicados; `--allow-cloud` é um override explícito.
 
+Apply/clear respeitam `profiles.<profile>.remote`: o ID deve estar no catálogo
+selecionado, e o GET de detalhe deve confirmar ID, projeto, pasta e arquivamento
+antes de criar tags ausentes ou alterar associações. Para uma seleção pontual,
+use `--remote-project-id`, `--remote-folder-id`, `--recursive`/`--no-recursive`
+e `--archived exclude|include|only`. List/create continuam operando sobre o recurso
+tag global da conexão, sem restringi-lo pela origem de um workflow.
+
 A consulta percorre a paginação antes de resolver nomes. `--max-results` limita
 somente a apresentação de `--list`: `collected`, `complete`, `shown`, `truncated`
 e `pagination` distinguem a coleta da exibição. Coleta incompleta não permite
@@ -37,6 +44,8 @@ e termina com status 1; o MCP devolve erro com o resultado para diagnóstico.
 O MCP local expõe `n8n_cloud_tags` com `action`, `name`, `names`, `workflow_id`,
 `profile`, `allow_cloud`, `max_results`, `summary_only` e `format`. As quatro ações
 usam a mesma implementação da CLI. Apply/clear são mutações remotas explícitas.
+Os seletores de origem equivalentes no MCP são `remote_project_id`,
+`remote_folder_id`, `recursive` e `archived`.
 
 Referências: [contratos investigados](REFAC_PASTAS_TAGS.md) e
 [tags na API oficial](https://docs.n8n.io/connect/n8n-api/build-and-run/tags.md)
