@@ -314,12 +314,13 @@ n8n-agent project init --with-mcp
 }
 ```
 
-3) Abrir o repo na IDE/CLI e iniciar o agente.
+3) Abrir o repo na IDE/CLI e iniciar o agente. Para `.mcp.json` versionado em equipe, mantenha `N8N_AGENT_ROOT` relativo. Use caminho absoluto só em configuração global/pessoal fora do repo.
 
 ### O que esperar
 
-- A IDE/CLI detecta o MCP automaticamente.
-- As ferramentas aparecem quando o agente inicia.
+- Clientes que suportam esse formato podem detectar o MCP, sujeito à autorização no cliente. Para outros formatos, siga o [guia por agente](AGENTES_E_IDES.md).
+- As ferramentas aparecem depois que o cliente registra e inicia o servidor com sucesso.
+- O MCP falha cedo se o root resolvido não apontar para uma pasta com `n8n-agent.json`.
 
 ### Problemas comuns
 
@@ -339,7 +340,7 @@ Opcoes comuns de instalacao:
 - instalar via zip do plugin
 - instalar via path local do plugin
 
-Neste repo, o manifesto do plugin aponta para o MCP em `plugins/n8n-agent-tools` e pode ser usado por ferramentas que aceitam install por zip ou path local.
+Neste repo, o plugin fica em `plugins/n8n-agent-mcp` e pode ser usado por ferramentas que aceitam instalação por path local ou pacote compatível. A skill tem um erro de frontmatter identificado na [investigação](REFAC_PASTAS_TAGS.md); a correção e a distribuição automática estão no backlog. Instalar o pacote Python não instala esse plugin automaticamente.
 
 ### O que esperar
 

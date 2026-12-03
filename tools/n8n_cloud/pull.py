@@ -43,11 +43,13 @@ from n8n_cloud._shared import (
     add_scope_arg,
     build_client,
     clean_workflow_payload,
+    assert_scope_is_safe_for_bulk_write,
     fetch_all_workflows,
     handle_cloud_error,
     local_destination,
     maybe_filter_by_scope,
     render_scope_lines,
+    resolve_project_output_path,
 )
 from n8n_local._shared import canonical_hash, node_line_index, project_root, read_workflow_json, structural_diff_data
 
@@ -61,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--path")
     parser.add_argument("--keep-meta", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--allow-external-path", action="store_true", help="Permite --path fora do root do projeto.")
+    parser.add_argument("--allow-all-scope", action="store_true", help="Permite pull por escopo quando cloudScope.mode=all.")
     return parser
 
 
@@ -76,9 +80,7 @@ def _pull_one(
     remote = remote_full if isinstance(remote_full, dict) else remote
     payload = remote if args.keep_meta else clean_workflow_payload(remote)
     if args.path:
-        target = Path(args.path)
-        if not target.is_absolute():
-            target = (root / target).resolve()
+        target = resolve_project_output_path(root, args.path, allow_external=bool(args.allow_external_path))
     else:
         target = local_destination(root, remote)
     before = read_workflow_json(target) if target.exists() else {}
@@ -125,6 +127,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         remote = client.get(f"/workflows/{args.workflow_id}")
         return _pull_one(args, root=root, client=client, remote=remote)
 
+    assert_scope_is_safe_for_bulk_write(root, allow_all_scope=bool(args.allow_all_scope))
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
         root,
         fetch_all_workflows(client),

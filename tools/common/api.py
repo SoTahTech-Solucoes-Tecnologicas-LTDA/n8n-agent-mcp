@@ -183,5 +183,8 @@ class N8nClient:
     def put(self, endpoint: str, **kwargs: Any) -> Any:
         return self.request("PUT", endpoint, **kwargs)
 
+    def patch(self, endpoint: str, **kwargs: Any) -> Any:
+        return self.request("PATCH", endpoint, **kwargs)
+
     def delete(self, endpoint: str, **kwargs: Any) -> Any:
         return self.request("DELETE", endpoint, **kwargs)

@@ -36,7 +36,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos nunca devem entrar no repo. A API pública do n8n também não expõe as pastas da UI, então o escopo remoto precisa ser declarado por tags, regex de nome e manifesto de IDs.
+Segredos nunca devem entrar no repo. O escopo remoto deste cliente usa tags, regex de nome e manifesto de IDs. A API pública do n8n 2.50.6 já permite gerenciar pastas e criar/mover workflows nelas, mas este cliente ainda não oferece comandos dedicados nem sync por pasta remota; veja a [investigação de compatibilidade](docs/REFAC_PASTAS_TAGS.md).
 
 ## Instalação
 
@@ -259,6 +259,38 @@ Config genérica:
 
 Neste repo de desenvolvimento, `.mcp.json` usa `uv run --project . n8n-agent mcp`. Em projetos consumidores, prefira `n8n-agent mcp`.
 
+**Depois da instalação:** a CLI não registra automaticamente MCP/skills em cada cliente. `.mcp.json` atende ao formato do Claude Code; Codex usa `.codex/config.toml` e Gemini CLI usa `.gemini/settings.json`. Veja o [guia de conexão por agente](docs/AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
+
+**Para melhorar a criação de nodes:** conecte também, opcionalmente, o MCP nativo da instância. Habilite **Settings → Instance-level MCP**, abra **Connect**, copie a URL terminada em `/mcp-server/http` e autentique por OAuth ou pelo token específico do MCP. A API key REST não substitui essa autenticação. O MCP nativo oferece busca de nodes, definições e validação conforme a versão; ele complementa o MCP local. Veja o [passo a passo](docs/AGENTES_E_IDES.md#conectar-também-o-mcp-nativo-do-n8n).
+
+### Isolamento de projetos
+
+Operações cloud e o servidor MCP exigem que o root resolvido aponte para uma pasta inicializada com `n8n-agent.json`. Isso evita que um MCP global iniciado no diretório errado opere no workspace pai ou em outro projeto.
+
+Para `.mcp.json` versionado em equipe, mantenha `"N8N_AGENT_ROOT": "."`. Assim cada clone usa a própria pasta do projeto sem edição manual.
+
+Use caminho absoluto apenas em configuração pessoal/global de MCP, quando a ferramenta for registrada fora do projeto:
+
+```json
+"N8N_AGENT_ROOT": "/home/usuario/workspace/meu-projeto-n8n"
+```
+
+Compatibilidade temporária: `N8N_AGENT_ALLOW_UNINITIALIZED=1` permite rodar em pastas sem `n8n-agent.json`, mas não é recomendado para agentes.
+
+### API controlada para agentes
+
+Use `n8n-agent cloud api` quando precisar de um endpoint da API pública que ainda não tenha tool dedicada. O comando usa profiles/credential store do n8n-agent e não expõe a API key para scripts.
+
+```bash
+n8n-agent cloud api GET /workflows --paginate --allow-cloud --profile prod
+n8n-agent cloud api GET /workflows/ID_DO_WORKFLOW --allow-cloud --profile prod
+n8n-agent cloud api POST /tags --body-json '{"name":"Projeto X"}' --write --allow-cloud --profile prod
+```
+
+Métodos mutáveis (`POST`, `PUT`, `PATCH`, `DELETE`) exigem `--write`. Endpoints sensíveis, como credenciais, são bloqueados por padrão.
+
+Substitua `ID_DO_WORKFLOW` pelo ID real. A lista de endpoints permitidos e a paginação ainda têm limites; veja a [comparação REST/MCP](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa).
+
 ## Biblioteca TOON de Exemplos
 
 Gere exemplos sanitizados a partir de workflows reais:
@@ -302,6 +334,8 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)
+- [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
+- [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
 - [Local-only mode](docs/LOCAL_ONLY.md)
 - [Cloud scope, tags e pathRules](docs/CLOUD_SCOPE.md)

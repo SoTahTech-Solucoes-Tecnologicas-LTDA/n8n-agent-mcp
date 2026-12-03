@@ -1,6 +1,6 @@
 # Cloud Scope, Tags e pathRules
 
-A API pública do n8n não expõe folders da UI. A organização por projeto precisa ser declarada por escopo.
+Este cliente declara o escopo por tags, regex e manifesto de IDs. A API pública do n8n **2.50.6** já expõe pastas e permite organizar workflows nelas; falta integrar projeto/pasta remota ao modelo de escopo e ao sync local. A evolução está na [issue #12](https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp/issues/12), com os contratos registrados na [investigação](REFAC_PASTAS_TAGS.md). `pathRules` continua sendo uma regra de caminho local, não uma associação com pasta remota.
 
 ## Arquivo versionável
 
@@ -42,6 +42,8 @@ n8n-agent cloud pull --scope
 ```
 
 Sem `--scope`, a saída deixa explícito `scope: all_remote`.
+
+O pull em massa exige escopo preenchido. Quando `mode=all`, é necessário declarar essa intenção com `--allow-all-scope`. O filtro atual ainda é aplicado depois da busca de workflows; não equivale a isolamento ou filtro de projeto executado pelo servidor.
 
 ## pathRules locais
 

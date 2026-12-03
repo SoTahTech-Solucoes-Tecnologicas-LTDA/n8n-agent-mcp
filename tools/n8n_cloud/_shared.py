@@ -8,6 +8,7 @@ from typing import Any
 
 from common.api import N8nApiError, N8nClient
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
+from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
 from common.project_mode import assert_cloud_allowed
 from common.sync_state import workflow_file_by_remote_id
 from n8n_local._shared import (
@@ -27,7 +28,7 @@ READ_ONLY_SETTINGS = {"binaryMode"}
 
 
 def build_client(args: Any) -> N8nClient:
-    root = project_root(args)
+    root = require_project_root(project_root(args), operation=Path(sys.argv[0]).stem or "cloud")
     assert_cloud_allowed(
         root,
         allow_cloud=bool(getattr(args, "allow_cloud", False)),
@@ -110,6 +111,32 @@ def maybe_filter_by_scope(
         scope_status_payload(root, enabled=True, total_remote=len(workflows), matched=len(filtered)),
         warnings,
     )
+
+
+def assert_scope_is_safe_for_bulk_write(root: Path, *, allow_all_scope: bool = False) -> dict[str, Any]:
+    loaded = load_cloud_scope(root)
+    scope = loaded["scope"]
+    if loaded.get("empty"):
+        raise ProjectRootError(
+            "cloudScope vazio para escrita em massa. "
+            "Adicione workflowIds/tags/nameRegex com `n8n-agent project scope add ...` "
+            "ou use mode=all de forma explícita."
+        )
+    if scope.get("mode") == "all" and not allow_all_scope:
+        raise ProjectRootError(
+            "cloudScope mode=all bloqueado para escrita em massa. "
+            "Passe --allow-all-scope se a intenção for operar em todos os workflows remotos."
+        )
+    return loaded
+
+
+def resolve_project_output_path(root: Path, value: str | Path, *, allow_external: bool = False) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        path = (root / path).resolve()
+    if allow_external:
+        return path.resolve()
+    return ensure_inside_root(root, path, label="destino")
 
 
 def render_scope_lines(scope: dict[str, Any]) -> list[str]:
@@ -195,7 +222,7 @@ def validate_before_push(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def local_destination(root: Path, workflow: dict[str, Any]) -> Path:
-    return local_path_for_remote(root, workflow)
+    return ensure_inside_root(root, local_path_for_remote(root, workflow), label="destino")
 
 
 def local_workflows_by_id(root: Path) -> dict[str, Path]:
@@ -232,5 +259,7 @@ def handle_cloud_error(exc: Exception) -> None:
     if isinstance(exc, N8nApiError):
         raise SystemExit(str(exc)) from exc
     if isinstance(exc, PermissionError):
+        raise SystemExit(str(exc)) from exc
+    if isinstance(exc, ProjectRootError):
         raise SystemExit(str(exc)) from exc
     raise exc

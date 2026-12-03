@@ -59,6 +59,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+class ProjectRootError(RuntimeError):
+    pass
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -98,6 +102,39 @@ def find_project_config(root: Path) -> Path | None:
         if path.exists():
             return path
     return None
+
+
+def require_project_root(root: Path, *, operation: str = "operação") -> Path:
+    root = root.resolve()
+    if os.environ.get("N8N_AGENT_ALLOW_UNINITIALIZED") in {"1", "true", "yes", "on"}:
+        return root
+    if find_project_config(root):
+        return root
+    raise ProjectRootError(
+        f"Root inválido para {operation}: {root}. "
+        "Esta pasta não tem n8n-agent.json. Rode `n8n-agent project init --root <pasta>` "
+        "ou defina N8N_AGENT_ROOT para o projeto correto. "
+        "Para compatibilidade temporária, defina N8N_AGENT_ALLOW_UNINITIALIZED=1."
+    )
+
+
+def ensure_inside_root(root: Path, path: Path, *, label: str = "path") -> Path:
+    root = root.resolve()
+    resolved = path.resolve()
+    if resolved == root or root in resolved.parents:
+        return resolved
+    raise ProjectRootError(
+        f"{label} fora do projeto: {resolved}. Root: {root}. "
+        "Use uma pasta dentro do projeto ou uma flag explícita de escape quando o comando oferecer."
+    )
+
+
+def is_inside_root(root: Path, path: Path) -> bool:
+    try:
+        ensure_inside_root(root, path)
+        return True
+    except ProjectRootError:
+        return False
 
 
 def find_local_config(root: Path) -> Path | None:

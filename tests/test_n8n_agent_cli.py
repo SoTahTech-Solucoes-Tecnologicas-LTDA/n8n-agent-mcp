@@ -100,6 +100,8 @@ def test_project_init_and_scope_show(tmp_path: Path) -> None:
     assert (project / ".mcp.json").exists()
     assert (project / ".n8n-agent" / "cloud-scope.json").exists()
     assert (project / "context" / "n8n-agent" / "credenciais-e-profiles.md").exists()
+    mcp = json.loads((project / ".mcp.json").read_text(encoding="utf-8"))
+    assert mcp["mcpServers"]["n8n-agent"]["env"]["N8N_AGENT_ROOT"] == "."
 
     shown = run_cli(["project", "scope", "--root", str(project), "--format", "json", "show"], tmp_path)
     assert shown.returncode == 0, shown.stderr
@@ -153,6 +155,28 @@ def test_local_only_blocks_cloud_before_credentials(tmp_path: Path) -> None:
     result = run_cli(["cloud", "list", "--root", str(project), "--scope", "--format", "text"], tmp_path, env=env)
     assert result.returncode != 0
     assert "Cloud bloqueada por local-only mode" in result.stderr
+    assert "Credenciais n8n não encontradas" not in result.stderr
+
+
+def test_cloud_requires_initialized_project_before_credentials(tmp_path: Path) -> None:
+    project = tmp_path / "not-initialized"
+    project.mkdir()
+    env = env_with_paths(tmp_path)
+
+    result = run_cli(["cloud", "list", "--root", str(project), "--scope", "--format", "text"], tmp_path, env=env)
+    assert result.returncode != 0
+    assert "Esta pasta não tem n8n-agent.json" in result.stderr
+    assert "Credenciais n8n não encontradas" not in result.stderr
+
+
+def test_cloud_api_write_requires_explicit_write(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    env = env_with_paths(tmp_path)
+    assert run_cli(["project", "init", "--root", str(project)], tmp_path, env=env).returncode == 0
+
+    result = run_cli(["cloud", "api", "--root", str(project), "POST", "/tags", "--body-json", '{"name":"demo"}'], tmp_path, env=env)
+    assert result.returncode != 0
+    assert "POST requer --write" in result.stderr
     assert "Credenciais n8n não encontradas" not in result.stderr
 
 
@@ -223,6 +247,7 @@ def test_mcp_initialize_tools_and_project_config(tmp_path: Path) -> None:
     tool_names = {item["name"] for item in tools["result"]["tools"]}
     assert "project_config_read" in tool_names
     assert "project_scope_read" in tool_names
+    assert "n8n_cloud_api" in tool_names
     config = rpc(
         {
             "jsonrpc": "2.0",

@@ -31,7 +31,7 @@ PROJECT_ROOT = Path(os.environ.get("N8N_AGENT_ROOT") or Path.cwd()).resolve()
 TOOLS_ROOT = KIT_ROOT / "tools"
 PYTHON = sys.executable
 
-from common.project_config import load_project_config, master_prompt_path, redact, resolve_project_credentials
+from common.project_config import load_project_config, master_prompt_path, redact, require_project_root, resolve_project_credentials
 from common.project_mode import (
     MODE_ENV,
     clear_mode,
@@ -43,11 +43,15 @@ from common.project_mode import (
 from common.runtime import display_path
 from common.toon import dump as dump_toon
 
+if PROJECT_ROOT != KIT_ROOT.resolve():
+    PROJECT_ROOT = require_project_root(PROJECT_ROOT, operation="MCP")
+
 
 SERVER_INSTRUCTIONS = """Use este MCP para workflows n8n JSON do projeto atual.
 Fluxo obrigatório: n8n_local_index ou n8n_local_search primeiro; depois n8n_local_get_node/get_connections usando lines/locations; nunca carregue um workflow JSON inteiro sem necessidade.
 Edições locais: n8n_local_edit_node é dry-run por padrão; só use apply=true depois de conferir o diff; rode n8n_local_validate nos arquivos alterados.
 Cloud: use n8n_cloud_status/list com scope=true para resolver IDs remotos e id_mismatch; compare com n8n_cloud_diff antes de pull/write. Só consulte a instância inteira quando o usuário pedir explicitamente. Push/create/activate não estão expostos por segurança.
+API: use n8n_cloud_api para casos específicos não cobertos pelas tools; nunca leia arquivos de credenciais nem use API key direta em scripts.
 Local-only: se o usuário pedir para trabalhar só local neste chat, chame project_mode_set scope=session mode=local-only e não use n8n_cloud_*; só use allow_cloud=true quando o usuário pedir cloud/sync/pull/push/diff explicitamente.
 Exemplos: use n8n_examples_search/read antes de criar nodes desconhecidos ou community nodes; use n8n_examples_ingest para atualizar biblioteca a partir de workflows de referência.
 Use TOON como formato padrão. Peça confirmação antes de include_all, antes de tocar mais de 3 workflows, ou antes de qualquer mutação remota fora deste MCP.
@@ -327,7 +331,20 @@ def _cloud_pull(args: Json) -> str:
     if not args.get("write"):
         cmd.append("--dry-run")
     _flag(cmd, "--keep-meta", args.get("keep_meta"))
+    _flag(cmd, "--allow-all-scope", args.get("allow_all_scope"))
     return _run_script("n8n_cloud/pull.py", args, cmd)
+
+
+def _cloud_api(args: Json) -> str:
+    cmd: list[str] = [str(args.get("method") or "GET"), str(args["endpoint"])]
+    _allow_cloud(cmd, args)
+    _opt(cmd, "--profile", args.get("profile"))
+    _repeat(cmd, "--param", args.get("params"))
+    _opt(cmd, "--body-json", args.get("body_json"))
+    _flag(cmd, "--write", args.get("write"))
+    _flag(cmd, "--allow-sensitive", args.get("allow_sensitive"))
+    _flag(cmd, "--paginate", args.get("paginate"))
+    return _run_script("n8n_cloud/api.py", args, cmd)
 
 
 def _cloud_executions(args: Json) -> str:
@@ -655,11 +672,34 @@ TOOLS: dict[str, ToolDef] = {
                 "path": _str("Arquivo local destino."),
                 "write": _bool("Escreve no disco. Default false."),
                 "keep_meta": _bool("Mantém campos read-only."),
+                "allow_all_scope": _bool("Permite scope mode=all para pull em massa."),
                 "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
                 "format": _common_format(),
             },
         ),
         _cloud_pull,
+    ),
+    "n8n_cloud_api": ToolDef(
+        "n8n_cloud_api",
+        "Chamada controlada à API pública n8n usando credenciais do projeto, sem expor API key.",
+        _schema(
+            {
+                "profile": _str("Perfil do n8n-agent.json / credentials store."),
+                "method": _str("Método HTTP.", default="GET", enum=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+                "endpoint": _str("Endpoint relativo, ex: /workflows/<id>."),
+                "params": _array("Query params no formato key=value."),
+                "body_json": _str("JSON do corpo para POST/PUT/PATCH."),
+                "write": _bool("Confirma métodos mutáveis POST/PUT/PATCH/DELETE."),
+                "allow_sensitive": _bool("Permite endpoints sensíveis como /credentials. Use só com pedido explícito."),
+                "paginate": _bool("Pagina GET /workflows."),
+                "allow_cloud": _bool("Override local-only para esta chamada. Use só com pedido explícito do usuário."),
+                "max_results": _int("Máximo de itens retornados em listas.", default=10),
+                "summary_only": _bool("Mostra só resumo."),
+                "format": _common_format(),
+            },
+            required=["endpoint"],
+        ),
+        _cloud_api,
     ),
     "n8n_cloud_executions": ToolDef(
         "n8n_cloud_executions",
