@@ -27,6 +27,7 @@ workflow: id
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from common.workflow_model import update_workflow_dto, publication_status
 from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
+from n8n_cloud.remote_sync import connection_host
 from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
 
 
@@ -55,6 +57,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--activate-after", action="store_true", help="Deprecated: explicit publish after saving draft; prefer cloud publish.")
     parser.add_argument("--force", action="store_true", help="Explicitly overwrite remote divergence/no sync base; does not bypass safe draft capability checks.")
     return parser
+
+
+def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, path: Path, identity: str, host: str) -> str:
+    """Próximo passo acionável para push sem base desta conexão (sem identidades, hosts ou segredos)."""
+    profile = shlex.quote(str(state.get("profile") or "default"))
+    namespaces = state.get("tree_namespaces") if isinstance(state.get("tree_namespaces"), dict) else {}
+    for namespace in namespaces.values():
+        managed = (namespace.get("workflows") or {}).get(workflow_id) if isinstance(namespace, dict) else None
+        if (isinstance(managed, dict) and isinstance(managed.get("file"), str) and (root / managed["file"]).resolve() == path.resolve()
+                and namespace.get("connection_identity") != identity):
+            if (namespace.get("host") or None) not in (None, host):
+                return "Arquivo de namespace remote_tree de outro host (outra conexão): use o profile e a conexão daquele host; bases não atravessam hosts."
+            return (f"Arquivo de namespace remote_tree ligado a outra identidade da conexão (chave girada ou pasta movida): "
+                    f"rode `n8n-agent cloud sync rebind --profile {profile}` e, após revisar o plano, repita com --write.")
+    if not record:
+        return "Sem base registrada para este arquivo nesta conexão: faça pull explícito (`cloud pull <id> --path <arquivo>`) ou use --force após revisar."
+    if record.get("connection_identity") in (None, "", identity):
+        return (f"Base de versão anterior ou incompleta (sem identidade da conexão ou hashes): rode `n8n-agent cloud sync rebaseline "
+                f"--profile {profile}` e, após revisar o plano, repita com --write; arquivo editado localmente fica em needs_review.")
+    return (f"Base registrada por outra identidade da conexão (chave girada ou pasta movida?): confirme e rode "
+            f"`n8n-agent cloud sync rebaseline --profile {profile} --adopt-other-identity`; para outra instância, faça pull nesta conexão.")
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
@@ -88,7 +111,8 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         record = _tree_record_for_file(root, state, str(workflow_id), path, identity) or record
     if not getattr(args, "force", False):
         if not record.get("remote_hash") or record.get("connection_identity") != identity:
-            return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation}
+            return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation,
+                    "next_step": _missing_base_step(root, state, record, str(workflow_id), path, identity, connection_host(client))}
         if any(field in data for field in record.get("ignored_operational_fields", [])):
             return {"file": path, "pushed": False, "blocked": True, "reason": "operational_field_requires_explicit_sync_base", "validation": validation}
         if record["remote_hash"] != sync_content_hash(remote, record.get("ignored_operational_fields")):
@@ -139,6 +163,8 @@ def render_text(payload: dict[str, object]) -> str:
     lines = [f"file: {payload['file']}", f"pushed: {payload['pushed']}"]
     if payload.get("blocked"):
         lines.append(f"blocked: {payload.get('reason', 'validation_failed')}")
+        if payload.get("next_step"):
+            lines.append(f"next_step: {payload['next_step']}")
         return "\n".join(lines)
     lines.append(f"workflow: {payload['workflow']['id']} {payload['workflow'].get('name') or ''}")
     lines.append(f"activated: {payload.get('activated', False)}")

@@ -7,10 +7,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
@@ -46,6 +48,55 @@ def _file_hash(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
+def connection_host(client: Any) -> str:
+    """Host normalizado como em _identity, sem chave nem credenciais da URL: vincula o namespace ao servidor."""
+    parts = urlsplit(str(client.host).rstrip("/"))
+    netloc = parts.netloc.rpartition("@")[2].lower()
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path.removesuffix("/api/v1").rstrip("/"), "", ""))
+
+
+def namespace_prefix(namespace: dict[str, Any], profile: str, project: str, identity: str) -> str:
+    """Prefixo (relativo a workflowsDir) salvo no namespace; sem ele, o derivado da identidade que o criou."""
+    value = namespace.get("path_prefix")
+    if value is None:
+        value = f"{_segment(profile, profile)}/{_segment(project, str(namespace.get('connection_identity') or identity) + project)}"
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9-]+(?:/[a-z0-9-]+)*", value):
+        raise ValueError("path_prefix inválido no estado do namespace remote_tree; restaure o arquivo de estado. Nada foi gravado.")
+    return value
+
+
+def foreign_namespaces(state: dict[str, Any], *, profile: str, project: str, identity: str, host: str,
+                       visible: set[str]) -> list[dict[str, Any]]:
+    """Namespaces do mesmo profile e projeto ligados a outra identidade (chave girada ou pasta movida).
+
+    Host salvo diferente é outra conexão e nunca entra. Sem host salvo (versão anterior), a origem
+    só é comprovada pelo vínculo explícito; visible conta os workflows gerenciados ainda visíveis.
+    """
+    found = []
+    namespaces = state.get("tree_namespaces")
+    for key, namespace in (namespaces.items() if isinstance(namespaces, dict) else ()):
+        workflows = namespace.get("workflows") if isinstance(namespace, dict) else None
+        if (not isinstance(workflows, dict) or not workflows or namespace.get("connection_identity") == identity
+                or namespace.get("profile", state.get("profile")) != profile or namespace.get("remote_project_id") != project
+                or (namespace.get("host") or None) not in (None, host)):
+            continue
+        found.append({"namespace": key, "host_verified": namespace.get("host") == host, "managed": len(workflows),
+                      "visible": len(set(workflows) & visible)})
+    return found
+
+
+def _rebind_candidates(state: dict[str, Any], **kwargs: Any) -> list[dict[str, Any]]:
+    """Órfãos que um sync duplicaria: host comprovado, ou sem host salvo mas com workflow gerenciado visível."""
+    return [c for c in foreign_namespaces(state, **kwargs) if c["host_verified"] or c["visible"]]
+
+
+def _rebind_steps(profile: str, project: str, candidates: list[dict[str, Any]]) -> list[str]:
+    command = f"n8n-agent cloud sync rebind --profile {shlex.quote(profile)} --remote-project-id {shlex.quote(project)}"
+    if len(candidates) == 1 and candidates[0]["host_verified"]:
+        return [f"{command}  # plano: confirma projeto e workflows visíveis", f"{command} --write  # mantém caminhos e bases"]
+    return [f"{command} --from-namespace {c['namespace']}  # revise o plano e repita com --write" for c in candidates]
+
+
 def _export(remote: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     data = canonical_workflow(remote)
     ignored = []
@@ -73,11 +124,25 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
     catalog = fetch_selected_workflows(client, root, profile=profile, selectors=selectors, require_folders=True)
     project = catalog["selectors"]["projectId"]
     identity = _identity(client, profile, root)
+    host = connection_host(client)
     namespace = tree_namespace_key(identity, project)
     state = load_state(root, profile)
     previous = state.get("tree_namespaces", {}).get(namespace, {})
     if previous and (previous.get("connection_identity") != identity or previous.get("remote_project_id") != project):
         raise ValueError("Namespace de sync não corresponde à conexão/projeto selecionados.")
+    report = {"namespace": namespace, "profile": profile, "remote_project_id": project, "selectors": catalog["selectors"],
+              "actions": [], "complete": True, "conflicts": 0, "dry_run_kind": "remote_read_local_plan", "deletions": 0,
+              "written": 0, "partial": False}
+    orphans = [] if previous.get("workflows") else _rebind_candidates(state, profile=profile, project=project, identity=identity,
+                                                                      host=host, visible={str(w.get("id")) for w in catalog["data"]})
+    if orphans:
+        # A identidade mudou (chave girada ou pasta movida): um namespace novo duplicaria a árvore. Nada é gravado.
+        return {**report, "complete": False, "rebind_required": {
+            "candidates": orphans, "next_steps": _rebind_steps(profile, project, orphans),
+            "diagnostic": "Namespace deste profile e projeto está ligado a outra identidade da conexão (chave girada ou pasta "
+                          "do repositório movida). Nada foi gravado: vincule-o explicitamente com cloud sync rebind; namespace "
+                          "sem host salvo (versão anterior) exige --from-namespace."}}, [], {}
+    prefix_value = namespace_prefix(previous, profile, project, identity)
     managed = previous.get("workflows", {})
     candidates = catalog["data"]
     if only_id:
@@ -87,7 +152,7 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
     elif scope:
         candidates = filter_workflows_by_scope(candidates, load_cloud_scope(root)["scope"])
     folder_by_id = {str(f["id"]): f for f in catalog["folders"]}
-    prefix = workflows_root(root) / _segment(profile, profile) / _segment(project, identity + project)
+    prefix = workflows_root(root) / prefix_value
     folder_paths = {}
     def folder_path(folder_id: str) -> Path:
         if folder_id == "0": return Path()
@@ -178,11 +243,10 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
     if not only_id:
         actions.extend({"id": wid, "action": "out_of_scope", "from": record.get("file"), "retained": True}
                        for wid, record in managed.items() if wid not in visible)
-    metadata = {"connection_identity": identity, "remote_project_id": project, "profile": profile,
+    # host (sem chave) e prefixo gravados no primeiro sync: o rebind troca a identidade sem mover arquivos.
+    metadata = {"connection_identity": identity, "remote_project_id": project, "profile": profile, "host": host, "path_prefix": prefix_value,
                 "folders": {fid: {"id": fid, "name": f.get("name"), "parentFolderId": f.get("parentFolderId"), "path": folder_paths[fid].as_posix()} for fid, f in folder_by_id.items()}}
-    report = {"namespace": namespace, "profile": profile, "remote_project_id": project, "selectors": catalog["selectors"],
-              "actions": actions, "complete": complete, "conflicts": sum(a["action"] == "conflict" for a in actions),
-              "dry_run_kind": "remote_read_local_plan", "deletions": 0, "written": 0, "partial": False}
+    report.update(actions=actions, complete=complete, conflicts=sum(a["action"] == "conflict" for a in actions))
     return report, writes, metadata
 
 
@@ -238,6 +302,79 @@ def sync_remote_tree(root: Path, client: Any, *, write: bool = False, **kwargs: 
     return report
 
 
+def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, selectors: dict[str, Any] | None = None,
+                     from_namespace: str | None = None, write: bool = False, max_results: int = 10) -> dict[str, Any]:
+    """Liga explicitamente um namespace órfão à identidade atual, mantendo caminhos e bases; só lê o remoto."""
+    if max_results < 0:
+        raise ValueError("max-results deve ser não negativo.")
+    profile = active_profile(load_project_config(root), profile)
+    selectors = selectors or remote_selectors(root, profile=profile)
+    if not selectors.get("projectId"):
+        raise ValueError("rebind exige projeto remoto explícito em profiles.<profile>.remote.projectId ou --remote-project-id.")
+    catalog = fetch_selected_workflows(client, root, profile=profile, selectors=selectors, require_folders=True)
+    project, identity, host = catalog["selectors"]["projectId"], _identity(client, profile, root), connection_host(client)
+    target = tree_namespace_key(identity, project)
+    state = load_state(root, profile)
+    namespaces = state.get("tree_namespaces") if isinstance(state.get("tree_namespaces"), dict) else {}
+    visible = {str(w.get("id")) for w in catalog["data"]}
+    report = {"action": "rebind", "profile": profile, "remote_project_id": project, "to_namespace": target,
+              "dry_run": not write, "written": False, "complete": True}
+    if from_namespace:
+        source = namespaces.get(from_namespace)
+        if not isinstance(source, dict) or not isinstance(source.get("workflows"), dict):
+            raise ValueError("Namespace informado não existe no estado deste profile; use a chave mostrada em rebind_required.")
+        if from_namespace == target:
+            raise ValueError("O namespace informado já pertence à conexão atual; nada a vincular.")
+        if source.get("profile", state.get("profile")) != profile or source.get("remote_project_id") != project:
+            raise ValueError("Namespace informado é de outro profile ou projeto remoto; rebind nunca atravessa projetos.")
+        if (source.get("host") or None) not in (None, host):
+            raise ValueError("Namespace informado pertence a outro host; rebind nunca atravessa hosts. Use a conexão daquele host.")
+    else:
+        candidates = _rebind_candidates(state, profile=profile, project=project, identity=identity, host=host, visible=visible)
+        if not candidates:
+            return {**report, "status": "nothing_to_rebind", "from_namespace": None}
+        if len(candidates) > 1 or not candidates[0]["host_verified"]:
+            raise ValueError("Origem do rebind não comprovada (namespace sem host salvo, de versão anterior, ou mais de um "
+                             "candidato): confirme que é a mesma instância e informe --from-namespace com uma destas chaves: "
+                             + ", ".join(c["namespace"] for c in candidates))
+        from_namespace = candidates[0]["namespace"]
+        source = namespaces[from_namespace]
+    managed, host_verified = source["workflows"], source.get("host") == host
+    if managed and not host_verified and not set(managed) & visible:
+        raise ValueError("Namespace sem host salvo e nenhum workflow gerenciado visível nesta conexão; o mesmo projeto não "
+                         "foi comprovado. Nada foi alterado.")
+    if isinstance(namespaces.get(target), dict) and namespaces[target].get("workflows"):
+        raise ValueError("O namespace da conexão atual já tem registros (árvore paralela de versão anterior?); rebind ambíguo "
+                         "recusado. Revise os arquivos duplicados e o estado manualmente. Nada foi alterado.")
+    previous_identity = source.get("connection_identity")
+    if not previous_identity and source.get("path_prefix") is None:
+        raise ValueError("Namespace sem identidade nem prefixo salvos; os caminhos não podem ser mantidos. Nada foi alterado.")
+    prefix = namespace_prefix(source, profile, project, identity)
+    legacy = state.get("workflows") if isinstance(state.get("workflows"), dict) else {}
+    # Registros legados correspondentes: espelho exato (mesmo arquivo e identidade anterior) do registro do namespace.
+    mirrors = [wid for wid, record in managed.items() if isinstance(record, dict) and isinstance(legacy.get(wid), dict)
+               and legacy[wid].get("file") == record.get("file") and legacy[wid].get("connection_identity") == previous_identity]
+    missing = sorted(set(managed) - visible)
+    report.update(status="planned", from_namespace=from_namespace, host_verified=host_verified, managed=len(managed),
+                  visible=len(managed) - len(missing), missing=missing[:max_results], missing_total=len(missing),
+                  legacy_records=len(mirrors), path_prefix=prefix)
+    if missing:
+        report["diagnostic"] = "Workflows gerenciados não visíveis nesta conexão/seleção mantêm registros e arquivos (out_of_scope no sync)."
+    if not write:
+        return report
+    rebound = copy.deepcopy(source)
+    rebound.update(connection_identity=identity, host=host, path_prefix=prefix)
+    for record in rebound["workflows"].values():
+        if isinstance(record, dict):
+            record["connection_identity"] = identity
+    for wid in mirrors:
+        legacy[wid]["connection_identity"] = identity
+    del namespaces[from_namespace]
+    namespaces[target] = rebound
+    save_state(root, state, profile)
+    return {**report, "status": "rebound", "dry_run": False, "written": True}
+
+
 def present_sync_plan(report: dict[str, Any], *, max_results: int = 10) -> dict[str, Any]:
     if max_results < 0:
         raise ValueError("max-results deve ser não negativo.")
@@ -247,22 +384,42 @@ def present_sync_plan(report: dict[str, Any], *, max_results: int = 10) -> dict[
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Plano/sync da árvore remota por IDs; sem exclusões automáticas e sem mutações remotas.")
+    parser = argparse.ArgumentParser(description="Plano/sync da árvore remota por IDs, rebind de namespace e rebaseline de bases antigas; "
+                                                 "sem exclusões automáticas e sem mutações remotas.")
     add_common_output_args(parser)
     add_cloud_args(parser)
     add_remote_args(parser)
-    parser.add_argument("action", choices=("plan", "pull"))
-    parser.add_argument("--write", action="store_true", help="pull: aplica plano ao disco; sem esta flag apenas planeja.")
+    parser.add_argument("action", choices=("plan", "pull", "rebind", "rebaseline"))
+    parser.add_argument("--write", action="store_true", help="pull/rebind/rebaseline: aplica no disco/estado local; sem esta flag apenas planeja.")
     parser.add_argument("--allow-all-scope", action="store_true")
     parser.add_argument("--force", action="store_true", help="Sobrescreve modificações locais gerenciadas; não ignora ocupação por outro arquivo.")
+    parser.add_argument("--from-namespace", help="rebind: chave do namespace de origem; exigida sem host salvo ou com mais de um candidato.")
+    parser.add_argument("--id", dest="workflow_ids", action="append",
+                        help="rebaseline: só este workflow rastreado (repetível), com a guarda de seleção do pull unitário.")
+    parser.add_argument("--adopt-other-identity", action="store_true",
+                        help="rebaseline: inclui registros legados de outra identidade da conexão (chave girada ou pasta movida).")
     return parser
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "plan" and args.write:
         raise ValueError("plan não aceita --write; use sync pull --write.")
+    misplaced = [flag for flag, value, allowed in (("--force", args.force, {"plan", "pull"}), ("--from-namespace", args.from_namespace, {"rebind"}),
+                                                   ("--id", args.workflow_ids, {"rebaseline"}),
+                                                   ("--adopt-other-identity", args.adopt_other_identity, {"rebaseline"}))
+                 if value and args.action not in allowed]
+    if misplaced:
+        raise ValueError(f"{', '.join(misplaced)} não se aplica a sync {args.action}.")
     root = project_root(args)
     client = build_client(args)
+    if args.action == "rebind":
+        return rebind_namespace(root, client, profile=args.profile, selectors=remote_selectors(root, profile=args.profile, args=args),
+                                from_namespace=args.from_namespace, write=args.write, max_results=args.max_results)
+    if args.action == "rebaseline":
+        from n8n_cloud.rebaseline import rebaseline_bases
+        return present_sync_plan(rebaseline_bases(root, client, profile=args.profile, args=args, workflow_ids=args.workflow_ids,
+                                                  allow_all_scope=args.allow_all_scope, adopt_other_identity=args.adopt_other_identity,
+                                                  write=args.write), max_results=args.max_results)
     return present_sync_plan(sync_remote_tree(root, client, profile=args.profile, selectors=remote_selectors(root, profile=args.profile, args=args),
                             allow_all_scope=args.allow_all_scope, force=args.force, write=args.action == "pull" and args.write), max_results=args.max_results)
 
@@ -276,7 +433,7 @@ def main() -> None:
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, lambda data: json.dumps(data, ensure_ascii=False, indent=2))
-    if payload.get("partial") or payload.get("blocked") or not payload["complete"]:
+    if payload.get("partial") or payload.get("blocked") or not payload["complete"] or payload.get("needs_review"):
         raise SystemExit(1)
 
 

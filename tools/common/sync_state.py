@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from common.file_lock import atomic_write_text
 from common.project_config import active_profile, load_project_config
 
 def state_dir(root: Path) -> Path:
@@ -40,8 +41,8 @@ def load_state(root: Path, profile: str | None = None) -> dict[str, Any]:
 
 def save_state(root: Path, state: dict[str, Any], profile: str | None = None) -> Path:
     path = state_path(root, profile)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Atômico: rebind/rebaseline reescrevem bases de todos os workflows; interrupção nunca deixa JSON parcial.
+    atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     return path
 
 
