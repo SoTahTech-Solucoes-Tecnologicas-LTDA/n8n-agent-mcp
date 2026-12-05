@@ -23,7 +23,7 @@ from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope
 from common.pagination import TRANSPORT_ERRORS
 from common.project_config import active_profile, ensure_inside_root, load_project_config
 from common.remote_scope import add_remote_args, fetch_selected_workflows, remote_selectors, validate_selected_detail
-from common.sync_state import load_state, save_state, sync_content_hash
+from common.sync_state import load_state, save_state, sync_content_hash, tree_namespace_key
 from common.text import slugify
 from common.workflow_model import canonical_workflow
 from n8n_cloud._shared import add_cloud_args, build_client, assert_scope_is_safe_for_bulk_write, handle_cloud_error
@@ -73,7 +73,7 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
     catalog = fetch_selected_workflows(client, root, profile=profile, selectors=selectors, require_folders=True)
     project = catalog["selectors"]["projectId"]
     identity = _identity(client, profile, root)
-    namespace = _digest(identity + ":" + project)
+    namespace = tree_namespace_key(identity, project)
     state = load_state(root, profile)
     previous = state.get("tree_namespaces", {}).get(namespace, {})
     if previous and (previous.get("connection_identity") != identity or previous.get("remote_project_id") != project):

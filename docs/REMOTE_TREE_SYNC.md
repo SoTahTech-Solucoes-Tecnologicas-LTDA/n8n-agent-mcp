@@ -89,6 +89,17 @@ mapeamentos de IDs de pasta/workflow. Nenhum segredo ou snapshot operacional é
 gravado nesse estado. Os registros de workflows continuam disponíveis para push
 por caminho/ID e carregam connection_identity e remote_project_id.
 
+Push confirmado (`draft_state: saved`) e pull legado gravam a nova base numa
+única escrita do estado: o registro de `workflows` e o registro do namespace da
+mesma conexão + projeto que gerencia exatamente aquele arquivo avançam juntos,
+preservando pasta e projeto do namespace. O sync, o pull, o status e o diff
+seguintes não tratam a alteração já enviada como `local_modified`. Se o push
+renomeou o workflow, a base já guarda o nome confirmado e o plano realinha o
+caminho gerenciado como `update` com `from`/`to`, sem segunda cópia. Save incerto
+(`unknown` ou `different`) não avança nenhum registro; namespaces de outro
+profile, conexão ou projeto não são alterados. Divergência remota real continua
+bloqueando o push (`remote_diverged`) e, com edição local não enviada, o sync.
+
 A adoção de arquivo legado exige ID e connection_identity compatíveis; não usa
 nome. A troca para remote_tree é opt-in e o plano permite revisar as realocações.
 Manter layout antigo não exige renomear o repositório inteiro. Registros sem prova

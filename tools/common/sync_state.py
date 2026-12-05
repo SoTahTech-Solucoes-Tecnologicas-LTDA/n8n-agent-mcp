@@ -45,6 +45,30 @@ def save_state(root: Path, state: dict[str, Any], profile: str | None = None) ->
     return path
 
 
+def tree_namespace_key(connection_identity: str, remote_project_id: str) -> str:
+    """Chave do namespace remote_tree (conexão + projeto); planner e saves confirmados usam a mesma."""
+    return hashlib.sha256(f"{connection_identity}:{remote_project_id}".encode()).hexdigest()[:12]
+
+
+def _tree_record_for_file(root: Path, state: dict[str, Any], workflow_id: str, file: Path,
+                          connection_identity: str | None) -> dict[str, Any] | None:
+    """Registro remote_tree da mesma conexão + projeto que gerencia exatamente este arquivo."""
+    namespaces = state.get("tree_namespaces")
+    if not connection_identity or not isinstance(namespaces, dict):
+        return None
+    for key, namespace in namespaces.items():
+        if not isinstance(namespace, dict) or not isinstance(namespace.get("workflows"), dict):
+            continue
+        project, record = namespace.get("remote_project_id"), namespace["workflows"].get(workflow_id)
+        # Ownership exata (chave, metadados e registro); nunca por nome nem só pelo ID.
+        if (project and key == tree_namespace_key(connection_identity, project) and isinstance(record, dict)
+                and namespace.get("connection_identity") == record.get("connection_identity") == connection_identity
+                and record.get("remote_project_id") == project and isinstance(record.get("file"), str)
+                and (root / record["file"]).resolve() == file.resolve()):
+            return record
+    return None
+
+
 def workflow_file_by_remote_id(root: Path, workflow_id: str, profile: str | None = None) -> Path | None:
     state = load_state(root, profile)
     record = (state.get("workflows") or {}).get(str(workflow_id))
@@ -87,6 +111,12 @@ def upsert_workflow_state(
         "ignored_operational_fields": list(ignored_operational_fields or []),
         "last_seen_at": state["updatedAt"],
     }
+    managed = _tree_record_for_file(root, state, str(workflow_id), file, connection_identity)
+    if managed is not None:
+        # O mesmo save confirmado avança o namespace remote_tree (preservando pasta/projeto dele),
+        # e o registro legado volta a espelhá-lo como no sync; outros namespaces ficam intocados.
+        managed.update({key: value for key, value in workflows[str(workflow_id)].items() if key != "remote_project_id"})
+        workflows[str(workflow_id)] = dict(managed)
     save_state(root, state, profile)
     return workflows[str(workflow_id)]
 

@@ -38,7 +38,7 @@ from common.cli import add_common_output_args, emit_result
 from common.sync_state import load_state, upsert_workflow_state, sync_content_hash
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
-from common.workflow_model import update_workflow_dto, workflow_hash, publication_status
+from common.workflow_model import update_workflow_dto, publication_status
 from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
@@ -104,11 +104,13 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     response, save_state = reconcile_save(client, str(workflow_id), payload)
     ignored_fields = [field for field in record.get("ignored_operational_fields", []) if field not in data]
     if save_state == "saved" and isinstance(response, dict):
+        # Só save confirmado avança a base, com os hashes do planner; em remote_tree o mesmo
+        # registro do namespace que gerencia este arquivo nesta conexão/projeto avança junto.
         upsert_workflow_state(root, profile=profile, workflow_id=str(workflow_id),
                               name=response.get("name") or data.get("name"), file=path,
                               remote_updated_at=response.get("updatedAt"), remote_hash=sync_content_hash(response, ignored_fields),
                               ignored_operational_fields=ignored_fields, remote_project_id=record.get("remote_project_id"),
-                              local_hash=workflow_hash(data), connection_identity=identity)
+                              local_hash=sync_content_hash(data), connection_identity=identity)
     result = {"file": path, "workflow": {"id": workflow_id, "name": data.get("name")},
               "pushed": save_state == "saved", "draft_state": save_state, "activated": False,
               "partial": bool(mutation_error and save_state == "saved"), "validation": validation,
