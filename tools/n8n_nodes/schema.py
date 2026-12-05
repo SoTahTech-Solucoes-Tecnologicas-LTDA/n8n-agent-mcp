@@ -265,6 +265,9 @@ def resolve_parameters(schema: dict[str,Any], supplied: dict[str,Any], selectors
             pending.append(f'Tipo complexo requer schema/validação específica: {name} ({kind})')
         value=params.get(name)
         if any(p.get('required') for p in active) and (value is None or value=='' or value==[]):pending.append(f'Obrigatório: {name}')
+        elif value is None and name in supplied and kind in ('string','number','boolean','options') and any('typescript' in p for p in active):
+            # As formas TS aceitas nunca incluem null: null fornecido é valor incompatível, nunca prontidão.
+            pending.append(f'Tipo inválido: {name}')
         if name not in params:continue
         if kind=='collection':
             if not isinstance(value,dict):pending.append(f'Coleção inválida: {name}')

@@ -221,3 +221,12 @@ def test_cached_schema_from_previous_parser_format_is_not_reused(isolated,monkey
     with NodeCatalog(isolated,native=True,client=native) as cat:
         described=cat.describe(DEMO,version=1)
     assert described['availability']!='loaded_cached'
+
+
+@pytest.mark.parametrize('ts',['string','number','boolean',"'a' | 'b'","string | Expression<string>"])
+def test_null_for_typescript_scalar_is_an_incompatible_value(isolated,ts):
+    schema=parse_typescript(definition(ts,optional=True),DEMO,version=1)
+    assert 'Tipo inválido: value' in resolve_parameters(schema,{'value':None})[1]
+    assert resolve_parameters(schema,{})[1]==[]  # omitir continua válido
+    result=native_scaffold(isolated,'interface DemoParams { field?: string; }',{'field':None})
+    assert not result['local_ready'] and 'Tipo inválido: field' in result['pending']
