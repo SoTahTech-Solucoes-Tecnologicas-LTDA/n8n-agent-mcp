@@ -329,6 +329,39 @@ def set_project_credentials(
         return save_secret_store(store, path)
 
 
+def link_instance(
+    root: Path,
+    *,
+    profile: str,
+    instance: str,
+    host: str | None = None,
+    api_key: str | None = None,
+    path: Path | None = None,
+) -> Path:
+    """Vincula o profile deste repositório à instância global: credentialRef no store pessoal, nunca no repo.
+
+    A instância só é criada quando ausente (exige host e api_key); uma existente nunca é alterada. Host/chave
+    próprios do profile no store saem, pois prevaleceriam sobre a instância; segredos extras permanecem.
+    """
+    config = load_project_config(root)
+    project_id = str(config.get("id") or project_fingerprint(root))
+    with secret_store_lock(path):
+        store = load_secret_store(path)
+        before = copy.deepcopy(store)
+        instances = store.setdefault("instances", {})
+        if instance not in instances:
+            if not host or not api_key:
+                raise ValueError("Instância global ausente exige host e api_key para ser criada.")
+            instances[instance] = {"host": host.rstrip("/"), "api_key": api_key}
+        project = store.setdefault("projects", {}).setdefault(project_id, {})
+        project.setdefault("root", root.resolve().as_posix())
+        profile_data = project.setdefault("profiles", {}).setdefault(profile, {})
+        for key in ("host", "N8N_HOST", "api_key", "apiKey", "N8N_API_KEY"):
+            profile_data.pop(key, None)
+        profile_data["credentialRef"] = instance
+        return save_secret_store(store, path) if store != before else (path or secret_store_path())
+
+
 def _profile_from_store(config: dict[str, Any], profile: str) -> dict[str, Any]:
     store = load_secret_store()
     project_id = str(config.get("id") or "")

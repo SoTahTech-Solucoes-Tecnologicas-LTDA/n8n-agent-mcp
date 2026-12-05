@@ -160,6 +160,8 @@ printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set \
 n8n-agent project credentials set --profile prod --credential-ref acme-prod
 ```
 
+No setup, `--instance acme-prod` (ou a pergunta **Conexão** do assistente, que lista só nome e host) vincula o profile a uma instância global sem copiar a chave; instâncias existentes nunca são alteradas pelo setup. A precedência entre ambiente, config do repositório, store pessoal e instância, e o isolamento por conexão e profile, estão em [múltiplas instâncias](docs/MULTIPLAS_INSTANCIAS.md#precedência).
+
 ## Escopo Cloud
 
 Sem escopo, uma instância n8n pode ter workflows de várias empresas e projetos. Use escopo antes de listar, puxar ou comparar em massa.

@@ -7,7 +7,7 @@ cd meu-projeto
 n8n-agent project setup
 ```
 
-Em terminal interativo, o assistente pergunta profile, nome, diretório de workflows e modo. No modo conectado, reutiliza o store pessoal ou pede host e API key com entrada oculta. Aceita URLs como `https://exemplo.com/automacao/settings/api`, normalizando para `https://exemplo.com/automacao`. URLs com usuário, senha, query ou fragmento são recusadas.
+Em terminal interativo, o assistente pergunta profile, nome, diretório de workflows e modo. No modo conectado, pergunta a conexão: uma instância global salva, listada só com nome e host (nunca chaves), um nome novo para criar outra, ou `direta`, para host e chave somente deste repositório. Na conexão direta, reutiliza o store pessoal ou pede host e API key com entrada oculta. Aceita URLs como `https://exemplo.com/automacao/settings/api`, normalizando para `https://exemplo.com/automacao`. URLs com usuário, senha, query ou fragmento são recusadas.
 
 O setup lista projetos e pastas visíveis e permite escolher IDs ou criar recursos por capacidade anunciada pela API. Antes das criações e do pull, mostra o plano e pede autorização. Nenhuma criação é feita apenas para descobrir identidade.
 
@@ -49,6 +49,19 @@ O mesmo objeto pode vir de `--config /caminho/config.json`. Se contiver `api_key
 
 O destino do store pessoal também deve ficar fora do repositório. Se `XDG_CONFIG_HOME` resolver para uma pasta dentro do root, o setup recusa a conexão antes de acessar a rede ou gravar credenciais.
 
+## Instâncias globais e conexão direta
+
+Várias instâncias n8n podem ficar salvas uma vez no store pessoal e servir a qualquer repositório. `--instance NOME` vincula o profile deste repositório a uma delas pelo `credentialRef` no store pessoal, sem copiar a chave e sem gravar nada versionado; o teste REST usa o host e a chave da instância:
+
+```bash
+n8n-agent project setup --non-interactive --connected --profile prod \
+  --instance acme-prod --remote-project-id ID_REAL
+```
+
+Se a instância ainda não existir, informe `--host` e a chave por `--api-key-stdin` ou `N8N_API_KEY` para criá-la; sem eles, o setup para com erro acionável. Uma instância existente nunca é alterada pelo setup: host ou chave informados (opção ou ambiente) diferentes dos dela geram erro, sem gravar nada, e a atualização consciente é feita com `project credentials set --instance NOME`. Sem `--instance`, o profile mantém sua conexão atual: host e chave próprios no store, ou o `credentialRef` já vinculado. A conexão direta por repositório continua disponível. Sem perguntas (`--non-interactive` ou ferramenta MCP), essas validações rodam antes de qualquer escrita, inclusive no `--dry-run`, que mostra a instância escolhida no plano. Em `--local-only`, o vínculo fica pendente e o store não é alterado.
+
+A precedência entre ambiente, config do repositório, profile no store pessoal e instância global, e o isolamento de estado e cache por conexão e profile, estão em [múltiplas instâncias](MULTIPLAS_INSTANCIAS.md#precedência).
+
 Um pull exige manifesto existente com filtros, `--tag`, `--workflow-id` ou `--name-regex`. Para selecionar todo o universo do projeto/pasta, use `--allow-all-scope` explicitamente. O setup não amplia um escopo vazio silenciosamente.
 
 Em um profile já configurado, o setup preserva pasta, recursividade e filtro de arquivados do mesmo projeto. No assistente, o projeto é perguntado a cada execução, com a escolha atual como padrão; `novo:NOME` substitui o projeto anterior. Escolher `todas` remove explicitamente o filtro de pasta, `nova:NOME` substitui a seleção anterior pela pasta criada, e um ID de pasta ou `todas` cancela uma criação de pasta pendente.
@@ -75,7 +88,7 @@ Ctrl+C preserva arquivos, credenciais já salvas e registros de clientes conclu�
 
 Uma criação com resposta incerta, parcial ou interrompida não é repetida automaticamente. Confira o recurso no n8n e informe `--remote-project-id`/`--remote-folder-id` do recurso existente para prosseguir. Não apague o journal para tentar novamente sem verificar o estado remoto. Uma criação confirmada é reutilizada na retomada: retomar sem novas opções, ou repetir a mesma intenção, não envia outro POST. Uma criação confirmada com outro nome não bloqueia a nova intenção; o setup cria o novo recurso e mantém o anterior no journal, de modo que voltar a ele não gera duplicata. Uma criação incerta continua bloqueando qualquer POST da mesma etapa. Se uma pasta de mesmo nome já foi criada pelo alias `personal` sem ID real comprovado, a nova criação é recusada até você informar o ID existente. Autorizações permanecem válidas para a mesma intenção; alterações no plano exigem nova autorização.
 
-O journal vincula IDs e autorizações ao host REST normalizado e a um fingerprint não reversível da credencial. Trocar host ou chave exige outro profile, inclusive na rotação da chave: o setup não presume que credenciais diferentes representam a mesma conta. A recusa preserva o segredo anterior no store.
+O journal vincula IDs e autorizações ao host REST normalizado e a um fingerprint não reversível da credencial. Trocar host ou chave exige outro profile, inclusive na rotação da chave: o setup não presume que credenciais diferentes representam a mesma conta. A recusa preserva o segredo anterior no store. Com instância global, o journal guarda apenas o nome dela, registrado depois de validar a conexão, e a mesma regra vale para trocar para uma instância com outro host ou chave.
 
 Um lock não bloqueante por root/profile impede duas execuções simultâneas do mesmo profile de repetirem o mesmo POST: a segunda é recusada antes de alterar estado, com instrução para aguardar e retomar. Profiles diferentes podem rodar ao mesmo tempo. Os arquivos do root compartilhados entre profiles (`n8n-agent.json`, `.n8n-agent/cloud-scope.json`, `.n8n-agent/mode.json`, contexto e registros de clientes) são relidos e gravados sob um lock do root (`.n8n-agent/state/root.lock`, no diretório de estado ignorado pelo Git), em seções curtas, sem rede nem perguntas. Cada execução altera só o próprio profile e preserva o restante do arquivo. `project init`, `project register`, `project profile set-active` e `project scope init|add|remove` usam o mesmo lock. A espera por ele é limitada a 10 s: se outro processo o mantiver por mais tempo, o comando para com erro acionável, sem gravar a etapa, e o setup pode ser retomado.
 
@@ -102,4 +115,4 @@ n8n-agent project setup --non-interactive --connected --profile dev \
 
 Defina `N8N_MCP_URL`/`N8N_MCP_TOKEN` no ambiente pessoal ou use `--native-url` e stdin para token. O doctor compara evidências REST/MCP. Mesmo host, projeto acessível ou `identity: unverified` não comprovam mesma conta; o setup não cruza IDs entre conexões.
 
-A ferramenta MCP `project_setup` usa o mesmo engine, sem perguntas e com `local_only` explícito. Segredos vêm somente do ambiente/store pessoal; argumentos `api_key` e `native_token` são recusados para evitar persistência no histórico da ferramenta. `dry_run: true` é o plano sem escrita/rede e `apply_remote: true` autoriza as ações explicitamente selecionadas. O modo local-only da sessão continua sendo propagado pelo dispatcher compartilhado.
+A ferramenta MCP `project_setup` usa o mesmo engine, sem perguntas e com `local_only` explícito. Segredos vêm somente do ambiente/store pessoal; argumentos `api_key` e `native_token` são recusados para evitar persistência no histórico da ferramenta. `instance` escolhe a instância global como `--instance`; para criá-la, o host vem de `host` e a chave de `N8N_API_KEY`. `dry_run: true` é o plano sem escrita/rede e `apply_remote: true` autoriza as ações explicitamente selecionadas. O modo local-only da sessão continua sendo propagado pelo dispatcher compartilhado.

@@ -775,6 +775,7 @@ TOOLS: dict[str, ToolDef] = {
             "profile": _str("Profile isolado."), "name": _str("Nome local."), "workflows_dir": _str("Diretório relativo."),
             "local_only": _bool("Bloqueia rede; false não remove bloqueio imposto por ambiente/sessão/projeto."),
             "host": _str("Host REST sem segredos; chave via env/store."),
+            "instance": _str("Instância global do store pessoal (nome): existente é só vinculada, nunca alterada; ausente é criada com host e N8N_API_KEY."),
             "bootstrap": _str("Conteúdo inicial.", enum=["empty", "pull"]),
             "remote_project_id": _str("ID real remoto; personal é alias somente de pastas."),
             "remote_folder_id": _str("ID de pasta ou 0 para raiz."),

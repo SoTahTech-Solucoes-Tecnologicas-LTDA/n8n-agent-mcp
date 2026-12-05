@@ -19,7 +19,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import load_cloud_scope, write_cloud_scope
 from common.file_lock import FileLockError, atomic_write_text, exclusive_lock, require_support, root_lock
-from common.project_config import active_profile, ensure_inside_root, find_project_config, load_project_config, resolve_project_credentials, secret_store_path, set_project_credentials
+from common.project_config import active_profile, ensure_inside_root, find_project_config, link_instance, load_project_config, load_secret_store, resolve_project_credentials, secret_store_lock, secret_store_path, set_project_credentials
 from common.project_mode import is_local_only, write_mode
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -105,10 +105,114 @@ def _path_relative(root: Path, value: str) -> str:
     return path.as_posix()
 
 
+_HOST_FIELDS = ("host", "N8N_HOST")
+_KEY_FIELDS = ("api_key", "apiKey", "N8N_API_KEY")
+_REF_FIELDS = ("credentialRef", "credential_ref")
+
+
+def _field(data: Any, fields: tuple[str, ...]) -> str | None:
+    return next((str(data[name]) for name in fields if isinstance(data, dict) and data.get(name)), None)
+
+
+def _same_host(value: str, host: str) -> bool:
+    try:
+        return normalize_host(value) == host
+    except SetupError:
+        return False
+
+
+def _instance_name(value: Any) -> str:
+    name = str(value).strip()
+    if not name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise SetupError("Nome de instância inválido; use um nome sem caracteres de controle.")
+    return name
+
+
+def _connection_sources(root: Path, profile: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Somente leitura: profile no config do repositório, profile deste repositório no store pessoal e instâncias globais."""
+    config = load_project_config(root)
+    profiles = config.get("profiles") if isinstance(config.get("profiles"), dict) else {}
+    try:
+        store = load_secret_store()
+        stored = store["projects"].get(str(config.get("id")), {}).get("profiles", {}).get(profile, {})
+    except (ValueError, OSError, AttributeError):
+        raise SetupError("Store pessoal de credenciais ilegível; confira o JSON fora do repositório. Conteúdo omitido.") from None
+    repo = profiles.get(profile)
+    return repo if isinstance(repo, dict) else {}, stored if isinstance(stored, dict) else {}, store["instances"]
+
+
+def _selected_instance(repo: dict[str, Any], stored: dict[str, Any], options: dict[str, Any], explicit: dict[str, Any]) -> str | None:
+    """--instance desta execução > host/chave próprios do profile no store (conexão direta) > credentialRef do
+    profile (config do repositório, depois store pessoal) > instância registrada no journal."""
+    if explicit.get("instance"):
+        return explicit["instance"]
+    if _field(stored, _HOST_FIELDS + _KEY_FIELDS):
+        return None
+    return _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS) or options.get("instance")
+
+
+def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any] | None:
+    """Instância global selecionada e validada sem gravar nada; None mantém a conexão direta do repositório.
+
+    Existente nunca é alterada; ausente só é criada com host e chave desta execução (opção, ambiente ou pergunta).
+    Valores do repositório que prevalecem sobre a instância em tempo de execução não podem divergir dela.
+    """
+    repo, stored, instances = _connection_sources(root, profile)
+    name = _selected_instance(repo, stored, options, explicit)
+    if not name:
+        return None
+    key_env = _field(repo, ("apiKeyEnv", "api_key_env"))
+    host = options.get("host") or os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")
+    key = options.get("api_key") or os.environ.get("N8N_API_KEY") or (os.environ.get(key_env) if key_env else None)
+    host = normalize_host(str(host)) if host else None
+    record = instances.get(name)
+    if record is None and not (host and key):
+        raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nada foi gravado.")
+    if record is not None:
+        known_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
+        try:
+            known_host = normalize_host(known_host) if known_host and known_key else None
+        except SetupError:
+            known_host = None
+        if not known_host:
+            raise SetupError(f"Instância global {name!r} incompleta ou com host inválido; corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin e retome. Nada foi gravado.")
+        if (host and host != known_host) or (key and key != known_key):
+            raise SetupError(f"Host/chave informados (opção ou ambiente) divergem da instância global {name!r}, que pode servir a outros repositórios; o setup não a altera. Para atualizá-la conscientemente: n8n-agent project credentials set --instance {name} --host URL --api-key-stdin. Para outra conexão, remova N8N_HOST/N8N_API_KEY do ambiente ou escolha outra instância/profile. Nada foi gravado.")
+        host, key = known_host, known_key
+    if _field(repo, _REF_FIELDS) not in {None, name}:
+        raise SetupError("O config do repositório vincula este profile a outra instância (credentialRef), que prevalece em tempo de execução; ajuste o config ou use outro profile. Nada foi gravado.")
+    if (_field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host)) or _field(repo, _KEY_FIELDS) not in {None, key}:
+        raise SetupError(f"O config do repositório define host/chave para este profile diferentes da instância {name!r}, e eles prevalecem sobre ela em tempo de execução; ajuste o config ou use outro profile. Nada foi gravado.")
+    if (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)) or _field(stored, _KEY_FIELDS) not in {None, key}:
+        raise SetupError(f"O profile já tem host/chave próprios no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nada foi gravado.")
+    return {"instance": name, "host": host, "api_key": str(key), "created": record is None}
+
+
+def _ask_instance(prompt: Callable[[str], str], hidden: Callable[[str], str], display: Callable[[str], None], root: Path, profile: str,
+                  options: dict[str, Any], explicit: dict[str, Any]) -> bool:
+    """Assistente conectado: instância global (lista só nome e host, nunca chaves) ou conexão direta; True = direta."""
+    from common.native_mcp import safe_url
+    repo, stored, instances = _connection_sources(root, profile)
+    listing = [{"name": name, "host": safe_url(_field(record, _HOST_FIELDS))} for name, record in sorted(instances.items()) if isinstance(record, dict)]
+    if listing:
+        display(json.dumps({"instances": listing}, ensure_ascii=False))
+    answer = _ask(prompt, "Conexão: instância global (nome existente ou novo) ou direta", _selected_instance(repo, stored, options, explicit) or "direta")
+    if answer == "direta":
+        return True
+    explicit["instance"] = options["instance"] = _instance_name(answer)
+    if options["instance"] not in instances:  # nova instância: host e chave desta execução; chave oculta
+        default = options.get("host") or os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")
+        options["host"] = _ask(prompt, f"Host REST da nova instância {options['instance']}", normalize_host(str(default)) if default else "")
+        if not (options.get("api_key") or os.environ.get("N8N_API_KEY")):
+            options["api_key"] = hidden("API key REST da nova instância (oculta): ").strip() or None
+    return False
+
+
 def _public_plan(options: dict[str, Any], root: Path, profile: str, local: bool) -> dict[str, Any]:
     # Projeto ainda a criar aparece como destino; nunca um ID anterior.
     target = {"project_id": None, "new_project": options["new_project"]} if options.get("new_project") and not options.get("remote_project_id") else {"project_id": options.get("remote_project_id")}
     return {"root": str(root), "profile": profile, "local_only": local,
+            **({"instance": options["instance"]} if options.get("instance") and not local else {}),
             "local": ["Preparar arquivos ausentes sem substituir existentes", "Salvar credenciais fornecidas apenas no store pessoal", "Registrar clientes com merge seguro"],
             "remote": [] if local else [
                 *([{"action": "create_project", "name": options["new_project"]}] if options.get("new_project") and not options.get("remote_project_id") else []),
@@ -243,6 +347,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     for existing, new, label in (("remote_project_id", "new_project", "projeto"), ("remote_folder_id", "new_folder", "pasta")):
         if explicit.get(existing) and explicit.get(new):
             raise SetupError(f"Escolha --{existing.replace('_', '-')} ({label} existente) ou --{new.replace('_', '-')} (criação), não ambos; nenhuma ação executada.")
+    if "instance" in explicit:
+        explicit["instance"] = options["instance"] = _instance_name(explicit["instance"])
     root = detect_root(options.get("root"))
     config = load_project_config(root)
     profile = active_profile(config, options.get("profile"))
@@ -277,6 +383,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     options["clients"] = list(dict.fromkeys(clients))
     if any(client not in CLIENTS for client in options["clients"]):
         raise SetupError("Cliente inválido; escolha codex, claude, gemini ou copilot.")
+    if not local and not interactive:
+        # Instância validada antes de qualquer escrita (também no dry-run); no assistente, depois da escolha.
+        options["instance"] = (_instance_plan(root, profile, options, explicit) or {}).get("instance")
     if options.get("dry_run"):
         return {"status": "planned", "dry_run": True, "dry_run_kind": "local_read_only", "plan": _public_plan(options, root, profile, local), "ready": False, "pending": ["Aplicar setup e validar conexão/cliente."], "next_commands": ["n8n-agent project setup --help"]}
     result: dict[str, Any] = {"root": str(root), "profile": profile, "local_only": local, "status": "pending", "ready": False, "pending": [], "next_commands": []}
@@ -328,17 +437,24 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             if not local:
                 if secret_store_path().resolve().is_relative_to(root.resolve()):
                     raise SetupError("O store pessoal precisa ficar fora do root; ajuste XDG_CONFIG_HOME antes de conectar.")
-                host = options.get("host") or credentials.get("host")
-                if host:
+                direct = interactive and _ask_instance(prompt, hidden, display, root, profile, options, explicit)
+                connection = None if direct else _instance_plan(root, profile, options, explicit)
+                options["instance"] = connection and connection["instance"]
+                if connection:
+                    # Instância global: host/chave dela (ou desta execução, ao criar), nunca perguntados de novo.
+                    host, key = connection["host"], connection["api_key"]
+                else:
+                    host = options.get("host") or credentials.get("host")
+                    if host:
+                        host = normalize_host(str(host))
+                    key = options.get("api_key") or credentials.get("api_key")
+                    if interactive:
+                        host = _ask(prompt, "Host REST (aceita URL Settings/API)", str(host or ""))
+                        if not key:
+                            key = hidden("API key REST (oculta): ").strip()
+                    if not host or not key:
+                        raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
                     host = normalize_host(str(host))
-                key = options.get("api_key") or credentials.get("api_key")
-                if interactive:
-                    host = _ask(prompt, "Host REST (aceita URL Settings/API)", str(host or ""))
-                    if not key:
-                        key = hidden("API key REST (oculta): ").strip()
-                if not host or not key:
-                    raise SetupError("Conexão REST incompleta: informe --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
-                host = normalize_host(str(host))
                 # Explicit host/key come from memory/store, never CLI output or journal.
                 args = argparse.Namespace(root=str(root), profile=profile, host=host, api_key=str(key), timeout=options.get("timeout", 15), verbose=False, allow_cloud=False)
                 client = build_client(args)
@@ -352,7 +468,18 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 state["remote_identity"] = identity
                 _save(journal_path, state)
                 _step(journal_path, state, "credentials", "intent")
-                set_project_credentials(root, profile=profile, host=host, api_key=str(key))
+                if connection:
+                    with secret_store_lock():  # relê sob o lock: outra execução pode ter criado ou alterado a instância
+                        current = _instance_plan(root, profile, options, explicit)
+                        if not current or (current["instance"], current["host"], current["api_key"]) != (connection["instance"], host, key):
+                            raise SetupError("A instância global mudou durante o setup (outra execução); nada foi vinculado. Confira-a com project credentials list --instances e execute novamente.")
+                        link_instance(root, profile=profile, instance=current["instance"], host=host, api_key=key)
+                    # O journal guarda só o nome público da instância, já validada com esta identidade.
+                    state["choices"]["instance"] = current["instance"]
+                    result["instance"] = {"name": current["instance"], "created": current["created"]}
+                else:
+                    set_project_credentials(root, profile=profile, host=host, api_key=str(key))
+                    state["choices"].pop("instance", None)
                 _step(journal_path, state, "credentials", "done")
                 from common.capabilities import discover_capabilities
                 from n8n_cloud.organization import list_projects, list_folders, resolve_personal_project_id, project_mutation, folder_mutation, resource_id
@@ -509,6 +636,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 result["rest"] = {"authenticated": False, "status": "blocked_local_only"}
                 if options.get("bootstrap") == "pull" or options.get("new_project") or options.get("new_folder") or options.get("native"):
                     result["pending"].append("Ações remotas/native adiadas por local-only; nenhum acesso remoto executado.")
+                if explicit.get("instance"):
+                    result["pending"].append("Vínculo com a instância global adiado por local-only; o store pessoal não foi alterado.")
             if interactive and not options["clients"]:
                 selected = _ask(prompt, "Clientes separados por vírgula (codex,claude,gemini,copilot; vazio adia)")
                 options["clients"] = [part.strip() for part in selected.split(",") if part.strip()]
@@ -589,6 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="JSON de opções; prefira arquivo fora do repositório para segredos.")
     parser.add_argument("--stdin-config", action="store_true", help="Lê JSON de opções/segredos de stdin; não combina com --api-key-stdin.")
     parser.add_argument("--api-key-stdin", action="store_true")
+    parser.add_argument("--instance", help="Instância global do store pessoal, reutilizável entre repositórios: vincula o profile; cria só se ausente (--host e chave por --api-key-stdin/N8N_API_KEY); nunca altera uma existente.")
     parser.add_argument("--native-token-stdin", action="store_true")
     parser.add_argument("--name")
     parser.add_argument("--workflows-dir")
