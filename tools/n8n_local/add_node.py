@@ -69,22 +69,14 @@ def _parse_position(value: str) -> list[int | float]:
     return parsed
 
 
-def collect_payload(args: argparse.Namespace) -> dict[str, object]:
+def add_node_data(args: argparse.Namespace, node: dict[str, Any]) -> dict[str, object]:
+    """Shared insertion engine for explicit add-node and catalogue scaffolding."""
     root = project_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     before = read_workflow_json(path)
     after = copy.deepcopy(before)
-    params: dict[str, Any] = read_json(Path(args.params_file)) if args.params_file else {}
-    node = {
-        "parameters": params,
-        "type": args.node_type,
-        "typeVersion": int(args.typeVersion) if float(args.typeVersion).is_integer() else args.typeVersion,
-        "position": _parse_position(args.position),
-        "id": str(uuid.uuid4()),
-        "name": args.name,
-    }
-    if any(item.get("name") == args.name for item in after.get("nodes") or [] if isinstance(item, dict)):
-        raise SystemExit(f"Já existe node com nome {args.name!r}.")
+    if any(item.get("name") == node["name"] for item in after.get("nodes") or [] if isinstance(item, dict)):
+        raise SystemExit(f"Já existe node com nome {node['name']!r}.")
     after.setdefault("nodes", []).append(node)
     validation = validate_workflow_data(after)
     if args.apply and validation["ok"]:
@@ -103,6 +95,19 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             side_a_lines=node_line_index(path),
         ),
     }
+
+
+def collect_payload(args: argparse.Namespace) -> dict[str, object]:
+    params: dict[str, Any] = read_json(Path(args.params_file)) if args.params_file else {}
+    node = {
+        "parameters": params,
+        "type": args.node_type,
+        "typeVersion": int(args.typeVersion) if float(args.typeVersion).is_integer() else args.typeVersion,
+        "position": _parse_position(args.position),
+        "id": str(uuid.uuid4()),
+        "name": args.name,
+    }
+    return add_node_data(args, node)
 
 
 def render_text(payload: dict[str, object]) -> str:

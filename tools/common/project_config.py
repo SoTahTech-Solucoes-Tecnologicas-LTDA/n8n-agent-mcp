@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from common.file_lock import atomic_write_text, exclusive_lock
+
 
 CONFIG_FILENAMES = (
     "n8n-agent.json",
@@ -68,12 +70,8 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json_private(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    # Temporário único criado já 0600 e trocado por os.replace: sem janela com permissão padrão.
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", private=True)
 
 
 def _deep_merge(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
@@ -93,6 +91,18 @@ def _xdg_config_home() -> Path:
 
 def secret_store_path() -> Path:
     return _xdg_config_home() / "n8n-agent" / "credentials.json"
+
+
+STORE_BUSY = "Outra execução do n8n-agent está gravando o store pessoal de credenciais; aguarde sua conclusão e execute novamente. O store não foi alterado por esta operação."
+
+
+def secret_store_lock(path: Path | None = None):
+    """Lock do store pessoal (compartilhado por todos os repositórios), ao lado do arquivo e fora do repo.
+
+    Todo gravador do store, inclusive de instâncias globais, relê e grava dentro desta seção.
+    """
+    store_path = (path or secret_store_path()).resolve()
+    return exclusive_lock(store_path.with_name(store_path.name + ".lock"), busy=STORE_BUSY, private=True)
 
 
 def find_project_config(root: Path) -> Path | None:
@@ -206,7 +216,7 @@ def workflow_slug(workflow: dict[str, Any]) -> str:
     return slugify(value)
 
 
-def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[str, Any] | None = None) -> Path:
+def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[str, Any] | None = None, *, profile: str | None = None) -> Path:
     from common.text import slugify
 
     data = config or load_project_config(root)
@@ -234,7 +244,7 @@ def workflow_relative_path(root: Path, workflow: dict[str, Any], config: dict[st
         if tag:
             return Path(slugify(tag)) / f"{workflow_slug(workflow)}.json"
     if layout == "by_profile":
-        profile = active_profile(data)
+        profile = active_profile(data, profile)
         return Path(slugify(profile)) / f"{workflow_slug(workflow)}.json"
     if layout == "by_tag_or_flat":
         tag = _first_tag(workflow)
@@ -274,7 +284,8 @@ def save_secret_store(payload: dict[str, Any], path: Path | None = None) -> Path
     payload.setdefault("version", 1)
     payload.setdefault("projects", {})
     payload.setdefault("instances", {})
-    _write_json_private(store_path, payload)
+    with secret_store_lock(store_path):
+        _write_json_private(store_path, payload)
     return store_path
 
 
@@ -291,29 +302,64 @@ def set_project_credentials(
 ) -> Path:
     config = load_project_config(root)
     project_id = str(config.get("id") or project_fingerprint(root))
-    store = load_secret_store(path)
-    project = store.setdefault("projects", {}).setdefault(project_id, {})
-    project.setdefault("root", root.resolve().as_posix())
-    project_profiles = project.setdefault("profiles", {})
-    profile_data = project_profiles.setdefault(profile, {})
-    ref = credential_ref or instance
-    if ref:
-        profile_data["credentialRef"] = ref
-    if instance:
-        instance_data = store.setdefault("instances", {}).setdefault(instance, {})
-        if host:
-            instance_data["host"] = host.rstrip("/")
-        if api_key:
-            instance_data["api_key"] = api_key
-        if secrets:
-            instance_data.setdefault("secrets", {}).update(secrets)
-    elif host:
-        profile_data["host"] = host.rstrip("/")
-    if api_key and not instance:
-        profile_data["api_key"] = api_key
-    if secrets and not instance:
-        profile_data.setdefault("secrets", {}).update(secrets)
-    return save_secret_store(store, path)
+    # O store é compartilhado por todos os repositórios: relê e grava sob o lock, alterando só as chaves deste profile/instância.
+    with secret_store_lock(path):
+        store = load_secret_store(path)
+        project = store.setdefault("projects", {}).setdefault(project_id, {})
+        project.setdefault("root", root.resolve().as_posix())
+        project_profiles = project.setdefault("profiles", {})
+        profile_data = project_profiles.setdefault(profile, {})
+        ref = credential_ref or instance
+        if ref:
+            profile_data["credentialRef"] = ref
+        if instance:
+            instance_data = store.setdefault("instances", {}).setdefault(instance, {})
+            if host:
+                instance_data["host"] = host.rstrip("/")
+            if api_key:
+                instance_data["api_key"] = api_key
+            if secrets:
+                instance_data.setdefault("secrets", {}).update(secrets)
+        elif host:
+            profile_data["host"] = host.rstrip("/")
+        if api_key and not instance:
+            profile_data["api_key"] = api_key
+        if secrets and not instance:
+            profile_data.setdefault("secrets", {}).update(secrets)
+        return save_secret_store(store, path)
+
+
+def link_instance(
+    root: Path,
+    *,
+    profile: str,
+    instance: str,
+    host: str | None = None,
+    api_key: str | None = None,
+    path: Path | None = None,
+) -> Path:
+    """Vincula o profile deste repositório à instância global: credentialRef no store pessoal, nunca no repo.
+
+    A instância só é criada quando ausente (exige host e api_key); uma existente nunca é alterada. Host/chave
+    próprios do profile no store saem, pois prevaleceriam sobre a instância; segredos extras permanecem.
+    """
+    config = load_project_config(root)
+    project_id = str(config.get("id") or project_fingerprint(root))
+    with secret_store_lock(path):
+        store = load_secret_store(path)
+        before = copy.deepcopy(store)
+        instances = store.setdefault("instances", {})
+        if instance not in instances:
+            if not host or not api_key:
+                raise ValueError("Instância global ausente exige host e api_key para ser criada.")
+            instances[instance] = {"host": host.rstrip("/"), "api_key": api_key}
+        project = store.setdefault("projects", {}).setdefault(project_id, {})
+        project.setdefault("root", root.resolve().as_posix())
+        profile_data = project.setdefault("profiles", {}).setdefault(profile, {})
+        for key in ("host", "N8N_HOST", "api_key", "apiKey", "N8N_API_KEY"):
+            profile_data.pop(key, None)
+        profile_data["credentialRef"] = instance
+        return save_secret_store(store, path) if store != before else (path or secret_store_path())
 
 
 def _profile_from_store(config: dict[str, Any], profile: str) -> dict[str, Any]:

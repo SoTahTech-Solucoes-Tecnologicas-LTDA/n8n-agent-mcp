@@ -22,7 +22,7 @@ def add_common_output_args(
 ) -> None:
     parser.add_argument(
         "--root",
-        help="Pasta raiz analisada. Por padrão usa a pasta pai do kit.",
+        help="Pasta raiz analisada. Padrão: N8N_AGENT_ROOT ou diretório atual.",
     )
     if include_format_overrides:
         parser.add_argument("--format", choices=("toon", "json", "text"), default="toon")

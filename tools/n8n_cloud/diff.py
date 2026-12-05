@@ -33,26 +33,28 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import workflow_file_by_remote_id
+from common.export_safety import assert_versionable_export
+from common.workflow_model import publication_status
+from common.sync_resolution import resolve_managed_local
+from common.capabilities import _identity
 from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
     build_client,
     clean_workflow_payload,
-    fetch_all_workflows,
+    fetch_workflows_for_args,
     handle_cloud_error,
     local_workflows_by_id,
     local_workflows_by_name,
     maybe_filter_by_scope,
     render_scope_lines,
-    resolve_local_for_id,
 )
 from n8n_local._shared import canonical_hash, node_line_index, project_root, read_workflow_json, structural_diff_data
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Diff remoto vs local.")
-    add_common_output_args(parser, include_max_results=False)
+    add_common_output_args(parser)
     add_cloud_args(parser)
     add_scope_arg(parser)
     parser.add_argument("workflow_id", nargs="?")
@@ -76,12 +78,42 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     if not args.scope and not args.workflow_id:
         raise SystemExit("Informe workflow_id para diff unitário ou use --scope para diff do escopo do projeto.")
     client = build_client(args)
+    from n8n_cloud.remote_sync import tree_layout_enabled, build_sync_plan
+    from common.remote_scope import remote_selectors
+    if tree_layout_enabled(root):
+        if args.against or args.node:
+            raise ValueError("remote_tree diff mostra plano estrutural por ID; use local diff para comparação de node/arquivo.")
+        result = build_sync_plan(root, client, profile=args.profile,
+                                 selectors=remote_selectors(root, profile=args.profile, args=args),
+                                 only_id=args.workflow_id, scope=bool(args.scope), enforce_scope_guard=False)
+        from n8n_cloud.remote_sync import present_sync_plan
+        return {**present_sync_plan(result, max_results=args.max_results), "remote_tree": True}
+    identity = _identity(client, getattr(args, "profile", None), root)
     if not args.scope:
-        remote = clean_workflow_payload(client.get(f"/workflows/{args.workflow_id}"))
-        local_path = resolve_local_for_id(root, args.workflow_id, against=args.against)
+        from common.remote_scope import selected_workflow_context, validate_selected_detail
+        context = selected_workflow_context(client, root, args.workflow_id, profile=args.profile, args=args)
+        remote_full = client.get(f"/workflows/{args.workflow_id}")
+        validate_selected_detail(remote_full, context)
+        remote = clean_workflow_payload(remote_full)
+        resolution = resolve_managed_local(root, args.workflow_id, profile=getattr(args, "profile", None),
+                                           connection_identity=identity, remote_name=remote_full.get("name"),
+                                           by_id=local_workflows_by_id(root), by_name=local_workflows_by_name(root),
+                                           against=args.against)
+        local_path = resolution["path"]
+        if local_path is None:
+            return {"workflow_id": args.workflow_id, "local": None, "status": resolution["status"],
+                    "mapping_status": resolution["status"], "diff": {}}
+
         local = clean_workflow_payload(read_workflow_json(local_path))
+        # Operational snapshots omitted by the local export do not enter a public diff.
+        for field in ("pinData", "staticData"):
+            if field not in local:
+                remote.pop(field, None)
+        assert_versionable_export(local)
+        assert_versionable_export(remote)
         return {
             "workflow_id": args.workflow_id,
+            "publication": publication_status(remote_full),
             "local": local_path,
             "diff": structural_diff_data(
                 local,
@@ -95,7 +127,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(
         root,
-        fetch_all_workflows(client),
+        fetch_workflows_for_args(client, root, args),
         enabled=True,
     )
     by_id = local_workflows_by_id(root)
@@ -104,24 +136,28 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     for remote_light in remote_workflows:
         workflow_id = str(remote_light.get("id") or "")
         remote = clean_workflow_payload(client.get(f"/workflows/{workflow_id}"))
-        local_path = by_id.get(workflow_id) or workflow_file_by_remote_id(root, workflow_id, getattr(args, "profile", None))
-        id_mismatch = False
-        if not local_path:
-            same_name = by_name.get(str(remote_light.get("name") or ""), [])
-            if len(same_name) == 1:
-                local_path = same_name[0]
-                id_mismatch = True
+        resolution = resolve_managed_local(root, workflow_id, profile=getattr(args, "profile", None),
+                                           connection_identity=identity, remote_name=remote_light.get("name"),
+                                           by_id=by_id, by_name=by_name)
+        local_path, id_mismatch = resolution["path"], resolution["id_mismatch"]
         if not local_path:
             records.append(
                 {
                     "id": workflow_id,
                     "name": remote_light.get("name"),
-                    "status": "remote-only",
+                    "status": "identity_mismatch" if resolution["status"] == "identity_mismatch" else "remote-only",
+                    "mapping_status": resolution["status"],
                     "local": None,
                 }
             )
             continue
         local = clean_workflow_payload(read_workflow_json(local_path))
+        # Operational snapshots omitted by the local export do not enter a public diff.
+        for field in ("pinData", "staticData"):
+            if field not in local:
+                remote.pop(field, None)
+        assert_versionable_export(local)
+        assert_versionable_export(remote)
         diff = structural_diff_data(
             local,
             remote,
@@ -151,6 +187,9 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 
 
 def render_text(payload: dict[str, object]) -> str:
+    if payload.get("remote_tree"):
+        import json
+        return json.dumps(payload, ensure_ascii=False, indent=2)
     if "scope" in payload:
         lines = [*render_scope_lines(payload["scope"]), f"workflows: {payload['total']}"]
         for warning in payload.get("warnings", []):
@@ -160,6 +199,8 @@ def render_text(payload: dict[str, object]) -> str:
         for item in payload["workflows"]:
             lines.append(f"  {item['status']} {item['id']} {item['name']} local={item.get('local') or '-'}")
         return "\n".join(lines)
+    if payload.get("mapping_status"):
+        return f"workflow_id: {payload['workflow_id']}\nstatus: {payload['mapping_status']}\nlocal: -"
     diff = payload["diff"]
     lines = [f"workflow_id: {payload['workflow_id']}", f"local: {payload['local']}"]
     for key, value in diff.items():

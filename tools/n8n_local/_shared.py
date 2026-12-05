@@ -362,6 +362,10 @@ def save_workflow(path: Path, data: dict[str, Any]) -> None:
 
 
 def flattened(value: Any, prefix: str = "") -> dict[str, Any]:
+    # Empty containers are editable values too: dropping them hid changes in
+    # unknown node parameters, even though the canonical hash changed.
+    if isinstance(value, (dict, list)) and not value and prefix:
+        return {prefix: value}
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, item in value.items():
@@ -398,6 +402,14 @@ def _diff_item(path: str, side_a_value: Any, side_b_value: Any, side_a_label: st
         side_a_label: side_a_value,
         side_b_label: side_b_value,
     }
+
+
+def _workflow_fields_diff(side_a: dict[str, Any], side_b: dict[str, Any], label_a: str, label_b: str) -> list[dict[str, Any]]:
+    from common.workflow_model import canonical_workflow as editable_workflow
+    left, right = editable_workflow(side_a), editable_workflow(side_b)
+    return [_diff_item(key, left.get(key), right.get(key), label_a, label_b)
+            for key in sorted((set(left) | set(right)) - {"nodes", "connections", "settings"})
+            if left.get(key) != right.get(key)]
 
 
 def structural_diff_data(
@@ -485,6 +497,7 @@ def structural_diff_data(
         "connections_removed": connections_removed,
         "connections_changed": connections_changed,
         "settings_changed": settings_changed,
+        "workflow_fields_changed": _workflow_fields_diff(side_a, side_b, side_a_label, side_b_label),
     }
 
 
@@ -568,8 +581,8 @@ def validate_workflow_data(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def canonical_hash(data: dict[str, Any]) -> str:
-    payload = canonical_workflow(data)
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    from common.workflow_model import workflow_hash
+    return workflow_hash(data)
 
 
 def local_path_for_remote(root: Path, workflow: dict[str, Any]) -> Path:

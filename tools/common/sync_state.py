@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,22 @@ def state_path(root: Path, profile: str | None = None) -> Path:
     config = load_project_config(root)
     selected = active_profile(config, profile)
     safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
-    return state_dir(root) / f"{safe}.json"
+    digest = hashlib.sha256(selected.encode()).hexdigest()[:12]
+    return state_dir(root) / f"{safe}-{digest}.json"
 
 
 def load_state(root: Path, profile: str | None = None) -> dict[str, Any]:
     path = state_path(root, profile)
+    selected = active_profile(load_project_config(root), profile)
     if not path.exists():
-        return {"version": 1, "profile": active_profile(load_project_config(root), profile), "workflows": {}}
+        safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
+        legacy = state_dir(root) / f"{safe}.json"
+        if legacy.exists():
+            candidate = json.loads(legacy.read_text(encoding="utf-8"))
+            # Sanitized legacy filenames can collide; recorded identity must match exactly.
+            if candidate.get("profile") == selected:
+                return candidate
+        return {"version": 1, "profile": selected, "workflows": {}}
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data.get("workflows"), dict):
         data["workflows"] = {}
@@ -33,6 +43,30 @@ def save_state(root: Path, state: dict[str, Any], profile: str | None = None) ->
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def tree_namespace_key(connection_identity: str, remote_project_id: str) -> str:
+    """Chave do namespace remote_tree (conexão + projeto); planner e saves confirmados usam a mesma."""
+    return hashlib.sha256(f"{connection_identity}:{remote_project_id}".encode()).hexdigest()[:12]
+
+
+def _tree_record_for_file(root: Path, state: dict[str, Any], workflow_id: str, file: Path,
+                          connection_identity: str | None) -> dict[str, Any] | None:
+    """Registro remote_tree da mesma conexão + projeto que gerencia exatamente este arquivo."""
+    namespaces = state.get("tree_namespaces")
+    if not connection_identity or not isinstance(namespaces, dict):
+        return None
+    for key, namespace in namespaces.items():
+        if not isinstance(namespace, dict) or not isinstance(namespace.get("workflows"), dict):
+            continue
+        project, record = namespace.get("remote_project_id"), namespace["workflows"].get(workflow_id)
+        # Ownership exata (chave, metadados e registro); nunca por nome nem só pelo ID.
+        if (project and key == tree_namespace_key(connection_identity, project) and isinstance(record, dict)
+                and namespace.get("connection_identity") == record.get("connection_identity") == connection_identity
+                and record.get("remote_project_id") == project and isinstance(record.get("file"), str)
+                and (root / record["file"]).resolve() == file.resolve()):
+            return record
+    return None
 
 
 def workflow_file_by_remote_id(root: Path, workflow_id: str, profile: str | None = None) -> Path | None:
@@ -54,6 +88,9 @@ def upsert_workflow_state(
     remote_updated_at: str | None = None,
     remote_hash: str | None = None,
     local_hash: str | None = None,
+    connection_identity: str | None = None,
+    remote_project_id: str | None = None,
+    ignored_operational_fields: list[str] | None = None,
 ) -> dict[str, Any]:
     state = load_state(root, profile)
     state["updatedAt"] = datetime.now(timezone.utc).isoformat()
@@ -69,7 +106,27 @@ def upsert_workflow_state(
         "remote_updatedAt": remote_updated_at,
         "remote_hash": remote_hash,
         "local_hash": local_hash,
+        "connection_identity": connection_identity,
+        "remote_project_id": remote_project_id,
+        "ignored_operational_fields": list(ignored_operational_fields or []),
         "last_seen_at": state["updatedAt"],
     }
+    managed = _tree_record_for_file(root, state, str(workflow_id), file, connection_identity)
+    if managed is not None:
+        # O mesmo save confirmado avança o namespace remote_tree (preservando pasta/projeto dele),
+        # e o registro legado volta a espelhá-lo como no sync; outros namespaces ficam intocados.
+        managed.update({key: value for key, value in workflows[str(workflow_id)].items() if key != "remote_project_id"})
+        workflows[str(workflow_id)] = dict(managed)
     save_state(root, state, profile)
     return workflows[str(workflow_id)]
+
+
+def sync_content_hash(data: dict[str, Any], ignored_operational_fields: list[str] | None = None) -> str:
+    """Hash the editable content actually exported, never operational snapshots."""
+    from common.workflow_model import workflow_hash
+    projected = dict(data)
+    for field in ignored_operational_fields or []:
+        if field not in {"pinData", "staticData"}:
+            raise ValueError("Invalid operational exclusion in sync state")
+        projected.pop(field, None)
+    return workflow_hash(projected)

@@ -1,5 +1,7 @@
 # Usando com Codex, Claude, Gemini, Copilot e IDEs
 
+Para preparar o projeto e registrar os clientes pelo assistente, use `n8n-agent project setup`. Ele preserva configurações existentes e permite retomar etapas; [opções, autorização remota e recuperação](SETUP.md). Registro concluído ainda exige recarregar e aprovar o servidor no cliente.
+
 O comando MCP é sempre:
 
 ```bash
@@ -7,6 +9,8 @@ n8n-agent mcp
 ```
 
 Em projetos inicializados com `--with-mcp`, o arquivo `.mcp.json` já aponta para esse comando. Esse formato é usado pelo Claude Code; outros clientes precisam de sua configuração própria. Instalar a CLI com `uv tool install` não registra automaticamente o MCP nem instala a skill em cada agente.
+
+Use [o registro explícito por cliente](REGISTRO_CLIENTES.md): `n8n-agent project register --client codex --scope project` mostra o plano; acrescente `--apply` após revisá-lo. O comando instala a skill e mescla a configuração MCP, preservando outras entradas. O registro portátil confere o ID do projeto; os snippets manuais abaixo exigem cuidado com cwd.
 
 ## Conectar o MCP local ao agente
 
@@ -17,7 +21,7 @@ Execute o agente dentro do projeto inicializado com `n8n-agent.json`. `N8N_AGENT
 | Codex | `.codex/config.toml`, em projeto confiável, ou `~/.codex/config.toml` | `.agents/skills/<nome>/SKILL.md` |
 | Claude Code | `.mcp.json`, com aprovação do servidor no cliente | `.claude/skills/<nome>/SKILL.md` |
 | Gemini CLI | `.gemini/settings.json`, chave `mcpServers` | `.gemini/skills/<nome>/SKILL.md` |
-| Copilot CLI | Configuração administrada por `/mcp` ou `~/.copilot/mcp-config.json` | `.github/skills/<nome>/SKILL.md` ou `.agents/skills/<nome>/SKILL.md` |
+| Copilot CLI | `.github/mcp.json` ou `~/.copilot/mcp-config.json` | `.github/skills/<nome>/SKILL.md` |
 
 Exemplo para Codex, em `.codex/config.toml` do projeto:
 
@@ -41,7 +45,7 @@ Há duas conexões diferentes:
 | MCP local deste projeto | `n8n-agent mcp`, via stdio | Profiles/credential store para operações cloud | Edição local, índices, diffs, exemplos TOON e sync pela API pública |
 | MCP nativo da instância | URL terminada em `/mcp-server/http`, via HTTP | OAuth ou token próprio do MCP nativo | Buscar tipos de nodes, obter schemas, validar parâmetros e usar ferramentas nativas de workflows/Data Tables |
 
-O MCP nativo é um complemento opcional. A CLI e o MCP local continuam funcionando com a API pública sem habilitá-lo. Para melhorar a construção de nodes com os tipos da própria instância, conecte também o nativo. Essas ferramentas nativas não são adicionadas automaticamente ao servidor `n8n-agent`.
+O MCP nativo é um complemento opcional. A CLI e o MCP local continuam funcionando com a API pública sem habilitá-lo. Para construir nodes com os tipos da própria instância, conecte também o nativo. As ferramentas locais `n8n_nodes_*` oferecem uma bridge de leitura quando `native=true` é solicitado; não reexportam automaticamente todas as tools anunciadas pela instância.
 
 ### Qual conexão usar para cada tarefa
 
@@ -50,15 +54,17 @@ A comparação abaixo registra o que foi observado em **n8n 2.50.6**, em 02/12/2
 | Tarefa | API pública REST | MCP nativo | Situação neste cliente |
 | --- | --- | --- | --- |
 | Editar arquivos locais, diff, índice e exemplos TOON | Não trabalha nos arquivos do repo | Não trabalha nos arquivos do repo | CLI e MCP local |
-| Pastas, mover/renomear e arquivar workflows | Operações públicas confirmadas | Depende das ferramentas anunciadas; arquivamento confirmado | API genérica para rotas permitidas; comandos dedicados e sync por pasta pendentes |
+| Pastas, mover/renomear e arquivar workflows | Operações públicas na referência 2.50.6 | Depende das ferramentas anunciadas | `cloud projects/folders/workflow/sync` e MCP equivalentes; árvore por IDs e seletores por profile |
 | Criar projetos de equipe | Depende de licença, conta e scopes | Depende da capacidade da instância | Bloqueado na instância testada; não foi validada criação de projeto de equipe |
-| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run confirmados | Criação/edição disponíveis, sem todas as operações REST de linhas na sessão testada | `/data-tables` ainda bloqueado na allowlist; integração pendente |
-| Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | API genérica exige `--allow-sensitive`; escrita também exige `--write` |
-| Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | Conectar o nativo separadamente; catálogo/scaffold próprio pendente |
-| Executar workflow manualmente | `/workflows/{id}/run` confirmado | Execução manual confirmada | Comando dedicado de execução pendente |
-| Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push atual pode republicar implicitamente; correção pendente |
+| Data Tables: tabelas, colunas e linhas | CRUD, filtros, upsert e dry-run na referência 2.50.6 | Sem todas as operações REST de linhas na sessão histórica | `cloud data-tables` e `n8n_cloud_data_tables`; preview remoto e schema separado dos dados |
+| Credenciais usadas pelos nodes | Schema, criação, atualização parcial e exclusão conforme scopes | Listagem de metadados e alteração de descrição; sem CRUD geral anunciado | `cloud credentials` e `n8n_cloud_credentials`; entrada segura e referências sem valores |
+| Catálogo e defaults dos nodes | Sem enumeração pública completa confirmada | Busca, definições e opções dinâmicas | `nodes list/search/describe/scaffold/options` e `n8n_nodes_*`; bridge opcional, snapshots autorizados e fallback TOON |
+| Executar workflow manualmente | `/workflows/{id}/run` na referência 2.50.6 | Depende das tools anunciadas | `cloud lifecycle run/watch` e `n8n_cloud_lifecycle`; intenção de escrita explícita e acompanhamento sem repetir execução |
+| Rascunho e publicação | `publishIfActive`, `/publish`, `/unpublish` na versão testada | Usar o contrato de cada ferramenta | Push salva rascunho; publicação exige ação explícita. Sem contrato seguro, salvar workflow publicado é bloqueado |
 
 O token MCP não dá acesso equivalente à API key REST. São autenticações e superfícies de operações distintas, sujeitas também à conta, ao projeto, à licença e aos scopes. A mesma URL de host não garante a mesma identidade.
+
+`cloud lifecycle` também oferece history/version/dependencies e rollback para rascunho. Executar pode produzir efeitos nos serviços conectados e usa a última versão salva no servidor, que pode diferir da publicada e do arquivo local. Timeout/cancelamento só interrompe a observação local. Rótulos da versão histórica não renomeiam o workflow durante rollback; publicação continua separada. Consulte [contratos, acompanhamento e limites da restauração](LIFECYCLE.md).
 
 ### Operações REST já acessíveis pelo comando genérico
 
@@ -86,9 +92,9 @@ n8n-agent cloud api GET /credentials/schema/httpHeaderAuth \
   --allow-sensitive --profile prod --format json
 ```
 
-Esses exemplos fazem consultas e criações reais no profile escolhido. Se o projeto estiver em `local-only`, use `--allow-cloud` apenas quando quiser liberar aquela operação. Em listas, ajuste `--max-results` para o volume desejado; o comando genérico resume a resposta e seu `--paginate` atual só suporta `/workflows`. Pastas usam paginação própria (`skip`/`take`), que ainda precisa ser percorrida explicitamente.
+Esses exemplos fazem consultas e criações reais no profile escolhido. Se o projeto estiver em `local-only`, use `--allow-cloud` apenas quando quiser liberar aquela operação. O gateway coleta cursores com `--paginate` e usa `skip`/`take`/`count` para pastas. `--max-pages` limita a coleta; `--max-results` limita a apresentação. Confira `complete` e os metadados de paginação antes de tratar o resultado como completo.
 
-Para Data Tables e descoberta de capacidades, consulte os [contratos e limitações registrados](REFAC_PASTAS_TAGS.md): `/data-tables` e `/discover` ainda não passam pela allowlist do cliente. Ter o endpoint no n8n não significa que a CLI já tenha essa integração. `project setup`, `doctor` e `nodes scaffold` são propostas de evolução, não comandos disponíveis nesta revisão.
+`/data-tables` e `/discover` são permitidos no gateway. `cloud discover --refresh` consulta as capacidades da conexão; `doctor` verifica instalação e registros offline, com `--online` e `--native` para diagnóstico remoto explícito. Veja [capacidades e gateway](API_CAPABILITIES.md) e [doctor e identidade](DOCTOR.md).
 
 ### 1. Habilitar na instância
 
@@ -150,11 +156,22 @@ Alguns campos são carregados dinamicamente; `explore_node_resources` pode consu
 
 Confirme também que o pacote está instalado e carregado. Na investigação da versão 2.50.6, `validate_node_config` retornou `valid=true` para um tipo de node inexistente; esse resultado, sozinho, não comprova que o node poderá executar. `search_nodes` também pode oferecer community nodes verificados **ainda não instalados**, em uma seção separada. Preserve essa distinção ao montar o workflow.
 
-Este repositório ainda não oferece um comando de catálogo que escolha o node e preencha seu JSON base automaticamente. `local add-node` já cria UUID e insere o node, mas exige tipo, versão e parâmetros. As rotas internas `/types/nodes.json` não são uma API pública de catálogo: na instância 2.50.6 usada na investigação, retornaram `401` com API key REST.
+O [catálogo e scaffold local](NODE_CATALOG.md) oferecem essa seleção sem exigir o JSON inteiro do node:
+
+```bash
+n8n-agent nodes search --query 'http request' --native
+n8n-agent nodes describe n8n-nodes-base.httpRequest --native --version 4.5
+n8n-agent nodes scaffold n8n-nodes-base.httpRequest --native --version 4.5 \
+  --workflow workflows/demo.json --param url=https://example.com --dry-run
+```
+
+Esses comandos consultam o MCP nativo explicitamente; o workflow local precisa existir. `--dry-run` impede alterar o arquivo, mas permite as leituras nativas solicitadas. Use `--catalog-file` com snapshot autorizado para trabalhar sem rede. O parser interpreta um subconjunto conservador das definições TypeScript; variantes, tipos e obrigatoriedades não resolvidos ficam em `pending`. `local_ready` descreve a estrutura local: execução e credenciais em runtime continuam `not_validated`. `--apply` insere somente no arquivo local; push/publicação são ações separadas.
+
+`local add-node` continua disponível para inserção explícita. Add/remove/connect/format também têm ferramentas MCP locais com diff e aplicação deliberada. As rotas internas `/types/nodes.json` não são uma API pública de catálogo e não são usadas como fallback.
 
 ### Credenciais e community nodes
 
-O MCP nativo oferece `list_credentials` com metadados, sem os valores secretos. A API pública pode criar, atualizar e remover credenciais conforme os scopes; o schema de um tipo é consultado em `GET /api/v1/credentials/schema/{credentialTypeName}`. No n8n-agent, esse prefixo é sensível e requer `--allow-sensitive` em uma operação explicitamente solicitada; escritas pelo comando genérico também requerem `--write`.
+O MCP nativo oferece `list_credentials` com metadados, sem os valores secretos. A API pública pode criar, atualizar e remover credenciais conforme os scopes; o schema de um tipo é consultado em `GET /api/v1/credentials/schema/{credentialTypeName}`. Use `cloud credentials schema TIPO --allow-sensitive` e os [comandos dedicados de credenciais](REMOTE_CREDENTIALS.md) para entrada por stdin, referências de ambiente, arquivo pessoal protegido ou prompt oculto. Escritas exigem `--write --allow-sensitive`; a chave de conexão REST continua separada das credenciais usadas pelos nodes.
 
 Mesmo usando o mesmo host, a API key REST e o token MCP podem pertencer a contas diferentes. Confira o projeto pessoal retornado por `search_projects` e os projetos/escopos resolvidos pela API antes de cruzar IDs de workflows, pastas e credenciais entre as conexões. O bootstrap deve verificar a identidade e o projeto de cada conexão.
 
