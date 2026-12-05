@@ -3,14 +3,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
-try:
-    import msvcrt
-except ImportError:  # POSIX
-    msvcrt = None
 import getpass
 import hashlib
 import json
@@ -26,6 +18,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import load_cloud_scope, write_cloud_scope
+from common.file_lock import FileLockError, atomic_write_text, exclusive_lock, require_support, root_lock
 from common.project_config import active_profile, ensure_inside_root, find_project_config, load_project_config, resolve_project_credentials, secret_store_path, set_project_credentials
 from common.project_mode import is_local_only, write_mode
 from common.runtime import resolve_root
@@ -62,54 +55,32 @@ def detect_root(value: str | Path | None) -> Path:
 
 
 def _save(path: Path, data: dict[str, Any]) -> None:
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
-
-
-@contextmanager
-def _exclusive_lock(lock):
-    try:
-        if fcntl is not None:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif msvcrt is not None:
-            lock.seek(0)
-            if not lock.read(1):
-                lock.write("0")
-                lock.flush()
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            raise SetupError("Plataforma sem lock de arquivo suportado; setup não executou ações. Use sistema POSIX ou Windows com Python padrão.")
-    except (BlockingIOError, OSError):
-        raise SetupError("Outro setup está executando neste root/profile; aguarde sua conclusão e retome.") from None
-    try:
-        yield
-    finally:
-        if fcntl is not None:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-        elif msvcrt is not None:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    # Temporário único + os.replace: execuções simultâneas não colidem nem deixam arquivo parcial.
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 @contextmanager
 def _journal(root: Path, profile: str):
-    # Ignore state before writing it, even if initialization is interrupted.
-    root.mkdir(parents=True, exist_ok=True)
-    project_init._ensure_gitignore(root, written=[], skipped=[])
-    directory = root / ".n8n-agent" / "state" / "setup"
-    directory.mkdir(parents=True, exist_ok=True)
-    stem = hashlib.sha256(profile.encode()).hexdigest()[:20]
-    with (directory / (stem + ".lock")).open("a+") as lock, _exclusive_lock(lock):
-        path = directory / (stem + ".json")
-        try:
-            state = json.loads(path.read_text()) if path.exists() else {"version": 1, "profile": profile, "steps": {}}
-            if not isinstance(state.get("steps"), dict):
-                raise ValueError
-        except (ValueError, OSError, AttributeError):
-            raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
-        yield path, state
+    try:
+        require_support()  # plataforma sem lock: recusa antes de qualquer gravação
+        # Ignore state before writing it, even if initialization is interrupted.
+        root.mkdir(parents=True, exist_ok=True)
+        project_init._ensure_gitignore(root, written=[], skipped=[])
+        directory = root / ".n8n-agent" / "state" / "setup"
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = hashlib.sha256(profile.encode()).hexdigest()[:20]
+        # Mesmo root/profile: recusa imediata (não reentrante), mantida durante toda a execução.
+        with exclusive_lock(directory / (stem + ".lock"), busy="Outro setup está executando neste root/profile; aguarde sua conclusão e retome.", timeout=0, reentrant=False):
+            path = directory / (stem + ".json")
+            try:
+                state = json.loads(path.read_text()) if path.exists() else {"version": 1, "profile": profile, "steps": {}}
+                if not isinstance(state.get("steps"), dict):
+                    raise ValueError
+            except (ValueError, OSError, AttributeError):
+                raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
+            yield path, state
+    except FileLockError as exc:
+        raise SetupError(str(exc)) from None
 
 
 def _step(path: Path, state: dict[str, Any], name: str, status: str, **data: Any) -> None:
@@ -317,37 +288,40 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         public_choices = {key: options[key] for key in ("name", "workflows_dir", "local_only", "bootstrap", "clients", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope", "indices", "examples", "native") if key in options and options[key] is not None}
         saved = _restored(state, explicit)
         options = {**saved, **options}
-        state["choices"] = {**saved, **public_choices}
-        _save(journal_path, state)
         try:
-            _step(journal_path, state, "prepare", "intent")
-            if not find_project_config(root):
-                init_args = project_init.build_parser().parse_args(["--root", str(root), "--name", str(options["name"]), "--profile", profile, "--workflows-dir", options["workflows_dir"], "--with-context"])
-                project_init.collect_payload(init_args)
-            else:
-                existing = load_project_config(root)
-                if options["workflows_dir"] != existing.get("workflowsDir"):
-                    raise SetupError("Repo existente tem outro workflowsDir; altere project config explicitamente antes do setup.")
-            # Recover initialization interrupted after config creation, preserving every existing file.
-            (root / options["workflows_dir"]).mkdir(parents=True, exist_ok=True)
-            project_init._install_context(root, force=False, written=[], skipped=[])
-            project_init._write_text(root / "scripts" / "README.md", project_init._scripts_readme(), force=False, written=[], skipped=[])
-            if not (root / ".n8n-agent" / "cloud-scope.json").exists():
-                write_cloud_scope(root, load_cloud_scope(root)["scope"])
-            if local:
-                write_mode(root, local_only=True, reason="project setup local-only")
-            _step(journal_path, state, "prepare", "done")
-            path = find_project_config(root)
-            raw = json.loads(path.read_text())
-            previous_profiles = set(raw.get("profiles", {}))
-            profile_data = raw.setdefault("profiles", {}).setdefault(profile, {})
-            changed_name = options["name"] != raw.get("name")
-            raw["name"] = options["name"]
-            # Adding a profile does not activate it or replace another profile.
-            if profile not in previous_profiles or changed_name:
-                _step(journal_path, state, "profile", "intent")
-                _save(path, raw)
-                _step(journal_path, state, "profile", "done")
+            # Arquivos do root são compartilhados entre profiles: relidos e gravados sob o lock do root, em
+            # seções curtas sem rede nem prompts. Sem o lock, esta execução não grava nada, nem o journal.
+            with root_lock(root):
+                state["choices"] = {**saved, **public_choices}
+                _save(journal_path, state)
+                _step(journal_path, state, "prepare", "intent")
+                if not find_project_config(root):
+                    init_args = project_init.build_parser().parse_args(["--root", str(root), "--name", str(options["name"]), "--profile", profile, "--workflows-dir", options["workflows_dir"], "--with-context"])
+                    project_init.collect_payload(init_args)
+                else:
+                    existing = load_project_config(root)
+                    if options["workflows_dir"] != existing.get("workflowsDir"):
+                        raise SetupError("Repo existente tem outro workflowsDir; altere project config explicitamente antes do setup.")
+                # Recover initialization interrupted after config creation, preserving every existing file.
+                (root / options["workflows_dir"]).mkdir(parents=True, exist_ok=True)
+                project_init._install_context(root, force=False, written=[], skipped=[])
+                project_init._write_text(root / "scripts" / "README.md", project_init._scripts_readme(), force=False, written=[], skipped=[])
+                if not (root / ".n8n-agent" / "cloud-scope.json").exists():
+                    write_cloud_scope(root, load_cloud_scope(root)["scope"])
+                if local:
+                    write_mode(root, local_only=True, reason="project setup local-only")
+                _step(journal_path, state, "prepare", "done")
+                path = find_project_config(root)
+                raw = json.loads(path.read_text())
+                previous_profiles = set(raw.get("profiles", {}))
+                profile_data = raw.setdefault("profiles", {}).setdefault(profile, {})
+                changed_name = options["name"] != raw.get("name")
+                raw["name"] = options["name"]
+                # Adding a profile does not activate it or replace another profile.
+                if profile not in previous_profiles or changed_name:
+                    _step(journal_path, state, "profile", "intent")
+                    _save(path, raw)
+                    _step(journal_path, state, "profile", "done")
             credentials = resolve_project_credentials(root, profile=profile)
             client = None
             report = None
@@ -507,16 +481,17 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     result["pending"].append("ID real pessoal não comprovado; informe --remote-project-id antes de filtrar/puxar workflows.")
                 prior_selectors = existing_remote if project == existing_remote.get("projectId") else {}
                 selectors = {"projectId": project, "folderId": options.get("remote_folder_id"), "recursive": options.get("recursive", prior_selectors.get("recursive", True)), "archived": options.get("archived", prior_selectors.get("archived", "exclude"))}
-                raw = json.loads(path.read_text())
-                raw.setdefault("profiles", {}).setdefault(profile, {})["remote"] = selectors
-                _step(journal_path, state, "scope", "intent")
-                _save(path, raw)
-                scope = load_cloud_scope(root)["scope"]
-                explicit_scope = any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope"))
-                if explicit_scope:
-                    scope = {"mode": "all" if options.get("allow_all_scope") else "manifest", "tags": options.get("tags") or [], "workflowIds": options.get("workflow_ids") or [], "nameRegex": options.get("name_regex"), "includeInactive": True}
-                    write_cloud_scope(root, scope)
-                _step(journal_path, state, "scope", "done")
+                with root_lock(root):  # relê o config e altera só os seletores deste profile
+                    raw = json.loads(path.read_text())
+                    raw.setdefault("profiles", {}).setdefault(profile, {})["remote"] = selectors
+                    _step(journal_path, state, "scope", "intent")
+                    _save(path, raw)
+                    scope = load_cloud_scope(root)["scope"]
+                    explicit_scope = any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope"))
+                    if explicit_scope:
+                        scope = {"mode": "all" if options.get("allow_all_scope") else "manifest", "tags": options.get("tags") or [], "workflowIds": options.get("workflow_ids") or [], "nameRegex": options.get("name_regex"), "includeInactive": True}
+                        write_cloud_scope(root, scope)
+                    _step(journal_path, state, "scope", "done")
                 if options.get("bootstrap") == "pull" and project != "personal":
                     from n8n_cloud.remote_sync import build_sync_plan, sync_remote_tree
                     kwargs = dict(profile=profile, selectors=selectors, scope=True, allow_all_scope=bool(options.get("allow_all_scope")), force=False)
@@ -528,7 +503,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     _step(journal_path, state, "pull", "partial" if sync.get("partial") or sync.get("blocked") else "done")
                     if sync.get("partial") or sync.get("blocked") or not sync.get("complete"):
                         result["pending"].append("Pull incompleto/conflitos: arquivos existentes preservados; inspecione cloud sync plan.")
-                    result["artifacts"] = _artifacts(root, sync, indices=bool(options.get("indices")), examples=bool(options.get("examples")))
+                    with root_lock(root):  # índices/exemplos do root são compartilhados entre profiles
+                        result["artifacts"] = _artifacts(root, sync, indices=bool(options.get("indices")), examples=bool(options.get("examples")))
             else:
                 result["rest"] = {"authenticated": False, "status": "blocked_local_only"}
                 if options.get("bootstrap") == "pull" or options.get("new_project") or options.get("new_folder") or options.get("native"):
@@ -595,6 +571,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             result["pending"].append("Setup cancelado; retome o mesmo root/profile. Mutações incertas exigem verificação por ID.")
         except SetupError:
             raise
+        except FileLockError as exc:  # lock do root/store ocupado além do limite: mensagem acionável
+            raise SetupError(str(exc)) from None
         except (Exception, SystemExit):
             raise SetupError("Etapa pendente: confira opções, credenciais, capacidades e journal; detalhes brutos omitidos. Retome o mesmo root/profile.") from None
     result["next_commands"] = [f"n8n-agent project setup --root {str(root)!r} --profile {profile!r}", f"n8n-agent project doctor --root {str(root)!r} --profile {profile!r}" + (" --online" if not local else ""), "n8n-agent nodes list", "Recarregue o cliente e aprove o servidor MCP local; habilitar MCP no n8n requer também conexão no cliente."]

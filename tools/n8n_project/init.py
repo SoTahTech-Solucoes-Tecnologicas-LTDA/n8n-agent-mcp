@@ -19,6 +19,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import write_cloud_scope
+from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import project_fingerprint
 from common.runtime import display_path, resolve_root
 
@@ -71,8 +72,7 @@ def _write_text(path: Path, content: str, *, force: bool, written: list[Path], s
     if path.exists() and not force:
         skipped.append(path)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    atomic_write_text(path, content)
     written.append(path)
 
 
@@ -149,9 +149,11 @@ def _install_context(root: Path, *, force: bool, written: list[Path], skipped: l
 
 
 def _ensure_gitignore(root: Path, *, written: list[Path], skipped: list[Path]) -> None:
+    # Roda antes de existir o lock do root (que fica em .n8n-agent/state/); é convergente: escritores
+    # simultâneos acrescentam as mesmas linhas, e a gravação atômica impede ler arquivo truncado.
     path = root / ".gitignore"
     if not path.exists():
-        path.write_text(GITIGNORE_DEFAULTS, encoding="utf-8")
+        atomic_write_text(path, GITIGNORE_DEFAULTS)
         written.append(path)
         return
     current = path.read_text(encoding="utf-8", errors="ignore")
@@ -160,12 +162,18 @@ def _ensure_gitignore(root: Path, *, written: list[Path], skipped: list[Path]) -
         skipped.append(path)
         return
     with_header = "\n# n8n-agent defaults\n" + "\n".join(missing) + "\n"
-    path.write_text(current.rstrip() + with_header, encoding="utf-8")
+    atomic_write_text(path, current.rstrip() + with_header)
     written.append(path)
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
+    # Verificação e criação dos arquivos do root sob o lock compartilhado com setup, register e scope.
+    with root_lock(root):
+        return _initialize(root, args)
+
+
+def _initialize(root: Path, args: argparse.Namespace) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     skipped: list[Path] = []
@@ -229,7 +237,10 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except FileLockError as exc:
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

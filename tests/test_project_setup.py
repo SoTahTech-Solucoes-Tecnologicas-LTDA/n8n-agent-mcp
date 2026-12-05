@@ -298,18 +298,19 @@ def test_dry_run_output_rejected_without_writing(sandbox, tmp_path):
 
 
 def test_windows_lock_adapter_mocked_and_unsupported_platform_actionable(sandbox, monkeypatch):
+    from common import file_lock  # adapter compartilhado pelos locks do journal, do root e do store
     class WindowsLock:
         LK_NBLCK = 1
         LK_UNLCK = 2
         def __init__(self): self.calls = []
         def locking(self, fd, mode, count): self.calls.append((mode, count))
     adapter = WindowsLock()
-    monkeypatch.setattr(setup, "fcntl", None)
-    monkeypatch.setattr(setup, "msvcrt", adapter)
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", adapter)
     with setup._journal(sandbox, "win"):
         pass
     assert adapter.calls == [(1, 1), (2, 1)]
-    monkeypatch.setattr(setup, "msvcrt", None)
+    monkeypatch.setattr(file_lock, "msvcrt", None)
     with pytest.raises(setup.SetupError, match="Plataforma sem lock"):
         with setup._journal(sandbox, "unknown"):
             pass

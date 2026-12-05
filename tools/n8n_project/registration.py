@@ -14,6 +14,7 @@ import tomlkit
 import yaml
 
 from common.cli import add_common_output_args, emit_result
+from common.file_lock import FileLockError, root_lock
 from common.runtime import resolve_root
 
 CLIENTS = ("codex", "claude", "gemini", "copilot")
@@ -161,7 +162,12 @@ def apply_registration_plan(plan: dict[str, Any]) -> dict[str, Any]:
 
 def register_client(client: str, scope: str, root: str | Path, *, home: str | Path | None = None, components: str = "both", apply: bool = False, replace: bool = False) -> dict[str, Any]:
     plan = plan_registration(client, scope, root, home=home, components=components, replace=replace)
-    result = apply_registration_plan(plan) if apply else plan
+    if apply and scope == "project":
+        # Registros simultâneos no mesmo root: replaneja sob o lock, relendo as configurações atuais.
+        with root_lock(Path(plan["root"])):
+            result = apply_registration_plan(plan_registration(client, scope, root, home=home, components=components, replace=replace))
+    else:
+        result = apply_registration_plan(plan) if apply else plan
     # Existing config may contain other servers' secrets: never return its full content.
     return {**result, "entries": [{k: v for k, v in item.items() if k != "content"} for item in result["entries"]]}
 
@@ -186,7 +192,7 @@ def main() -> None:
     args = build_parser().parse_args()
     try:
         payload = collect_payload(args)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, FileLockError) as exc:
         raise SystemExit(str(exc)) from None
     emit_result(args, payload, lambda value: json.dumps(value, ensure_ascii=False, indent=2))
 

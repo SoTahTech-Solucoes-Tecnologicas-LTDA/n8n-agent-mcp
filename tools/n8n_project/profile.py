@@ -17,6 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import (
     active_profile,
     find_project_config,
@@ -86,19 +87,22 @@ def _list_payload(args: argparse.Namespace) -> dict[str, Any]:
 
 def _set_active_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
-    path, data = _read_project_config_file(root)
-    profiles = data.setdefault("profiles", {})
-    if not isinstance(profiles, dict):
-        profiles = {}
-        data["profiles"] = profiles
-    profile_data = profiles.setdefault(args.profile, {})
-    if not isinstance(profile_data, dict):
-        profile_data = {}
-        profiles[args.profile] = profile_data
-    if args.host:
-        profile_data["host"] = args.host.rstrip("/")
-    data["activeProfile"] = args.profile
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _read_project_config_file(root)  # erro acionável antes de criar lock em pasta sem projeto
+    # Relê e grava sob o lock do root: setup ou outro set-active simultâneos não perdem profiles.
+    with root_lock(root):
+        path, data = _read_project_config_file(root)
+        profiles = data.setdefault("profiles", {})
+        if not isinstance(profiles, dict):
+            profiles = {}
+            data["profiles"] = profiles
+        profile_data = profiles.setdefault(args.profile, {})
+        if not isinstance(profile_data, dict):
+            profile_data = {}
+            profiles[args.profile] = profile_data
+        if args.host:
+            profile_data["host"] = args.host.rstrip("/")
+        data["activeProfile"] = args.profile
+        atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return {"root": root, "config_file": path, "active_profile": args.profile, "profile": profile_data}
 
 
@@ -131,7 +135,10 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except FileLockError as exc:
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

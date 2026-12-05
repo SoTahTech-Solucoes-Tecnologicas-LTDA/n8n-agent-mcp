@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from common.file_lock import atomic_write_text
 from common.project_config import load_project_config
 from common.text import compile_user_regex
 
@@ -101,9 +102,9 @@ def load_cloud_scope(root: Path, config: dict[str, Any] | None = None) -> dict[s
 
 
 def write_cloud_scope(root: Path, scope: dict[str, Any]) -> Path:
+    # Atômico; quem lê-modifica-grava o escopo segura file_lock.root_lock.
     path = cloud_scope_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(normalize_cloud_scope(scope), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(normalize_cloud_scope(scope), ensure_ascii=False, indent=2) + "\n")
     return path
 
 

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from common.file_lock import atomic_write_text
+
 
 MODE_ENV = "N8N_AGENT_LOCAL_ONLY"
 
@@ -30,11 +32,11 @@ def read_mode(root: Path) -> dict[str, Any]:
 
 def write_mode(root: Path, *, local_only: bool, reason: str | None = None) -> Path:
     path = mode_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"localOnly": bool(local_only)}
     if reason:
         payload["reason"] = reason
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Atômico: leitura concorrente de arquivo parcial seria tratada como modo conectado.
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     return path
 
 
