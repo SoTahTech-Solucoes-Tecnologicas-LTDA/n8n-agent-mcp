@@ -66,11 +66,14 @@ def _members(body: str) -> list[tuple[str, str, bool, str]]:
     return output
 
 
-def _literal(text: str) -> Any:
+def _literal(text: str, escapes: bool=False) -> Any:
     text=text.strip()
     try: return json.loads(text)
     except (ValueError,TypeError):
         if re.fullmatch(r"'[^'\\]*'",text):return text[1:-1]
+        # O gerador do n8n escapa em literais de options só \\ \' \n \r \t; outro escape continua inseguro (unknown).
+        if escapes and re.fullmatch(r"'(?:[^'\\]|\\[\\'nrt])*'",text):
+            return re.sub(r"\\([\\'nrt])",lambda m:{'n':'\n','r':'\r','t':'\t'}.get(m.group(1),m.group(1)),text[1:-1])
         raise ValueError('Not a safe literal')
 
 
@@ -95,15 +98,18 @@ def _scan(ts: str):
         yield index,char,depth
 
 
-def _union(ts: str) -> list[str]:
+_MAX_PARENS=32  # TS gerado usa poucos níveis; além disso o membro fica opaco (unknown), sem recursão profunda
+
+
+def _union(ts: str, level: int=0) -> list[str]:
     """Membros da união no nível superior: 'a|b' segue um literal; parênteses externos saem."""
     cuts=[index for index,char,depth in _scan(ts) if char=='|' and depth==0]
     members=[ts[a+1:b].strip() for a,b in zip([-1,*cuts],[*cuts,len(ts)])]
     if len(members)>1 and not members[0]:members=members[1:]  # '|' inicial de uniões multilinha
     output=[]
     for member in members:
-        wrapped=member[:1]=='(' and member[-1:]==')' and all(depth>0 for index,_,depth in _scan(member) if index<len(member)-1)
-        output.extend(_union(member[1:-1]) if wrapped else [member])
+        wrapped=level<_MAX_PARENS and member[:1]=='(' and member[-1:]==')' and all(depth>0 for index,_,depth in _scan(member) if index<len(member)-1)
+        output.extend(_union(member[1:-1],level+1) if wrapped else [member])
     return output
 
 
@@ -116,12 +122,13 @@ def _type(ts: str) -> dict[str,Any]:
     Arrays, genéricos/records, tuplas, uniões mistas, interseções, funções, template literals
     e nomes opacos ficam 'unknown' (pendência quando visíveis), nunca viram escalar.
     """
-    members=_union(ts);scalars=set();literals=[]
+    members=_union(ts);scalars=set();literals=[];expression=False
     for member in members:
         scalar=re.fullmatch(r'(string|number|boolean)|Expression<\s*(string|number|boolean)\s*>',member)
-        if scalar:scalars.add(scalar.group(1) or scalar.group(2));continue
+        if scalar:
+            scalars.add(scalar.group(1) or scalar.group(2));expression=expression or bool(scalar.group(2));continue
         if member=='undefined':continue
-        try:value=_literal(member)
+        try:value=_literal(member,escapes=True)
         except ValueError:return {'type':'unknown'}
         if not isinstance(value,(str,int,float,bool)) or isinstance(value,float) and not math.isfinite(value):return {'type':'unknown'}
         literals.append(value)
@@ -130,6 +137,8 @@ def _type(ts: str) -> dict[str,Any]:
     if kind!='options' and any(not isinstance(v,_SCALARS[kind]) or isinstance(v,bool)!=(kind=='boolean') for v in literals):
         return {'type':'unknown'}
     found: dict[str,Any]={'type':kind}
+    # União só de literais (discriminadores, noDataExpression): o tipo não admite expressão, que nunca vira prontidão.
+    if kind=='options':found['expression']=expression
     if literals:found['options']=[{'name':str(v),'value':v} for v in literals]
     if len(literals)==1 and len(members)==1:found['literal']=literals[0]
     return found
@@ -216,6 +225,11 @@ def visible(prop: dict[str,Any], params: dict[str,Any], version: float) -> bool 
     return True
 
 
+def _chosen(value: Any, choices: list[Any]) -> bool:
+    """Pertinência sem a igualdade Python True == 1 / 0.0 == False (o n8n compara valores JSON); 1 e 1.0 casam."""
+    return any(isinstance(value,bool)==isinstance(choice,bool) and value==choice for choice in choices)
+
+
 def resolve_parameters(schema: dict[str,Any], supplied: dict[str,Any], selectors: dict[str,Any] | None = None) -> tuple[dict[str,Any],list[str]]:
     params=copy.deepcopy(supplied);params.update(selectors or {})
     pending=list(schema.get('pending') or [])
@@ -260,9 +274,12 @@ def resolve_parameters(schema: dict[str,Any], supplied: dict[str,Any], selectors
                 params[name]=nested;pending.extend(f'{name}.{m}' for m in missing)
         choices=[o['value'] for p in active for o in p.get('options',[]) if isinstance(o,dict) and 'value' in o]
         expression=isinstance(value,str) and value.startswith('={{')
+        if expression and not all(p.get('expression',True) for p in active):
+            # Tipo TS sem Expression<…> (noDataExpression): expressão é valor incompatível, nunca prontidão.
+            pending.append(f'Expressão não aceita pelo tipo: {name}');expression=False
         if kind=='multiOptions':
-            if not isinstance(value,list) or choices and any(v not in choices for v in value):pending.append(f'Múltipla opção inválida: {name}')
-        elif choices and value not in choices and not expression:pending.append(f'Opção inválida: {name}')
+            if not isinstance(value,list) or choices and any(not _chosen(v,choices) for v in value):pending.append(f'Múltipla opção inválida: {name}')
+        elif choices and not _chosen(value,choices) and not expression:pending.append(f'Opção inválida: {name}')
         expected={'string':str,'boolean':bool,'number':(int,float)}.get(kind)
         if expected and value is not None:
             if expression and kind in ('boolean','number'):

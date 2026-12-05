@@ -18,6 +18,9 @@ from common.project_mode import assert_cloud_allowed
 from n8n_examples._shared import example_root, load_manifest
 from n8n_nodes.schema import parse_typescript
 
+# Aumente quando a saída de parse_typescript/parse_search mudar: invalida o cache gravado por versões anteriores.
+SCHEMA_CACHE_FORMAT = 2
+
 
 class CatalogError(ValueError): pass
 
@@ -93,7 +96,8 @@ class NodeCatalog:
     def __exit__(self,*_):self.close()
 
     def _cache(self,method: str,arguments: dict[str,Any],fetch,*,refresh: bool=False):
-        key=hashlib.sha256(json.dumps([self.namespace,self.context,method,arguments],sort_keys=True).encode()).hexdigest()
+        # O formato do schema parseado faz parte da chave: entradas de um parser anterior nunca são reaproveitadas.
+        key=hashlib.sha256(json.dumps([SCHEMA_CACHE_FORMAT,self.namespace,self.context,method,arguments],sort_keys=True).encode()).hexdigest()
         base=Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')/'n8n-agent'/'nodes'/str(self.namespace)
         path=base/(key+'.json')
         if self.ttl and not (refresh or self.refresh):

@@ -160,3 +160,64 @@ def test_collections_defaults_and_display_options_are_preserved():
     assert 'Obrigatório: extra' in resolve_parameters(schema,{'mode':'second'})[1]
     params,pending=resolve_parameters(schema,{'mode':'second','extra':'={{ $json.x }}'})
     assert not pending and params['extra']=='={{ $json.x }}'
+
+
+# Regressões da verificação adversarial: escapes do gerador, profundidade, pertinência estrita, expressão em
+# união só de literais e cache do parser anterior.
+
+
+@pytest.mark.parametrize(('ts','options'),[
+    ("'Don\\'t split' | 'split' | Expression<string>",["Don't split",'split']),
+    ("'\\t' | ','",['\t',',']),
+    ("'\\n' | ' ' | Expression<string>",['\n',' ']),
+    ("'C:\\\\tmp' | '/tmp'",['C:\\tmp','/tmp']),
+])
+def test_option_literals_escaped_by_the_generator_stay_valid_options(ts,options):
+    found=prop(ts,optional=True)
+    assert [o['value'] for o in found['options']]==options and found['type']!='unknown'
+    schema=parse_typescript(definition(ts,optional=True),DEMO,version=1)
+    assert resolve_parameters(schema,{})[1]==[]
+    assert resolve_parameters(schema,{'value':options[0]})[1]==[]
+
+
+def test_unknown_escape_in_option_literal_stays_unresolved():
+    assert prop("'\\x41' | 'b'")['type']=='unknown'
+
+
+@pytest.mark.parametrize('depth',[40,1000,3000])
+def test_deeply_nested_parentheses_are_opaque_without_recursion_error(depth):
+    schema=parse_typescript(definition('('*depth+'string'+')'*depth),DEMO,version=1)
+    assert schema['properties'][0]['type']=='unknown'
+    assert typed_pending(resolve_parameters(schema,{'value':'x'})[1],'value')
+
+
+@pytest.mark.parametrize(('ts','value'),[("1 | 2",True),("0 | 1",False),("true | false",1),("true | false",0.0),("'a' | 1",True)])
+def test_literal_unions_compare_json_types_strictly(ts,value):
+    schema=parse_typescript(definition(ts),DEMO,version=1)
+    assert 'Opção inválida: value' in resolve_parameters(schema,{'value':value})[1]
+
+
+def test_numbers_still_match_literal_unions_regardless_of_int_or_float():
+    schema=parse_typescript(definition('1 | 2'),DEMO,version=1)
+    assert resolve_parameters(schema,{'value':1.0})[1]==[]
+
+
+def test_expression_is_refused_where_the_type_has_no_expression(isolated):
+    schema=parse_typescript(definition("'a' | 'b'"),DEMO,version=1)
+    assert 'Expressão não aceita pelo tipo: value' in resolve_parameters(schema,{'value':'={{ $json.x }}'})[1]
+    with_expression=parse_typescript(definition("'a' | 'b' | Expression<string>"),DEMO,version=1)
+    assert resolve_parameters(with_expression,{'value':'={{ $json.x }}'})[1]==[]
+    result=native_scaffold(isolated,'interface DemoParams { mode: \'a\' | \'b\'; }',{'mode':'={{ $json.m }}'})
+    assert not result['local_ready'] and 'Expressão não aceita pelo tipo: mode' in result['pending']
+
+
+def test_cached_schema_from_previous_parser_format_is_not_reused(isolated,monkeypatch):
+    from n8n_nodes import catalog
+    native=Native();native.search_node=DEMO;native.node_version=1;native.text='interface DemoParams { values: string[]; }'
+    monkeypatch.setattr(catalog,'SCHEMA_CACHE_FORMAT',1)
+    with NodeCatalog(isolated,native=True,client=native) as cat:
+        cat.describe(DEMO,version=1)
+    monkeypatch.setattr(catalog,'SCHEMA_CACHE_FORMAT',2)
+    with NodeCatalog(isolated,native=True,client=native) as cat:
+        described=cat.describe(DEMO,version=1)
+    assert described['availability']!='loaded_cached'
