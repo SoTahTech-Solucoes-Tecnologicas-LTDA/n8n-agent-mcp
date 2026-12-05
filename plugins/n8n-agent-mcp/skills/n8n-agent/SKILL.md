@@ -18,6 +18,8 @@ Use the `n8n-agent-mcp` MCP server when available. Start by calling `project_con
 - Before creating/editing unfamiliar nodes or community nodes, use `n8n_examples_search` and `n8n_examples_read`.
 - Edits should be dry-run first; write only with `apply=true` after checking the diff.
 - Validate changed workflows with `n8n_local_validate`.
+- Never read credential stores or local secrets (`~/.config/n8n-agent/`, `n8n-agent.local.json`, `.n8n-agent/state/`) and never ask the user to paste API keys in chat; use `project_config_read with_credentials_status=true` for presence only. Key setup is the user's job (`project credentials set --api-key-stdin` or `--api-key-command`).
+- For a project created with an older n8n-agent, run `project_migrate_check` (or `n8n-agent project migrate`) and show the result before syncing; applying migrations is the user's decision.
 
 ## Project Setup
 
@@ -25,7 +27,7 @@ For a new folder, initialize the project, store credentials outside the repo, an
 
 ```bash
 n8n-agent project init --workflows-dir n8n-workflows --profile prod --host https://n8n.example.com --with-readme --with-mcp --with-context
-printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --api-key-stdin
+printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --host https://n8n.example.com --api-key-stdin
 n8n-agent project scope init --tag "Project Tag"
 n8n-agent cloud list --scope --profile prod
 ```

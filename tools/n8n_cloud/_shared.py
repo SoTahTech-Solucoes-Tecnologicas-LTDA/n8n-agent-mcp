@@ -34,13 +34,18 @@ def build_client(args: Any) -> N8nClient:
         allow_cloud=bool(getattr(args, "allow_cloud", False)),
         operation=Path(sys.argv[0]).stem or "cloud",
     )
-    if getattr(args, "host", None) and getattr(args, "api_key", None):
+    host, api_key = getattr(args, "host", None), getattr(args, "api_key", None)
+    if host and api_key:  # par explícito desta execução: substitui todas as fontes, sem vínculo
         return N8nClient(
-            host=args.host,
-            api_key=args.api_key,
+            host=host,
+            api_key=api_key,
             timeout=getattr(args, "timeout", 30),
             verbose=getattr(args, "verbose", False),
         )
+    if host or api_key:
+        # Nunca combina valor da linha de comando com chave/host salvos: a chave salva só vale com o host do próprio registro.
+        raise SystemExit("--host e --api-key só valem juntos (par explícito desta execução). Informe os dois, use N8N_HOST e N8N_API_KEY "
+                         "no ambiente, ou troque o host salvo com `n8n-agent project credentials set --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
     try:
         return N8nClient.from_env(
             root=root,
@@ -54,8 +59,8 @@ def build_client(args: Any) -> N8nClient:
 
 def add_cloud_args(parser: Any) -> None:
     parser.add_argument("--profile", help="Perfil do n8n-agent.json / credentials store.")
-    parser.add_argument("--host", help="Sobrescreve N8N_HOST.")
-    parser.add_argument("--api-key", help="Sobrescreve N8N_API_KEY.")
+    parser.add_argument("--host", help="Com --api-key, conexão explícita que substitui ambiente, config e store; sozinho é recusado.")
+    parser.add_argument("--api-key", help="Com --host, conexão explícita desta execução; sozinha é recusada. Prefira o store pessoal.")
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument(
         "--allow-cloud",

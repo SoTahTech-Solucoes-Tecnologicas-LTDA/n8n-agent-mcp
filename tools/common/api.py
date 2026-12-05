@@ -61,8 +61,9 @@ class N8nClient:
     @classmethod
     def from_env(cls, *, root: Any = None, profile: str | None = None, timeout: int = 30, verbose: bool = False) -> "N8nClient":
         # A selected profile is authoritative: never fall through to another profile/n8nac.
+        # Recusas de segurança (segredo versionado, chave de outro host) e falhas do comando de segredo são RuntimeError.
         import os
-        from common.project_config import active_profile, load_project_config, resolve_project_credentials
+        from common.project_config import active_profile, connection_credentials, load_project_config
         selected = profile or os.environ.get("N8N_AGENT_PROFILE")
         if root is not None:
             config = load_project_config(root)
@@ -70,7 +71,7 @@ class N8nClient:
                 selected = active_profile(config, selected)
         if selected:
             from pathlib import Path
-            resolved = resolve_project_credentials(root or Path.cwd(), profile=selected)
+            resolved = connection_credentials(root or Path.cwd(), profile=selected)
             if not resolved.get("host") or not resolved.get("api_key"):
                 raise RuntimeError(f"Perfil {selected!r} sem host/API key completos; configure esta conexão explicitamente.")
             return cls(host=str(resolved["host"]), api_key=str(resolved["api_key"]), timeout=timeout, verbose=verbose)

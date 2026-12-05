@@ -20,7 +20,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import write_cloud_scope
 from common.file_lock import FileLockError, atomic_write_text, root_lock
-from common.project_config import project_fingerprint
+from common.project_config import project_fingerprint, public_host
 from common.runtime import display_path, resolve_root
 
 
@@ -83,7 +83,7 @@ def _write_json(path: Path, payload: dict[str, Any], *, force: bool, written: li
 def _config_payload(root: Path, args: argparse.Namespace) -> dict[str, Any]:
     profile_data: dict[str, Any] = {}
     if args.host:
-        profile_data["host"] = args.host.rstrip("/")
+        profile_data["host"] = public_host(args.host)  # nunca usuário/senha/token de URL no arquivo versionado
     return {
         "version": 1,
         "name": args.name or root.name,
@@ -239,7 +239,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         payload = collect_payload(args)
-    except FileLockError as exc:
+    except (FileLockError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 

@@ -56,6 +56,23 @@ O smoke de desenvolvimento desta entrega instalou o wheel em venv limpo, fora do
 
 Na validação final de 03/12/2026, o orquestrador repetiu o encadeamento com o mesmo wheel: instalação limpa em Python 3.11.14/Linux, `project setup --local-only --client gemini` em diretório existente, preservação de README e servidor MCP alheios, registro pessoal somente da skill em HOME isolado e `gemini skills list` no Gemini CLI 0.40.1. A saída mostrou `n8n-agent [Enabled]` no HOME temporário. A política de confiança do projeto permaneceu intacta; a descoberta demonstrada foi da skill pessoal temporária. Não houve chamada de modelo ou rede n8n. Os demais clientes continuam com formatos/merge/handshake comprovados e descoberta real pendente.
 
+## Proteger segredos no Claude Code (`--protect-secrets`)
+
+```bash
+n8n-agent project register --client claude --components none --protect-secrets            # plano, nada gravado
+n8n-agent project register --client claude --components none --protect-secrets --apply    # .claude/settings.json do projeto
+n8n-agent project register --client claude --scope user --components none --protect-secrets --strict-sandbox --apply  # ~/.claude/settings.json
+```
+
+A flag acrescenta ao plano o `settings.json` do Claude Code, do projeto (`--scope project`) ou pessoal (`--scope user`, respeitando `CLAUDE_CONFIG_DIR`). O merge é seguro e idempotente:
+
+- `permissions.deny` recebe `Read(...)` e `Edit(...)` para o diretório do store pessoal, para `n8n-agent.local.json`/`.n8n-agent.local.json` e para `.n8n-agent/state/**`. O store aparece como `~/...` quando fica sob o HOME e como `//caminho-absoluto` fora dele. Os arquivos locais usam `//**/`, que vale em qualquer pasta.
+- `sandbox.filesystem.denyRead` recebe o diretório do store, porque o deny das permissões não cobre comandos arbitrários no Bash.
+- O sandbox só é ligado com `--strict-sandbox`, que grava `enabled: true`, `failIfUnavailable: true` e `allowUnsandboxedCommands: false`. Sem a flag, `enabled` e `allowUnsandboxedCommands` ficam como estão.
+- Chaves e regras existentes são preservadas, e regras já presentes não se repetem. JSON inválido, ou `permissions.deny`/`denyRead` que não sejam listas, é recusado sem alterar o arquivo. Planos conferem o hash antes de gravar, como no registro normal.
+
+Sem `--components none`, a skill e o MCP são registrados no mesmo plano; um conflito neles impede o `--apply`. O MCP do n8n-agent roda fora do sandbox e continua lendo o store. Codex, Gemini CLI e Copilot CLI são recusados com `--protect-secrets`, porque não têm mecanismo oficial, estável e baseado em arquivo para isso. As alternativas manuais e os limites desses clientes estão em [Segurança de chaves e credenciais](SEGURANCA_CREDENCIAIS.md), junto com o modelo de ameaça. O `doctor` avisa quando o n8n-agent está registrado no Claude Code sem essas regras.
+
 O MCP nativo n8n é opcional, tem endpoint e autenticação próprios e não é ativado por este comando. Consulte [o guia de agentes](AGENTES_E_IDES.md) antes de conectar essa superfície.
 
 Contratos oficiais consultados em 02/12/2026: [Codex MCP](https://developers.openai.com/codex/mcp), [skills Codex](https://developers.openai.com/codex/skills), [Claude MCP](https://code.claude.com/docs/en/mcp), [Claude skills](https://code.claude.com/docs/en/skills), [Gemini MCP](https://geminicli.com/docs/tools/mcp-server/), [Gemini skills](https://geminicli.com/docs/cli/skills/), [Copilot CLI MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers), [Copilot CLI skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills).

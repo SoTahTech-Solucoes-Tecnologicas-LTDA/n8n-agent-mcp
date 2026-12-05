@@ -239,3 +239,16 @@ def test_cli_plan_after_rotation_exits_nonzero_with_rebind_commands(root, server
     assert exited.value.code == 1 and report["blocked"] and snapshot(root) == before
     assert report["rebind_required"]["next_steps"][1].startswith("n8n-agent cloud sync rebind --profile dev --remote-project-id p1 --write")
     assert ROTATED not in output and server.host not in output
+
+
+def test_mcp_sync_routes_rebind_and_rebaseline_without_option_injection(monkeypatch):
+    import mcp_server
+    captured = []
+    monkeypatch.setattr(mcp_server, "_run_script", lambda path, args, cmd: captured.append((path, cmd)) or "ok")
+    mcp_server._cloud_sync({"action": "rebind", "from_namespace": "--write", "profile": "dev"})
+    assert captured[-1] == ("n8n_cloud/remote_sync.py", ["rebind", "--profile=dev", "--from-namespace=--write"])
+    mcp_server._cloud_sync({"action": "rebaseline", "workflow_ids": ["w1", "--force"], "adopt_other_identity": True, "write": True})
+    path, cmd = captured[-1]
+    assert cmd[0] == "rebaseline" and {"--id=w1", "--id=--force", "--adopt-other-identity", "--write"} <= set(cmd)
+    schema = mcp_server.TOOLS["n8n_cloud_sync"].input_schema["properties"]["action"]["enum"]
+    assert set(schema) == {"plan", "pull", "rebind", "rebaseline"}

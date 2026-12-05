@@ -1,0 +1,204 @@
+# Segurança de chaves e credenciais
+
+Este guia cobre dois pedidos: chaves nunca vão para o GitHub, e agentes não leem chaves sem permissão do usuário. A primeira garantia é da própria ferramenta. A segunda depende também do cliente (Claude Code, Codex, Gemini CLI, Copilot CLI) e do gerenciador de segredos. A seção [Modelo de ameaça](#modelo-de-ameaça) separa o que é garantido do que não é.
+
+## Resumo
+
+| Proteção | Como funciona |
+| --- | --- |
+| Nada de segredo do Git | Chave ou segredo em config versionado (`n8n-agent.json`, `n8n-agent.config.json`, `.n8n-agent.json`) nunca é usado. O profile fica bloqueado até a migração. |
+| Chave presa ao host | A chave salva no store pessoal só é enviada ao host salvo no mesmo registro. Host diferente vindo do ambiente, do config do repositório ou da linha de comando é recusado antes de qualquer requisição. |
+| `--host` e `--api-key` | Nos comandos `cloud`, só valem juntos. Um deles sozinho é recusado. |
+| Chave por comando | `project credentials set --api-key-command "op read ..."`: o store guarda o comando, não a chave. O gerenciador pede aprovação quando uma conexão precisa da chave. |
+| Proteção no cliente | `project register --client claude --protect-secrets` nega ao agente a leitura do store pessoal e dos arquivos locais. |
+| Diagnóstico | `n8n-agent doctor` mostra a seção `secret_exposure`, sem valores. |
+
+## Onde cada segredo pode ficar
+
+| Local | Aceito? | Observação |
+| --- | --- | --- |
+| `n8n-agent.json`, `n8n-agent.config.json`, `.n8n-agent.json` (versionados) | Não. O profile fica bloqueado. | Use `n8n-agent project migrate --apply --include-personal-store` ou `project credentials set --api-key-stdin` e remova o campo. Se o arquivo já foi publicado, gere outra chave no n8n. |
+| `n8n-agent.local.json` (ignorado pelo Git) | Sim, com aviso do doctor. | Fica na pasta do repositório, ao alcance de qualquer agente que trabalhe nela. |
+| Store pessoal `~/.config/n8n-agent/credentials.json`, chave em texto | Sim, com recomendação do doctor. | Arquivo 0600 fora do repositório. Qualquer processo do mesmo usuário consegue lê-lo. |
+| Store pessoal, referência por comando | Recomendado. | O store não contém a chave. |
+| `N8N_API_KEY` ou a variável de `apiKeyEnv` | Sim. | Escolha explícita do processo, sem vínculo a host. |
+
+Em config de repositório, contam como segredo `api_key`, `apiKey`, `N8N_API_KEY`, `api_key_command` e os valores de `secrets`. Referências a variáveis de ambiente não contam: `{"env": "NOME"}` ou o nome da variável em maiúsculas. No config versionado elas só são lidas do ambiente; o texto nunca vira valor. Comandos de segredo só são aceitos no store pessoal e nunca são executados a partir de arquivos do repositório.
+
+Os gravadores do n8n-agent não colocam segredo em arquivos do repositório. `project config init --host` e `project profile set-active --host` recusam URL com usuário, senha, query ou fragmento. O journal do setup guarda só escolhas públicas e um fingerprint.
+
+## Vínculo da chave ao host
+
+O host salvo no mesmo registro do store pessoal é o host da chave daquele registro. Um registro pode ser o profile do repositório (`projects.<id>.profiles.<profile>`) ou uma instância global (`instances.<nome>`).
+
+- Se o host efetivo for diferente do host do registro na forma normalizada, a conexão é recusada sem rede. O host efetivo pode vir de `N8N_HOST`/`N8N_API_URL`, de `profiles.<p>.host` no `n8n-agent.json` ou no `n8n-agent.local.json`, ou do host próprio do profile quando a chave é da instância. A forma normalizada ignora maiúsculas, barra final, porta padrão, `/api/v1` e `/settings/api`. Isso impede, por exemplo, que um PR com `credentialRef` e `host` no `n8n-agent.json` envie a chave de uma instância global para outro servidor.
+- Um registro legado, com chave e sem host, é vinculado no primeiro uso (TOFU): a primeira conexão grava o host efetivo no próprio registro. Se o store estiver ocupado por outra execução, a conexão segue sem vincular e o vínculo fica para a próxima. `project credentials list` mostra `host_binding: pending` enquanto isso, e o `doctor` recomenda o vínculo explícito (`store_unbound_key`). Antes do primeiro uso, confira o host ou vincule explicitamente com `project credentials set --host URL --api-key-stdin`. Numa instância global legada, o primeiro repositório que a usar define o host para todos os vinculados: vincule-a com `--instance NOME --host URL --api-key-stdin`.
+- Para trocar o host de um registro que já tem chave, informe a chave na mesma chamada (`--api-key-stdin` ou `--api-key-command`). Assim a chave não migra de host sem confirmação.
+- `N8N_API_KEY`, a variável de `apiKeyEnv` e o par `--host` + `--api-key` são explícitos do processo e não passam por vínculo.
+
+Atenção: `apiKeyEnv` e `host` no config versionado escolhem qual variável do seu ambiente é enviada e para onde. Revise mudanças nesses campos como revisaria uma credencial.
+
+## Referência por comando
+
+```bash
+n8n-agent project credentials set --profile prod --host https://n8n.acme.example \
+  --api-key-command "op read op://Cofre/n8n-prod/credential"
+
+# Instância global, compartilhada pelos repositórios vinculados:
+n8n-agent project credentials set --instance acme-prod --host https://n8n.acme.example \
+  --api-key-command "op read op://Cofre/n8n-prod/credential"
+
+# Token do MCP nativo:
+n8n-agent project credentials set --profile prod --native-token-command "op read op://Cofre/n8n-mcp/credential"
+```
+
+| Gerenciador | Comando | Aprovação |
+| --- | --- | --- |
+| 1Password CLI | `op read op://Cofre/item/credential` | Desbloqueio do app (biometria) ou sessão do `op`. |
+| Keychain do macOS | `security find-generic-password -s n8n-agent -a prod -w` | Diálogo do Keychain por aplicativo. "Sempre permitir" dispensa as próximas aprovações. Crie o item com `security add-generic-password -s n8n-agent -a prod -w`. |
+| Secret Service (GNOME Keyring, KWallet) | `secret-tool lookup service n8n-agent account prod` | Desbloqueio do chaveiro. Crie o item com `secret-tool store --label "n8n prod" service n8n-agent account prod`. |
+| pass | `pass show n8n/prod` | Pinentry do GPG, conforme o cache do `gpg-agent`. |
+| Bitwarden CLI | `bw get password n8n-prod` | Exige `BW_SESSION` desbloqueada no ambiente. Sem ela, o comando falha com erro acionável. |
+
+Contrato da execução:
+
+- Sem shell. Pipes, `$VAR` e `~` não são expandidos: use caminho absoluto ou um executável do PATH. O comando roda no diretório pessoal, nunca na pasta do repositório, e com stdin vazio. Ele não lê o canal do MCP.
+- A execução só acontece quando uma conexão precisa da chave: comandos `cloud`, `project credentials test`, `doctor --online`/`--native` e ferramentas MCP cloud. `project credentials list`, `project profile list`, `project config show --with-secrets-status` e o `doctor` offline mostram `api_key_source: command` sem executar nada.
+- Vale a primeira linha do stdout. O prazo padrão é 120 s, para dar tempo à aprovação; mude com `N8N_AGENT_SECRET_COMMAND_TIMEOUT`.
+- Código de saída diferente de zero, prazo esgotado, executável ausente ou saída vazia geram erro acionável. A saída e o stderr do comando nunca aparecem em mensagens, logs ou arquivos.
+- A chave obtida fica só na memória do processo que abriu a conexão. Nunca é gravada em disco.
+- Salvar uma chave em texto remove o comando do registro, e salvar um comando remove a chave em texto.
+
+Limite atual: `project setup` usa chave em texto (opção, ambiente ou store) e grava a chave usada no store. Um profile ou instância configurado só com comando ainda não serve ao setup.
+
+## Modelo de ameaça
+
+### O que a ferramenta garante
+
+1. Segredo em config versionado nunca é usado, e o doctor o aponta como erro.
+2. A chave do store só é enviada ao host do próprio registro. Uma mudança de host em arquivo do repositório ou no ambiente não redireciona a chave salva.
+3. Valor da linha de comando nunca é combinado com valor salvo.
+4. Com referência por comando, o store não contém a chave. O comando roda sem shell e sua saída nunca é ecoada.
+5. `--protect-secrets` grava as regras do Claude Code com merge idempotente e preserva o resto da configuração.
+
+### O que ela não garante
+
+- Um processo do mesmo usuário com shell irrestrito consegue ler qualquer arquivo desse usuário, inclusive o store 0600. Agentes de IA rodam como o seu usuário.
+- As regras de deny do Claude Code cobrem a ferramenta Read e os comandos Bash que ele reconhece (`cat`, `head`, `tail`, `sed`, `tee`, redirecionamentos). Não cobrem `python -c "open(...)"`, `grep -r` a partir do diretório pai e outros scripts. Para esses casos é preciso o sandbox estrito.
+- O sandbox do Claude Code funciona no macOS (Seatbelt), no Linux e no WSL2 (bubblewrap). No Windows nativo, os comandos rodam sem sandbox.
+- Servidores MCP stdio, como o `n8n-agent mcp`, rodam fora do sandbox com o acesso do usuário. É assim que o MCP do n8n-agent lê o store.
+- Modos que pulam permissões (`bypassPermissions`, `--dangerously-skip-permissions`) desfazem a proteção do cliente.
+- Um agente autorizado a executar `n8n-agent project credentials set` consegue alterar o store. Aprove esse comando manualmente.
+- TOFU confia no host efetivo do primeiro uso de um registro legado.
+- Durante a operação, a chave fica na memória do processo do n8n-agent.
+
+A garantia real de que um agente não lê a chave sem permissão vem de três camadas juntas:
+
+1. Um gerenciador de segredos que exige aprovação a cada acesso ou sessão, usado por referência de comando. Exemplos: 1Password com desbloqueio, Keychain com ACL, pass com pinentry.
+2. Sandbox e deny no cliente.
+3. Não usar modos que pulam permissões.
+
+## Claude Code
+
+```bash
+# Plano (nada é gravado):
+n8n-agent project register --client claude --components none --protect-secrets
+# Aplicar no .claude/settings.json do projeto:
+n8n-agent project register --client claude --components none --protect-secrets --apply
+# Ou no ~/.claude/settings.json pessoal, com o sandbox estrito:
+n8n-agent project register --client claude --scope user --components none --protect-secrets --strict-sandbox --apply
+```
+
+Sem `--components none`, o comando também registra skill e MCP, como o `register` normal. O merge acrescenta só as regras ausentes e preserva as demais chaves e regras. JSON inválido ou `permissions.deny` que não seja lista é recusado sem alterar o arquivo. O sandbox (`enabled`, `failIfUnavailable`, `allowUnsandboxedCommands`) só é alterado com `--strict-sandbox`.
+
+Com o store no local padrão, o resultado é:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.config/n8n-agent/**)",
+      "Edit(~/.config/n8n-agent/**)",
+      "Read(//**/n8n-agent.local.json)",
+      "Edit(//**/n8n-agent.local.json)",
+      "Read(//**/.n8n-agent.local.json)",
+      "Edit(//**/.n8n-agent.local.json)",
+      "Read(//**/.n8n-agent/state/**)",
+      "Edit(//**/.n8n-agent/state/**)"
+    ]
+  },
+  "sandbox": {
+    "filesystem": {
+      "denyRead": ["~/.config/n8n-agent"]
+    }
+  }
+}
+```
+
+- Nas regras de permissão, `~/` é relativo ao HOME, `//` é absoluto e `/caminho` é relativo à origem do settings, não à raiz do disco. Com `XDG_CONFIG_HOME` fora do HOME, o store aparece como `//caminho/absoluto/**`. No sandbox, o caminho absoluto usa uma barra só.
+- `//**/` cobre qualquer pasta, inclusive quando o Claude Code é iniciado numa subpasta do projeto.
+- Regras de deny de projeto valem sem trust da pasta e se acumulam entre escopos. Um `allow` de outro escopo não desfaz um deny.
+- No macOS e no Linux, a partir do Claude Code 2.1.268, regras de deny também se aplicam ao destino real de links simbólicos.
+
+Configuração estrita recomendada (`--strict-sandbox` grava as três chaves de `sandbox`):
+
+```json
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable"
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false
+  }
+}
+```
+
+Sem `allowUnsandboxedCommands: false`, o Claude Code pode repetir um comando fora do sandbox com aprovação. Sem `failIfUnavailable`, ele roda sem sandbox quando a plataforma não oferece um. `disableBypassPermissionsMode` funciona em qualquer escopo e não é gravado pelo n8n-agent. O `denyRead` do sandbox não cobre a ferramenta Read, por isso as duas listas são gravadas. O `doctor` avisa quando o n8n-agent está registrado no Claude Code sem essas regras.
+
+Fontes lidas em 05/12/2026: [permissions](https://code.claude.com/docs/en/permissions), [settings](https://code.claude.com/docs/en/settings), [sandboxing](https://code.claude.com/docs/en/sandboxing), [MCP](https://code.claude.com/docs/en/mcp).
+
+## Outros clientes
+
+`--protect-secrets` recusa `codex`, `gemini` e `copilot`. Nenhum dos três tem hoje um mecanismo oficial, estável e baseado em arquivo para negar ao agente a leitura de um caminho sem afetar o MCP local. A configuração abaixo é manual. Faça-a só depois de conferir a documentação da sua versão.
+
+### Codex
+
+Os perfis de permissão (`[permissions.<nome>]` com `filesystem` e valor `deny`) negam leitura por caminho ou glob e aceitam `~/`. A documentação os marca como beta. Eles exigem `default_permissions`, não podem ser usados junto com `sandbox_mode`/`sandbox_workspace_write` (se `sandbox_mode` aparecer em qualquer config carregado, o Codex usa o modelo antigo) e substituem o modelo de sandbox do usuário inteiro. A documentação não diz se servidores MCP locais herdam essas restrições. Um exemplo pessoal em `~/.codex/config.toml`, a validar na sua versão:
+
+```toml
+default_permissions = "n8n-agent"
+
+[permissions.n8n-agent]
+extends = ":workspace"
+
+[permissions.n8n-agent.filesystem]
+"~/.config/n8n-agent" = "deny"
+
+[permissions.n8n-agent.filesystem.":workspace_roots"]
+"**/n8n-agent.local.json" = "deny"
+"**/.n8n-agent/state" = "deny"
+```
+
+Fonte, lida em 05/12/2026: [Codex permissions](https://developers.openai.com/codex/permissions).
+
+### Gemini CLI
+
+O policy engine aceita regras TOML em `~/.gemini/policies/*.toml` (`[[rule]]`, `toolName`, `decision = "deny"`, `argsPattern`, `commandRegex`). Políticas em `.gemini/policies` do workspace não têm efeito. `argsPattern` é uma expressão regular sobre os argumentos em JSON, não uma regra por caminho: caminhos relativos, links e expansões do shell escapam dela. O sandbox (`"tools": {"sandbox": "docker"}` em `settings.json`) monta só o diretório do projeto. O perfil Seatbelt padrão do macOS (`permissive-open`) restringe escrita, mas não leitura. Ligar o sandbox muda o ambiente de todas as ferramentas e não é feito pelo n8n-agent.
+
+Fontes, lidas em 05/12/2026: [policy engine](https://geminicli.com/docs/reference/policy-engine), [sandbox](https://geminicli.com/docs/cli/sandbox).
+
+### GitHub Copilot CLI
+
+O sandbox local nega por padrão. Caminhos negados são configurados em `/sandbox` (aba Filesystem), e a documentação não publica chaves JSON para eles. Servidores MCP locais rodam dentro do sandbox por padrão. Negar o store quebraria o `n8n-agent mcp`, a menos que **Sandbox MCP servers** seja desligado em `/sandbox`. As restrições de caminho fora do sandbox são heurísticas, segundo a própria documentação.
+
+Fontes, lidas em 05/12/2026: [local sandboxing](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/understanding-local-sandboxing), [configuring local sandbox settings](https://docs.github.com/en/copilot/how-tos/cloud-and-local-sandboxes/configuring-local-sandbox-settings), [configure Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/configure-copilot-cli).
+
+## Projetos existentes
+
+1. Rode `n8n-agent doctor --root <repo>` e leia `secret_exposure` e `connection`.
+2. Segredo em config versionado: `n8n-agent project migrate --apply --include-personal-store`, ou `project credentials set --profile P --api-key-stdin` e remoção do campo. Se o arquivo já foi publicado, gere outra chave.
+3. `connection.status: blocked` por host divergente: remova o host divergente ou atualize o registro com `project credentials set --host URL --api-key-stdin` (ou `--instance NOME`).
+4. Chave legada sem host: o primeiro uso vincula o host efetivo. Para escolher o host, rode `project credentials set --host URL --api-key-stdin`.
+5. Troque chaves em texto por referência de comando e aplique `--protect-secrets` no Claude Code.

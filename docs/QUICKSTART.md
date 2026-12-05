@@ -82,7 +82,7 @@ Revise as diferenças e use os comandos explícitos de escrita apenas quando aut
 ```bash
 n8n-agent project init --name meu-projeto-n8n --profile dev \
   --host https://n8n.example.com --with-readme --with-mcp --with-context
-printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set --profile dev --api-key-stdin
+printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set --profile dev --host https://n8n.example.com --api-key-stdin
 n8n-agent project scope init --tag "Projeto X"
 n8n-agent project register --client codex --scope project
 # Após revisar o plano:

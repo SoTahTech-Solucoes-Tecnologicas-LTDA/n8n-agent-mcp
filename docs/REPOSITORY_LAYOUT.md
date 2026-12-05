@@ -111,7 +111,7 @@ Novo projeto:
 
 ```bash
 n8n-agent project init --name my-n8n-project --workflows-dir workflows --profile prod --host https://n8n.example.com --with-readme --with-mcp --with-context
-printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --api-key-stdin
+printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --host https://n8n.example.com --api-key-stdin
 n8n-agent project scope init --tag "Projeto X"
 n8n-agent cloud list --scope --profile prod
 n8n-agent cloud pull --scope --profile prod

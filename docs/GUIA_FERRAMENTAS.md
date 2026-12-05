@@ -50,3 +50,9 @@ n8n-agent local list
 ```
 
 Para consultas remotas deliberadas, `doctor --online --native` testa as duas conexões separadamente, respeitando local-only. Falta de token nativo não impede REST. HTTP 403 pode refletir scope, permissão ou licença; não justifica ampliar permissões automaticamente. O relatório sugere a próxima ação sem reinstalar pacotes ou alterar configurações globais.
+
+## Migração, bases antigas e proteção de chaves
+
+- `n8n-agent project migrate` (ou a ferramenta MCP somente leitura `project_migrate_check`) verifica projetos criados com versões anteriores; `--apply` executa as migrações locais com backup e `--scan PASTA` verifica vários projetos. Veja [migração](MIGRACAO.md).
+- `n8n_cloud_sync` aceita `action=rebaseline` (registra bases antigas sem tocar arquivos) e `action=rebind` (reassocia a árvore remota após girar a chave ou mover o repositório); ambos só planejam sem `write=true` e nunca alteram o remoto.
+- Chaves ficam fora do repositório e podem vir de um gerenciador de segredos por comando; `n8n-agent project register --client claude --protect-secrets` adiciona regras para o Claude Code não ler o store. Veja [segurança das credenciais](SEGURANCA_CREDENCIAIS.md).

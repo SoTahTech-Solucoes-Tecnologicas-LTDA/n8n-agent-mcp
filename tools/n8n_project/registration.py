@@ -15,10 +15,17 @@ import yaml
 
 from common.cli import add_common_output_args, emit_result
 from common.file_lock import FileLockError, root_lock
+from common.project_config import secret_store_path
 from common.runtime import resolve_root
 
 CLIENTS = ("codex", "claude", "gemini", "copilot")
 NAME = "n8n-agent"
+# Arquivos locais do n8n-agent negados em qualquer pasta ("//**/" é absoluto no Claude Code, vale fora do cwd).
+PROTECTED_PATTERNS = ("//**/n8n-agent.local.json", "//**/.n8n-agent.local.json", "//**/.n8n-agent/state/**")
+STRICT_SANDBOX = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False}
+NO_FILE_MECHANISM = ("--protect-secrets só é aplicado ao Claude Code, o único cliente com mecanismo oficial e estável, baseado em arquivo, "
+                     "para negar leitura de caminhos ao agente sem desligar o MCP local. Para Codex, Gemini CLI e Copilot CLI veja "
+                     "docs/SEGURANCA_CREDENCIAIS.md (configuração manual e limites). Nada foi gravado.")
 
 
 def asset_root():
@@ -68,17 +75,102 @@ def _digest(content: bytes | None) -> str | None:
     return hashlib.sha256(content).hexdigest() if content is not None else None
 
 
-def plan_registration(client: str, scope: str, root: str | Path, *, home: str | Path | None = None, components: str = "both", replace: bool = False) -> dict[str, Any]:
+def claude_settings_path(scope: str, root: Path, home: Path) -> Path:
+    if scope == "project":
+        return root / ".claude" / "settings.json"
+    override = os.environ.get("CLAUDE_CONFIG_DIR") if home == Path.home() else None
+    return (Path(override).expanduser().resolve() if override else home / ".claude") / "settings.json"
+
+
+def _claude_path(path: Path, home: Path, *, permission: bool) -> str:
+    """Caminho no formato do Claude Code: "~/..." sob HOME; senão absoluto ("//..." em permissões, "/..." no sandbox)."""
+    for base, target in ((home, path), (home.resolve(), path.resolve())):
+        try:
+            return "~/" + target.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    posix = path.as_posix()
+    if path.drive:  # Windows: C:/x vira /c/x, forma POSIX usada pelo Claude Code
+        posix = "/" + path.drive[0].lower() + posix[len(path.drive):]
+    return "/" + posix if permission else posix
+
+
+def protection_rules(home: Path) -> dict[str, list[str]]:
+    """Regras do Claude Code que negam ao agente o store pessoal, n8n-agent.local.json e .n8n-agent/state/."""
+    store = secret_store_path().parent
+    patterns = (_claude_path(store, home, permission=True) + "/**", *PROTECTED_PATTERNS)
+    return {"deny": [f"{tool}({pattern})" for pattern in patterns for tool in ("Read", "Edit")],
+            "denyRead": [_claude_path(store, home, permission=False)]}
+
+
+def _protected_settings(raw: str, rules: dict[str, list[str]], strict: bool) -> str:
+    """Merge idempotente: acrescenta só as regras ausentes e preserva todas as demais chaves; JSON inválido → recusa."""
+    try:
+        document = json.loads(raw) if raw.strip() else {}
+        permissions = document.setdefault("permissions", {}) if isinstance(document, dict) else None
+        sandbox = document.setdefault("sandbox", {}) if isinstance(document, dict) else None
+        filesystem = sandbox.setdefault("filesystem", {}) if isinstance(sandbox, dict) else None
+        deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
+        deny_read = filesystem.setdefault("denyRead", []) if isinstance(filesystem, dict) else None
+    except ValueError:
+        deny = deny_read = None
+    if not isinstance(deny, list) or not isinstance(deny_read, list):
+        raise ValueError("Configuração de claude inválida (settings.json precisa de objeto com permissions.deny e sandbox.filesystem.denyRead em lista); arquivo preservado.")
+    missing = [rule for rule in rules["deny"] if rule not in deny], [path for path in rules["denyRead"] if path not in deny_read]
+    deny.extend(missing[0])
+    deny_read.extend(missing[1])
+    # O sandbox só é ligado/endurecido com --strict-sandbox explícito.
+    changed = [key for key, value in (STRICT_SANDBOX.items() if strict else ()) if sandbox.get(key) is not value]
+    sandbox.update({key: STRICT_SANDBOX[key] for key in changed})
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n" if missing[0] or missing[1] or changed else raw
+
+
+def claude_protection(root: str | Path, *, home: str | Path | None = None) -> dict[str, Any]:
+    """Somente leitura: n8n-agent registrado no Claude Code e regras de proteção ausentes (contagem, sem conteúdo).
+
+    Regras de deny se acumulam entre escopos, então vale a união de .claude/settings(.local).json e do settings pessoal.
+    """
+    root = Path(root).expanduser().resolve()
+    home = Path(home).expanduser().resolve() if home else Path.home()
+    registered = False
+    for scope in ("project", "user"):
+        config, skill = _locations("claude", scope, root, home)
+        try:
+            servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers") if config.is_file() else None
+        except (OSError, ValueError, AttributeError):
+            servers = None
+        registered = registered or skill.is_file() or (isinstance(servers, dict) and NAME in servers)
+    present: set[str] = set()
+    for path in (root / ".claude" / "settings.json", root / ".claude" / "settings.local.json", claude_settings_path("user", root, home)):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            deny = (data.get("permissions") or {}).get("deny") or []
+            deny_read = ((data.get("sandbox") or {}).get("filesystem") or {}).get("denyRead") or []
+            present.update(item for item in [*deny, *deny_read] if isinstance(item, str))
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    rules = protection_rules(home)
+    missing = [rule for rule in rules["deny"] + rules["denyRead"] if rule not in present]
+    return {"registered": registered, "protected": not missing, "missing_rules": len(missing)}
+
+
+def plan_registration(client: str, scope: str, root: str | Path, *, home: str | Path | None = None, components: str = "both", replace: bool = False,
+                      protect_secrets: bool = False, strict_sandbox: bool = False) -> dict[str, Any]:
     # INTERNAL: plan entries contain complete existing config; never emit/log them.
     # Public callers (doctor/setup/MCP) must use sanitized register_client instead.
-    if client not in CLIENTS or scope not in ("project", "user") or components not in ("both", "skill", "mcp"):
+    if client not in CLIENTS or scope not in ("project", "user") or components not in ("both", "skill", "mcp", "none"):
         raise ValueError("Cliente, escopo ou componentes inválidos.")
+    if protect_secrets and client != "claude":
+        raise ValueError(NO_FILE_MECHANISM)
+    if strict_sandbox and not protect_secrets:
+        raise ValueError("--strict-sandbox só vale junto com --protect-secrets.")
     root = Path(root).expanduser().resolve()
     config = json.loads((root / "n8n-agent.json").read_text(encoding="utf-8"))
     project_id = config.get("id")
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("Projeto precisa de id textual para isolar o registro MCP.")
-    config_path, skill_path = _locations(client, scope, root, Path(home).expanduser().resolve() if home else Path.home())
+    home_path = Path(home).expanduser().resolve() if home else Path.home()
+    config_path, skill_path = _locations(client, scope, root, home_path)
     args = ["mcp", "--project-id", project_id]
     if scope == "user":
         args.extend(["--root", str(root)])
@@ -120,9 +212,14 @@ def plan_registration(client: str, scope: str, root: str | Path, *, home: str | 
             servers[NAME] = server
             text = tomlkit.dumps(document) if client == "codex" else json.dumps(document, ensure_ascii=False, indent=2) + "\n"
         entry(config_path, text, conflict)
+    if protect_secrets:
+        settings = claude_settings_path(scope, root, home_path)
+        entry(settings, _protected_settings(settings.read_text(encoding="utf-8") if settings.exists() else "", protection_rules(home_path), strict_sandbox))
     warnings = []
     if client == "copilot" and scope == "project" and (root / ".mcp.json").exists():
         warnings.append("Copilot CLI: .mcp.json tem precedência sobre .github/mcp.json; confira /mcp e resolva a sobreposição explicitamente.")
+    if protect_secrets and not strict_sandbox:
+        warnings.append("Claude Code: o deny cobre a ferramenta Read e comandos Bash reconhecidos, não scripts arbitrários (python -c, por exemplo). Para bloquear também esses, use o sandbox estrito (--strict-sandbox) e não use modos que pulam permissões; veja docs/SEGURANCA_CREDENCIAIS.md.")
     return {"warnings": warnings, "client": client, "scope": scope, "root": str(root), "project_id": project_id, "components": components, "replace": replace, "entries": entries, "conflicts": conflicts, "can_apply": not conflicts or replace, "applied": False, "executable": shutil.which("n8n-agent"), "instructions": ["Confirme n8n-agent no PATH do cliente antes do handshake.", "Recarregue o cliente; aprove/confie no projeto e no servidor MCP quando solicitado.", "Confirme a descoberta da skill pelo mecanismo do cliente; parse e handshake não comprovam descoberta.", "MCP nativo n8n é opcional, usa URL/token próprios e não é registrado por este comando."]}
 
 
@@ -160,12 +257,14 @@ def apply_registration_plan(plan: dict[str, Any]) -> dict[str, Any]:
     return {**plan, "applied": True, "state": "complete", "written": written}
 
 
-def register_client(client: str, scope: str, root: str | Path, *, home: str | Path | None = None, components: str = "both", apply: bool = False, replace: bool = False) -> dict[str, Any]:
-    plan = plan_registration(client, scope, root, home=home, components=components, replace=replace)
+def register_client(client: str, scope: str, root: str | Path, *, home: str | Path | None = None, components: str = "both", apply: bool = False, replace: bool = False,
+                    protect_secrets: bool = False, strict_sandbox: bool = False) -> dict[str, Any]:
+    options = dict(home=home, components=components, replace=replace, protect_secrets=protect_secrets, strict_sandbox=strict_sandbox)
+    plan = plan_registration(client, scope, root, **options)
     if apply and scope == "project":
         # Registros simultâneos no mesmo root: replaneja sob o lock, relendo as configurações atuais.
         with root_lock(Path(plan["root"])):
-            result = apply_registration_plan(plan_registration(client, scope, root, home=home, components=components, replace=replace))
+            result = apply_registration_plan(plan_registration(client, scope, root, **options))
     else:
         result = apply_registration_plan(plan) if apply else plan
     # Existing config may contain other servers' secrets: never return its full content.
@@ -177,15 +276,20 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_output_args(parser, include_max_results=False)
     parser.add_argument("--client", choices=CLIENTS, required=True)
     parser.add_argument("--scope", choices=("project", "user"), default="project")
-    parser.add_argument("--components", choices=("both", "skill", "mcp"), default="both")
+    parser.add_argument("--components", choices=("both", "skill", "mcp", "none"), default="both", help="none: só a proteção de --protect-secrets.")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--replace", action="store_true", help="Substitui somente a entrada n8n-agent/skill após revisão.")
+    parser.add_argument("--protect-secrets", action="store_true", help="Claude Code: nega ao agente leitura/edição do store pessoal, de n8n-agent.local.json e de .n8n-agent/state/ (permissions.deny e sandbox.filesystem.denyRead), com merge seguro em .claude/settings.json ou ~/.claude/settings.json.")
+    parser.add_argument("--strict-sandbox", action="store_true", help="Com --protect-secrets: liga o sandbox, falha se indisponível e proíbe comandos fora dele.")
     return parser
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
-    return register_client(args.client, args.scope, resolve_root(args.root), components=args.components, apply=args.apply and not args.dry_run, replace=args.replace)
+    if args.strict_sandbox and not args.protect_secrets:
+        raise SystemExit("--strict-sandbox só vale junto com --protect-secrets.")
+    return register_client(args.client, args.scope, resolve_root(args.root), components=args.components, apply=args.apply and not args.dry_run, replace=args.replace,
+                           protect_secrets=args.protect_secrets, strict_sandbox=args.strict_sandbox)
 
 
 def main() -> None:

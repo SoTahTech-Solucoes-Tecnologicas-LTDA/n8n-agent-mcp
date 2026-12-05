@@ -311,8 +311,12 @@ def test_direct_profile_is_not_silently_replaced_by_another_instance(sandbox, fl
         setup_with(sandbox, instance="acme")
     assert (store_bytes(), snapshot(sandbox)) == before
     # Sem --instance o profile continua direto, como em tempo de execução: host/chave próprios prevalecem
-    # até sobre um credentialRef gravado depois por project credentials set.
-    set_project_credentials(sandbox, credential_ref="acme")
+    # até sobre um credentialRef gravado depois. Hoje `project credentials set --credential-ref` remove a conexão
+    # direta; o estado misto vem de stores gravados por versões anteriores e é montado direto no store.
+    with project_config.secret_store_lock():
+        data = project_config.load_secret_store()
+        data["projects"][project_config.load_project_config(sandbox)["id"]]["profiles"]["default"]["credentialRef"] = "acme"
+        project_config.save_secret_store(data)
     result = setup_with(sandbox)
     assert result["status"] == "prepared" and "instance" not in result
     assert linked(sandbox) == {"host": API.host, "api_key": API.api_key, "credentialRef": "acme"}

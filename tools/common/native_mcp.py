@@ -18,6 +18,7 @@ import requests
 
 from common.project_config import active_profile, load_project_config, load_secret_store, require_project_root
 from common.project_mode import assert_cloud_allowed
+from common.secret_refs import SecretCommandError, run_secret_command, secret_command
 
 READ_TOOLS = frozenset({"search_nodes", "get_node_types", "explore_node_resources", "validate_node_config", "list_credentials", "search_projects", "get_instance_context", "get_workflow_details", "search_workflows", "get_node_usage", "get_workflow_sdk_reference"})
 
@@ -48,6 +49,7 @@ class NativeConnection:
     token: str | None = field(repr=False)
     profile: str
     namespace: str
+    token_command: list[str] | None = field(default=None, repr=False)  # referência por comando, executada só ao conectar
 
 
 def _secret(value: Any) -> str | None:
@@ -60,7 +62,10 @@ def _secret(value: Any) -> str | None:
 
 
 def native_connection(root: Path, profile: str | None = None) -> NativeConnection:
-    """Resolve only personal secrets/env, never keys/tokens in versioned config."""
+    """Resolve only personal secrets/env, never keys/tokens in versioned config.
+
+    Token por comando ({"command": [...]}) não é executado aqui: o namespace usa o comando, não o valor.
+    """
     root = require_project_root(Path(root), operation="native MCP")
     try:
         config = load_project_config(root)
@@ -74,9 +79,11 @@ def native_connection(root: Path, profile: str | None = None) -> NativeConnectio
     except (ValueError, OSError, TypeError, AttributeError):
         raise NativeMCPError("invalid_configuration", "Configuração pessoal de profiles/segredos inválida; conteúdo omitido por segurança.") from None
     url = os.environ.get("N8N_MCP_URL") or _secret(secrets.get("nativeMcpUrl"))
-    token = os.environ.get("N8N_MCP_TOKEN") or _secret(secrets.get("nativeMcpToken"))
-    namespace = hashlib.sha256(json.dumps([str(root.resolve()), selected, url, token]).encode()).hexdigest()
-    return NativeConnection(url, token, selected, namespace)
+    token_ref = secrets.get("nativeMcpToken")
+    command = None if os.environ.get("N8N_MCP_TOKEN") else secret_command(token_ref.get("command") if isinstance(token_ref, dict) else None)
+    token = os.environ.get("N8N_MCP_TOKEN") or (None if command else _secret(token_ref))
+    namespace = hashlib.sha256(json.dumps([str(root.resolve()), selected, url, token if not command else {"command": command}]).encode()).hexdigest()
+    return NativeConnection(url, token, selected, namespace, command)
 
 
 class NativeMCPClient:
@@ -103,9 +110,15 @@ class NativeMCPClient:
         connection = native_connection(root, profile)
         if not connection.url:
             raise NativeMCPError("not_configured", "MCP nativo opcional sem URL; use N8N_MCP_URL ou segredo nativeMcpUrl do profile.")
-        if not connection.token:
+        token = connection.token
+        if not token and connection.token_command:
+            try:  # só agora, para conectar: o valor fica em memória
+                token = run_secret_command(connection.token_command, label="token do MCP nativo")
+            except SecretCommandError as exc:
+                raise NativeMCPError("authentication_required", str(exc)) from None
+        if not token:
             raise NativeMCPError("authentication_required", "MCP usa token próprio N8N_MCP_TOKEN/nativeMcpToken; para OAuth conclua autenticação no cliente oficial.")
-        client = cls(connection.url, connection.token, timeout=timeout)
+        client = cls(connection.url, token, timeout=timeout)
         client.namespace = connection.namespace
         return client
 

@@ -31,7 +31,7 @@ PROJECT_ROOT = Path(os.environ.get("N8N_AGENT_ROOT") or Path.cwd()).resolve()
 TOOLS_ROOT = KIT_ROOT / "tools"
 PYTHON = sys.executable
 
-from common.project_config import load_project_config, master_prompt_path, redact, require_project_root, resolve_project_credentials
+from common.project_config import credential_status, load_project_config, master_prompt_path, redact, require_project_root, resolve_project_credentials
 from common.project_mode import (
     MODE_ENV,
     clear_mode,
@@ -315,7 +315,7 @@ def _cloud_organization(args: Json, family: str) -> str:
 
 def _cloud_sync(args: Json) -> str:
     action = str(args.get("action") or "plan")
-    if action not in {"plan", "pull"}:
+    if action not in {"plan", "pull", "rebind", "rebaseline"}:
         raise RuntimeError("Ação de sync inválida.")
     cmd = [action]
     _remote_options(cmd, args)
@@ -325,6 +325,12 @@ def _cloud_sync(args: Json) -> str:
     _flag(cmd, "--write", args.get("write"))
     _flag(cmd, "--force", args.get("force"))
     _flag(cmd, "--allow-all-scope", args.get("allow_all_scope"))
+    # Forma --flag=valor: um valor como "--write" nunca vira opção.
+    if args.get("from_namespace"):
+        cmd.append("--from-namespace=" + str(args["from_namespace"]))
+    for workflow_id in args.get("workflow_ids") or []:
+        cmd.append("--id=" + str(workflow_id))
+    _flag(cmd, "--adopt-other-identity", args.get("adopt_other_identity"))
     _allow_cloud(cmd, args)
     return _run_script("n8n_cloud/remote_sync.py", args, cmd)
 
@@ -619,12 +625,8 @@ def _project_config_read(args: Json) -> str:
         "config": redact({key: value for key, value in config.items() if not key.startswith("_")}),
     }
     if args.get("with_credentials_status"):
-        credentials = resolve_project_credentials(PROJECT_ROOT, profile=profile)
-        payload["credentials"] = {
-            "host_set": bool(credentials.get("host")),
-            "api_key_set": bool(credentials.get("api_key")),
-            "extra_secrets": sorted((credentials.get("secrets") or {}).keys()),
-        }
+        # Presença, origem e bloqueio, sem valores e sem executar comandos de segredo.
+        payload["credentials"] = credential_status(resolve_project_credentials(PROJECT_ROOT, profile=profile))
     return dump_toon(payload)
 
 
@@ -1192,14 +1194,17 @@ TOOLS: dict[str, ToolDef] = {
         lambda args: _cloud_organization(args, "workflow"),
     ),
     "n8n_cloud_sync": ToolDef(
-        "n8n_cloud_sync", "Planeja/aplica árvore remota ao disco por IDs; preserva saída de escopo sem excluir e não altera o remoto.",
-        _schema({"action": _str("Operação.", default="plan", enum=["plan", "pull"]),
+        "n8n_cloud_sync", "Planeja/aplica árvore remota ao disco por IDs; preserva saída de escopo sem excluir e não altera o remoto. rebind reassocia o namespace após troca de chave/pasta do repo; rebaseline registra bases de projetos antigos sem tocar arquivos.",
+        _schema({"action": _str("Operação.", default="plan", enum=["plan", "pull", "rebind", "rebaseline"]),
                  "remote_project_id": _str("ID remoto do projeto."), "remote_folder_id": _str("ID da pasta; 0 raiz."),
                  "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},
                  "archived": _str("Arquivados.", enum=["exclude", "include", "only"]),
                  "max_results": _int("Limite de ações apresentadas; coleta e aplicação continuam completas.", default=10),
                  "profile": _str("Perfil."), "write": _bool("pull: aplica arquivos ao disco."),
                  "force": _bool("Sobrescreve alterações locais gerenciadas explicitamente."), "allow_all_scope": _bool("Autoriza scope mode=all."),
+                 "from_namespace": _str("rebind: chave do namespace de origem (exigida sem host salvo ou com vários candidatos)."),
+                 "workflow_ids": _array("rebaseline: só estes workflows rastreados."),
+                 "adopt_other_identity": _bool("rebaseline: inclui registros legados de outra identidade (chave girada ou pasta movida)."),
                  "allow_cloud": _bool("Override local-only explícito."), "format": _common_format()}),
         _cloud_sync,
     ),

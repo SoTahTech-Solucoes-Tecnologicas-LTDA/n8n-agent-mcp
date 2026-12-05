@@ -150,14 +150,17 @@ def get_n8n_credentials(root: Path | None = None) -> tuple[str, str]:
     if host and api_key:
         return host.removesuffix("/api/v1").rstrip("/"), api_key
 
-    try:
-        from common.project_config import resolve_project_credentials
+    from common.project_config import CredentialSecurityError, connection_credentials
+    from common.secret_refs import SecretCommandError
 
-        resolved = resolve_project_credentials(root or KIT_ROOT)
+    try:
+        resolved = connection_credentials(root or KIT_ROOT)
         host = resolved.get("host")
         api_key = resolved.get("api_key")
         if host and api_key:
             return str(host).removesuffix("/api/v1").rstrip("/"), str(api_key)
+    except (CredentialSecurityError, SecretCommandError):
+        raise  # recusa de segurança nunca cai em outra credencial
     except Exception:
         pass
 

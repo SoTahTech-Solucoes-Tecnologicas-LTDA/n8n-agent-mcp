@@ -22,6 +22,7 @@ from common.file_lock import FileLockError, atomic_write_text, exclusive_lock, r
 from common.project_config import active_profile, ensure_inside_root, find_project_config, link_instance, load_project_config, load_secret_store, resolve_project_credentials, secret_store_lock, secret_store_path, set_project_credentials
 from common.project_mode import is_local_only, write_mode
 from common.runtime import resolve_root
+from common.secret_refs import SecretCommandError, run_secret_command, secret_command
 from n8n_cloud._shared import add_cloud_args, build_client
 from n8n_project import init as project_init
 from n8n_project.doctor import diagnose
@@ -156,8 +157,16 @@ def _connection_sources(root: Path, profile: str) -> tuple[dict[str, Any], dict[
     return repo if isinstance(repo, dict) else {}, stored if isinstance(stored, dict) else {}, store["instances"]
 
 
+def _refuse_versioned_secret(root: Path, profile: str) -> None:
+    """Segredo no config versionado bloqueia o profile em tempo de execução: o setup conectado para antes de gravar."""
+    resolved = resolve_project_credentials(root, profile=profile)
+    if resolved.get("blocked_reason") == "versioned_secret":
+        raise SetupError(str(resolved["blocked"]))
+
+
 def _complete(record: Any) -> bool:
-    return isinstance(record, dict) and bool(_field(record, _HOST_FIELDS) and _field(record, _KEY_FIELDS))
+    # Chave em texto ou por comando (gerenciador de segredos) no mesmo registro do host.
+    return isinstance(record, dict) and bool(_field(record, _HOST_FIELDS) and (_field(record, _KEY_FIELDS) or secret_command(record.get("api_key_command"))))
 
 
 def _selected_instance(repo: dict[str, Any], stored: dict[str, Any], instances: dict[str, Any], options: dict[str, Any], explicit: dict[str, Any]) -> str | None:
@@ -168,13 +177,13 @@ def _selected_instance(repo: dict[str, Any], stored: dict[str, Any], instances: 
     instância só de segredos extras (p. ex. MCP nativo compartilhado) mantém a conexão direta."""
     if explicit.get("instance"):
         return explicit["instance"]
-    if _field(repo, _KEY_FIELDS) or _field(stored, _HOST_FIELDS + _KEY_FIELDS):
+    if _field(repo, _KEY_FIELDS) or _field(stored, _HOST_FIELDS + _KEY_FIELDS) or secret_command(stored.get("api_key_command")):
         return None
     name = _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS) or options.get("instance")
     return name if name and _complete(instances.get(name)) else None
 
 
-def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any] | None:
+def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: dict[str, Any], *, obtain_key: bool = False) -> dict[str, Any] | None:
     """Instância global selecionada e validada sem gravar nada; None mantém a conexão direta do repositório.
 
     Existente nunca é alterada; ausente só é criada com host e chave desta execução (opção, ambiente ou pergunta).
@@ -191,17 +200,27 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
         raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nenhuma credencial foi gravada.")
     if record is not None:
         raw_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
+        command = secret_command(record.get("api_key_command"))
         try:
-            known_host = normalize_host(raw_host) if raw_host and known_key else None
+            known_host = normalize_host(raw_host) if raw_host and (known_key or command) else None
         except SetupError:
             known_host = None
         if not known_host:
             raise SetupError(f"Instância global {name!r} incompleta ou com host inválido; corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin e retome. Nenhuma credencial foi gravada.")
         if not _same_host(raw_host, known_host):
             raise SetupError(f"Instância global {name!r} guarda o host num formato que a execução usaria sem normalizar (por exemplo, a URL da tela Settings/API); o setup validaria outra URL. Corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL-base --api-key-stdin e retome. Nenhuma credencial foi gravada.")
+        if command and key:
+            raise SetupError(f"A instância global {name!r} obtém a chave por comando (gerenciador de segredos); não informe chave nesta execução (opção ou N8N_API_KEY): ela não seria usada nem comparada. Nenhuma credencial foi gravada.")
         if (host and host != known_host) or (key and key != known_key):
             raise SetupError(f"Host/chave informados (opção ou ambiente) divergem da instância global {name!r}, que pode servir a outros repositórios; o setup não a altera. Se os valores novos são os corretos, atualize-a conscientemente (afeta todos os repositórios vinculados) com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin. Para outra conexão, remova N8N_HOST/N8N_API_KEY do ambiente ou escolha outra instância/profile. Nenhuma credencial foi gravada.")
         host, key = known_host, known_key
+        if command and obtain_key:  # só para abrir a conexão; o valor fica em memória e nunca é gravado
+            try:
+                key = run_secret_command(command, label=f"API key da instância {name}")
+            except SecretCommandError as exc:
+                raise SetupError(str(exc)) from None
+    else:
+        command = None
     if _field(repo, _REF_FIELDS) not in {None, name}:
         raise SetupError("O config do repositório vincula este profile a outra instância (credentialRef), que prevalece em tempo de execução; ajuste o config ou use outro profile. Nenhuma credencial foi gravada.")
     if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
@@ -210,7 +229,7 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
         raise SetupError(f"O config do repositório (n8n-agent.json/n8n-agent.local.json) define a chave deste profile, que prevalece sobre a instância {name!r}: uma rotação da instância não chegaria a este repositório. Remova a chave do config ou use outro profile. Nenhuma credencial foi gravada.")
     if (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)) or _field(stored, _KEY_FIELDS) not in {None, key}:
         raise SetupError(f"O profile já tem host/chave próprios no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nenhuma credencial foi gravada.")
-    return {"instance": name, "host": host, "api_key": str(key), "created": record is None}
+    return {"instance": name, "host": host, "api_key": str(key) if key else None, "command": command, "created": record is None}
 
 
 def _key_bound(repo: dict[str, Any], stored: dict[str, Any], instances: dict[str, Any], key: str, host: str) -> bool:
@@ -236,25 +255,38 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     saved = not key
     host = host or (normalize_host(str(credentials["host"])) if credentials.get("host") else None)
     key = key or credentials.get("api_key")
+    # Chave salva por comando (gerenciador de segredos): a execução a obtém ao conectar; aqui ela nunca é gravada.
+    by_command = saved and credentials.get("api_key_source") == "command"
+    other_host = saved and credentials.get("blocked_reason") == "host_binding"
     if interactive:
         answer = _ask(prompt, "Host REST (aceita URL Settings/API)", host or "")
-        host = normalize_host(answer) if answer else None
+        typed = normalize_host(answer) if answer else None
+        other_host = other_host or bool(saved and credentials.get("api_key_source") and typed and host and not _same_host(host, typed))
+        host = typed
     label = "API key REST (oculta): "
     if host:
         _explicit_connection(repo, {"host": host})  # o ambiente prevaleceria sobre o host respondido
         if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
             raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define para este profile outro host (ou o mesmo fora da forma base, como a URL da tela Settings/API), que prevalece em tempo de execução: a chave validada aqui seria enviada a ele. Ajuste ou remova o host do config, ou use outro profile. Nenhuma credencial foi gravada.")
-        if key and saved and not _key_bound(repo, stored, instances, str(key), host):
+        if other_host or (key and saved and not by_command and not _key_bound(repo, stored, instances, str(key), host)):
             if not interactive:
                 raise SetupError("A chave salva deste profile pertence a outro host (o salvo no mesmo registro: store pessoal, instância global ou config do repositório) e não é enviada ao host desta conexão. Informe a chave deste host por --api-key-stdin ou N8N_API_KEY, ou use o host da chave salva (revise --host, N8N_HOST/N8N_API_URL e o host do config do repositório). Nenhuma credencial foi gravada.")
-            key, label = None, "API key REST deste host (oculta; a chave salva pertence a outro host): "
+            key, by_command, label = None, False, "API key REST deste host (oculta; a chave salva pertence a outro host): "
+        elif by_command:
+            from common.project_config import connection_credentials
+            from common.secret_refs import SecretCommandError
+            try:
+                key = connection_credentials(root, profile=profile).get("api_key")
+            except (SecretCommandError, RuntimeError) as exc:
+                raise SetupError(str(exc)) from None
     if interactive and not key:
-        key = hidden(label).strip()
+        key, by_command = hidden(label).strip(), False
     if not host or not key:
         raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
     _explicit_connection(repo, {"host": host, "api_key": key})  # chave do ambiente prevaleceria
     if _field(repo, _KEY_FIELDS) not in {None, str(key)}:
         raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define outra chave para este profile, que prevalece em tempo de execução sobre a validada aqui. Remova a chave do config e guarde-a só no store pessoal, ou use outro profile. Nenhuma credencial foi gravada.")
+    options["_key_by_command"] = by_command  # só em memória: a chave obtida por comando não vai para o store
     return host, str(key)
 
 
@@ -539,6 +571,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     options["clients"] = list(dict.fromkeys(clients))
     if any(client not in CLIENTS for client in options["clients"]):
         raise SetupError("Cliente inválido; escolha codex, claude, gemini ou copilot.")
+    if not local:
+        _refuse_versioned_secret(root, profile)
     if not local and not interactive:
         # Instância validada antes de qualquer escrita (também no dry-run); no assistente, depois da escolha.
         options["instance"] = (_instance_plan(root, profile, options, explicit) or {}).get("instance")
@@ -601,7 +635,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if secret_store_path().resolve().is_relative_to(root.resolve()):
                     raise SetupError("O store pessoal precisa ficar fora do root; ajuste XDG_CONFIG_HOME antes de conectar.")
                 direct = interactive and _ask_instance(prompt, hidden, display, root, profile, options, explicit)
-                connection = None if direct else _instance_plan(root, profile, options, explicit)
+                connection = None if direct else _instance_plan(root, profile, options, explicit, obtain_key=True)
                 options["instance"] = connection and connection["instance"]
                 if connection:
                     # Instância global: host/chave dela (ou desta execução, ao criar), nunca perguntados de novo.
@@ -626,14 +660,18 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                             current = _instance_plan(root, profile, options, explicit)
                         except SetupError:
                             current = None
-                        if not current or (current["instance"], current["host"], current["api_key"]) != (connection["instance"], host, key):
+                        # Por comando compara a referência (sem executá-lo de novo); em texto compara a chave.
+                        same = bool(current) and (current["instance"], current["host"], current.get("command")) == (connection["instance"], host, connection.get("command")) \
+                            and (bool(connection.get("command")) or current["api_key"] == key)
+                        if not same:
                             raise SetupError("A instância global mudou durante o setup (outra execução a criou ou alterou); nada foi vinculado e o store pessoal não foi alterado. Confira-a com n8n-agent project credentials list --instances e execute novamente.")
                         link_instance(root, profile=profile, instance=current["instance"], host=host, api_key=key)
                     # O journal guarda só o nome público da instância, já validada com esta identidade.
                     state["choices"]["instance"] = current["instance"]
                     result["instance"] = {"name": current["instance"], "created": current["created"]}
                 else:
-                    set_project_credentials(root, profile=profile, host=host, api_key=str(key))
+                    if not options.pop("_key_by_command", False):  # chave por comando nunca vira texto no store
+                        set_project_credentials(root, profile=profile, host=host, api_key=str(key))
                     state["choices"].pop("instance", None)
                 # Identidade só depois de salvar/vincular: uma recusa acima não prende o profile a uma conexão não usada.
                 state["remote_identity"] = identity

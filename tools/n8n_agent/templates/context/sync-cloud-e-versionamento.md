@@ -114,3 +114,9 @@ O kit mantém estado por profile em:
 ```
 
 Os arquivos isolam profiles e conexões e ajudam a mapear workflow remoto para arquivo local. Não versione esse estado. Metadados voláteis não entram no hash editável; `settings` obrigatório permanece no DTO. Pull omite dados operacionais por padrão; não os acrescente a exports ou exemplos sem intenção explícita e sanitização.
+
+## Depois de atualizar o n8n-agent, girar a chave ou mover o repositório
+
+- `n8n-agent project migrate` verifica o projeto (sem gravar) e lista o que muda; `--apply` executa as migrações locais com backup.
+- `n8n-agent cloud sync rebaseline --write` registra as bases de workflows rastreados por versões anteriores sem tocar nos arquivos; arquivos com edição local ficam `needs_review`.
+- `n8n-agent cloud sync rebind --write` reassocia a árvore remota à conexão atual depois de girar a chave ou mover a pasta, sem criar outra árvore.

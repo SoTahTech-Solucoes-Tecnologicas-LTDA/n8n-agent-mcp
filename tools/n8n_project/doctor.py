@@ -15,11 +15,63 @@ from typing import Any
 from common.capabilities import discover_capabilities
 from common.cli import add_common_output_args, emit_result
 from common.native_mcp import NativeMCPClient, NativeMCPError, compare_identity, native_connection, safe_url, structured_result, rest_personal_project_evidence, compare_personal_project_access
-from common.project_config import find_project_config, load_project_config, require_project_root, resolve_project_credentials
+from common.project_config import (CONFIG_FILENAMES, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, api_key_present, config_secret_fields, find_project_config,
+                                   load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path)
 from common.project_mode import assert_cloud_allowed, is_local_only
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
-from n8n_project.registration import CLIENTS, asset_root, register_client, validate_skill
+from n8n_project.registration import CLIENTS, asset_root, claude_protection, register_client, validate_skill
+
+LOCAL_IGNORES = {"n8n-agent.local.json", "/n8n-agent.local.json", "**/n8n-agent.local.json", "*.local.json", "/*.local.json", "**/*.local.json"}
+
+
+def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = None) -> dict[str, Any]:
+    """Onde segredos podem vazar (Git, permissões, agentes), só com nomes de arquivos, profiles e campos; nunca valores."""
+    findings: list[dict[str, Any]] = []
+    def add(level: str, check: str, detail: str, action: str) -> None:
+        findings.append({"level": level, "check": check, "detail": detail, "action": action})
+    for names, level, check, action in (
+        (CONFIG_FILENAMES, "error", "versioned_config_secret", "Segredos de config versionado nunca são usados: mova-os com `n8n-agent project migrate --apply --include-personal-store` (ou `project credentials set --api-key-stdin`), remova-os do arquivo e gere outra chave se ele já foi publicado."),
+        (LOCAL_CONFIG_FILENAMES, "warning", "local_config_secret", "Aceito, mas fica na pasta do repositório, ao alcance dos agentes: prefira o store pessoal com `project credentials set --api-key-command`."),
+    ):
+        for name in names:
+            fields = config_secret_fields(root / name)
+            if fields:
+                add(level, check, f"{name}: " + "; ".join(f"profile {profile}: {', '.join(items)}" for profile, items in sorted(fields.items())), action)
+    store = secret_store_path()
+    if store.resolve().is_relative_to(root):
+        add("error", "store_inside_repository", "O store pessoal fica dentro do repositório.", "Ajuste XDG_CONFIG_HOME para fora do repositório e mova o credentials.json.")
+    if os.name != "nt" and store.exists():
+        loose = [f"{label} {oct(mode)}" for label, mode, mask in (("credentials.json", store.stat().st_mode & 0o777, 0o077), ("diretório", store.parent.stat().st_mode & 0o777, 0o022)) if mode & mask]
+        if loose:
+            add("error", "store_permissions", "Store pessoal acessível a grupo/outros: " + ", ".join(loose) + ".", f"chmod 600 {store} && chmod 700 {store.parent}")
+    try:
+        data = load_secret_store()
+        project = data["projects"].get(str(config.get("id")))
+        stored = project.get("profiles") if isinstance(project, dict) and isinstance(project.get("profiles"), dict) else {}
+        refs = {str(item.get("credentialRef")) for item in stored.values() if isinstance(item, dict) and item.get("credentialRef")}
+        refs |= {str(item.get("credentialRef")) for item in (config.get("profiles") or {}).values() if isinstance(item, dict) and item.get("credentialRef")}
+        records = [(f"profile {name}", item) for name, item in sorted(stored.items())] + [(f"instância {name}", data["instances"].get(name)) for name in sorted(refs)]
+        keyed = [(label, item) for label, item in records if isinstance(item, dict) and (item.get(KEY_COMMAND) or any(item.get(key) for key in KEY_FIELDS))]
+        plain = [label for label, item in keyed if not item.get(KEY_COMMAND)]
+        if plain:
+            add("recommendation", "store_plaintext_key", "Chave em texto no store pessoal: " + ", ".join(plain) + ".", "Para exigir aprovação a cada uso, guarde só a referência: `n8n-agent project credentials set --profile P --host URL --api-key-command \"op read op://Cofre/item/credential\"` (ou --instance NOME).")
+        unbound = [label for label, item in keyed if not (item.get("host") or item.get("N8N_HOST"))]
+        if unbound:
+            add("recommendation", "store_unbound_key", "Chave sem host no mesmo registro (legado): " + ", ".join(unbound) + "; o primeiro uso a vincula ao host efetivo daquele momento.", "Vincule explicitamente com `n8n-agent project credentials set --profile P --host URL --api-key-stdin` (ou --instance NOME, que vale para todos os repositórios vinculados).")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass  # store ilegível já aparece em connection.invalid_configuration
+    claude = claude_protection(root, home=home)
+    if claude["registered"] and not claude["protected"]:
+        add("warning", "claude_unprotected", f"n8n-agent registrado no Claude Code sem {claude['missing_rules']} regra(s) de proteção do store pessoal e de arquivos locais.", "Revise e aplique `n8n-agent project register --client claude --components none --protect-secrets`, depois --apply.")
+    try:
+        ignores = {line.strip() for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+    except OSError:
+        ignores = set()
+    if not ignores & LOCAL_IGNORES:
+        add("warning", "gitignore_local_config", ".gitignore não ignora n8n-agent.local.json.", "Acrescente `n8n-agent.local.json` ao .gitignore (project init grava as entradas padrão).")
+    levels = {item["level"] for item in findings}
+    return {"status": "error" if "error" in levels else "warning" if "warning" in levels else "ok", "findings": findings}
 
 
 def _distribution(name: str) -> dict[str, Any]:
@@ -147,12 +199,19 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
         result["project"].update(status="invalid_root", action="Passe --root do projeto inicializado e confira seu ID; use project init para uma pasta nova.")
         return finish(result)
     try:
+        result["secret_exposure"] = secret_exposure(root, config, home=home)
+    except (OSError, ValueError, TypeError, AttributeError):
+        result["secret_exposure"] = {"status": "unavailable", "findings": [], "action": "Confira permissões de leitura do repositório, do store pessoal e das configurações dos clientes; conteúdo omitido."}
+    try:
+        # Presença e origem apenas: offline nenhum comando de segredo é executado e o store não é alterado.
         credentials = resolve_project_credentials(root, profile=profile)
         connection = native_connection(root, profile)
         sensitive.extend(str(value) for value in (credentials.get("api_key"), connection.token) if value)
         result["connection"] = {"profile": credentials["profile"], "host": safe_url(credentials["host"]),
-                                "credentialRef": credentials["credential_ref"], "api_key_present": bool(credentials["api_key"]),
-                                "native_url": safe_url(connection.url), "native_token_present": bool(connection.token)}
+                                "credentialRef": credentials["credential_ref"], "api_key_present": api_key_present(credentials),
+                                "api_key_source": credentials.get("api_key_source"), "host_binding": credentials.get("host_binding"),
+                                "native_url": safe_url(connection.url), "native_token_present": bool(connection.token or connection.token_command),
+                                **({"status": "blocked", "action": credentials["blocked"]} if credentials.get("blocked") else {})}
     except (ValueError, OSError, RuntimeError, TypeError, AttributeError):
         result["connection"] = {"status": "invalid_configuration", "action": "Corrija o credential store/profile pessoal; conteúdo omitido. Diagnóstico local continua disponível."}
     try:
@@ -194,6 +253,7 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
         options = cloud_args or argparse.Namespace(root=str(root), profile=profile, allow_cloud=allow_cloud, timeout=timeout)
         try:
             client = build_client(options)
+            sensitive.append(str(getattr(client, "api_key", "") or ""))  # inclusive a obtida por comando de segredo
             report = discover_capabilities(client, root=root, profile=profile, ttl=0)
             result["rest"] = {"status": report["status"], "capabilities": report}
             rest_evidence = rest_personal_project_evidence(client)
@@ -254,6 +314,11 @@ def render_text(payload: dict[str, Any]) -> str:
     lines = [f"installation: {payload['installation']['status']}", f"root: {payload['project']['root']} ({payload['project']['status']})", f"REST: {payload['rest']['status']}", f"native MCP: {payload['native']['status']}", f"identity: {payload['identity']['status']}"]
     if payload.get("local_mcp"):
         lines.append(f"local MCP: {payload['local_mcp']['status']}; tools={payload['local_mcp'].get('tools_count', '?')}")
+    if payload.get("connection", {}).get("status") == "blocked":
+        lines.append(f"conexão bloqueada: {payload['connection']['action']}")
+    if payload.get("secret_exposure"):
+        lines.append(f"exposição de segredos: {payload['secret_exposure']['status']}")
+        lines.extend(f"  [{item['level']}] {item['check']}: {item['detail']} → {item['action']}" for item in payload["secret_exposure"]["findings"])
     lines.append(payload["identity"]["diagnostic"])
     lines.append(payload["installation"]["action"])
     if payload["project"].get("action"):
