@@ -213,6 +213,51 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
     return {"instance": name, "host": host, "api_key": str(key), "created": record is None}
 
 
+def _key_bound(repo: dict[str, Any], stored: dict[str, Any], instances: dict[str, Any], key: str, host: str) -> bool:
+    """A chave salva só vale para o host salvo no mesmo registro (config do repositório, profile no store pessoal ou
+    instância do credentialRef), na forma usada em execução. Registro sem host (p. ex. project init --host seguido
+    de credentials set --api-key-stdin) fica com o host salvo que a execução já combina com ela, sem o ambiente."""
+    ref = _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS)
+    records = [record for record in (repo, stored, instances.get(ref) if ref else None) if isinstance(record, dict)]
+    saved_host = next((_field(record, _HOST_FIELDS) for record in records if _field(record, _HOST_FIELDS)), None)
+    return any(_same_host(_field(record, _HOST_FIELDS) or saved_host or "", host) for record in records if _field(record, _KEY_FIELDS) == key)
+
+
+def _direct_connection(root: Path, profile: str, options: dict[str, Any], credentials: dict[str, Any], *, interactive: bool,
+                       prompt: Callable[[str], str], hidden: Callable[[str], str]) -> tuple[str, str]:
+    """Host/chave da conexão direta, coerentes com o que a execução usará; nada é gravado aqui.
+
+    Opção e ambiente desta execução precisam concordar. Uma chave salva só segue para o host do próprio registro:
+    para outro host, o assistente pede a chave de novo (oculta) e o modo não interativo recusa. Ambiente e config do
+    repositório prevalecem em tempo de execução, então não podem definir outro host ou outra chave.
+    """
+    repo, stored, instances = _connection_sources(root, profile)
+    host, key = _explicit_connection(repo, options)
+    saved = not key
+    host = host or (normalize_host(str(credentials["host"])) if credentials.get("host") else None)
+    key = key or credentials.get("api_key")
+    if interactive:
+        answer = _ask(prompt, "Host REST (aceita URL Settings/API)", host or "")
+        host = normalize_host(answer) if answer else None
+    label = "API key REST (oculta): "
+    if host:
+        _explicit_connection(repo, {"host": host})  # o ambiente prevaleceria sobre o host respondido
+        if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
+            raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define para este profile outro host (ou o mesmo fora da forma base, como a URL da tela Settings/API), que prevalece em tempo de execução: a chave validada aqui seria enviada a ele. Ajuste ou remova o host do config, ou use outro profile. Nenhuma credencial foi gravada.")
+        if key and saved and not _key_bound(repo, stored, instances, str(key), host):
+            if not interactive:
+                raise SetupError("A chave salva deste profile pertence a outro host (o salvo no mesmo registro: store pessoal, instância global ou config do repositório) e não é enviada ao host desta conexão. Informe a chave deste host por --api-key-stdin ou N8N_API_KEY, ou use o host da chave salva (revise --host, N8N_HOST/N8N_API_URL e o host do config do repositório). Nenhuma credencial foi gravada.")
+            key, label = None, "API key REST deste host (oculta; a chave salva pertence a outro host): "
+    if interactive and not key:
+        key = hidden(label).strip()
+    if not host or not key:
+        raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
+    _explicit_connection(repo, {"host": host, "api_key": key})  # chave do ambiente prevaleceria
+    if _field(repo, _KEY_FIELDS) not in {None, str(key)}:
+        raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define outra chave para este profile, que prevalece em tempo de execução sobre a validada aqui. Remova a chave do config e guarde-a só no store pessoal, ou use outro profile. Nenhuma credencial foi gravada.")
+    return host, str(key)
+
+
 def _ask_instance(prompt: Callable[[str], str], hidden: Callable[[str], str], display: Callable[[str], None], root: Path, profile: str,
                   options: dict[str, Any], explicit: dict[str, Any]) -> bool:
     """Assistente conectado: instância global (lista só nome e host, nunca chaves) ou conexão direta; True = direta."""
@@ -250,10 +295,14 @@ def _public_plan(options: dict[str, Any], root: Path, profile: str, local: bool)
 
 _PROJECT_KEYS = ("remote_project_id", "new_project")
 _FOLDER_KEYS = ("remote_folder_id", "new_folder", "parent_folder_id")
+_ROOT_CHOICES = ("name", "workflows_dir")  # valem no config do root; o journal só os guarda até a inicialização
+_UNCERTAIN = {"intent", "unknown", "partial"}
+_RESOLVED = "resolved_by_user"  # criação incerta resolvida pelo ID existente que o usuário informou
+_SETTLED = {"done", _RESOLVED}
 
 
 def _records(state: dict[str, Any], step: str) -> list[dict[str, Any]]:
-    """Registro atual e criações confirmadas substituídas por intenção explícita posterior."""
+    """Registro atual e criações confirmadas (ou resolvidas) substituídas por intenção explícita posterior."""
     return [state.get("steps", {}).get(step, {}), *state.get("confirmed", {}).get(step, [])]
 
 
@@ -263,10 +312,10 @@ def _norm(value: Any) -> Any:
 
 
 def _created(state: dict[str, Any], step: str, intent: dict[str, Any], *, strict: bool = False) -> dict[str, Any] | None:
-    """Resultado de criação confirmada com a mesma intenção; strict recusa projeto pessoal não comprovado."""
+    """Resultado de criação confirmada, ou resolvida pelo ID informado, com a mesma intenção; strict recusa projeto pessoal não comprovado."""
     for record in _records(state, step):
         old, result = record.get("intent") or {}, record.get("result") or {}
-        if record.get("status") != "done" or _norm(old.get("name")) != _norm(intent.get("name")) or old.get("parent_id") != intent.get("parent_id"):
+        if record.get("status") not in _SETTLED or _norm(old.get("name")) != _norm(intent.get("name")) or old.get("parent_id") != intent.get("parent_id"):
             continue
         # Pasta criada pelo alias personal também corresponde ao ID real resolvido.
         project = result.get("resolved_project_id") or old.get("project_id")
@@ -288,7 +337,7 @@ def _resolving_uncertain_project(state: dict[str, Any], explicit: dict[str, Any]
     choice, pending = state.get("choices", {}), state.get("steps", {}).get("create_project", {})
     return bool(explicit.get("remote_project_id") and not explicit.get("new_project")
                 and choice.get("new_project") and not choice.get("remote_project_id")
-                and pending.get("status") in {"intent", "unknown", "partial"}
+                and pending.get("status") in _UNCERTAIN
                 and _norm((pending.get("intent") or {}).get("name")) == _norm(choice["new_project"]))
 
 
@@ -351,19 +400,47 @@ def _require_folder_in_new_project(options: dict[str, Any]) -> None:
 
 
 def _restored(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any]:
-    """Escolhas do journal ainda válidas nesta execução, já com a precedência explícita."""
-    return {**{key: value for key, value in state.get("choices", {}).items() if key not in _PROJECT_KEYS + _FOLDER_KEYS}, **_destination(state, explicit)}
+    """Escolhas do journal ainda válidas nesta execução, já com a precedência explícita. Nome e workflowsDir
+    ficam de fora: valem os do config atual (_root_defaults)."""
+    return {**{key: value for key, value in state.get("choices", {}).items() if key not in _PROJECT_KEYS + _FOLDER_KEYS + _ROOT_CHOICES}, **_destination(state, explicit)}
+
+
+def _root_defaults(root: Path, config: dict[str, Any], choices: dict[str, Any]) -> dict[str, str]:
+    """Nome/workflowsDir quando não informados nesta execução: os do config; sem config, os da inicialização pendente no journal."""
+    source = {"name": config.get("name"), "workflows_dir": config.get("workflowsDir")} if config.get("_configFile") else choices
+    return {"name": str(source.get("name") or root.name), "workflows_dir": str(source.get("workflows_dir") or "n8n-workflows")}
+
+
+def _resolve_uncertain(path: Path, state: dict[str, Any], step: str, result: dict[str, Any]) -> None:
+    """ID existente informado pelo usuário para a criação incerta: decisão dele. O POST nunca é repetido (a mesma
+    intenção passa a usar esse ID), a intenção fica para auditoria e novas criações voltam a ser permitidas."""
+    previous = state["steps"][step]
+    _step(path, state, step, _RESOLVED, intent=previous.get("intent"), result=result, uncertain_status=previous.get("status"))
+
+
+def _folder_answer(options: dict[str, Any], selection: str, explicit: dict[str, Any]) -> dict[str, Any]:
+    """Resposta de pasta no assistente: nova:NOME substitui a criação pendente; ID, 0 ou todas a cancelam."""
+    from n8n_cloud.organization import resource_id
+    if selection.startswith("nova:") and not selection[5:].strip():
+        raise SetupError("Informe o nome da pasta após nova:; nenhuma mutação remota executada.")
+    if selection.startswith("nova:"):
+        if selection[5:].strip() != _norm(options.get("new_folder")) and "parent_folder_id" not in explicit:
+            options.pop("parent_folder_id", None)  # o pai pertence à intenção de pasta substituída
+        return {**options, "new_folder": selection[5:].strip(), "remote_folder_id": None}
+    options = {key: value for key, value in options.items() if key not in {"new_folder", "parent_folder_id"}}
+    return {**options, "remote_folder_id": None if selection == "todas" else resource_id(selection, label="folderId")}
 
 
 def _checkpoint_mutation(path: Path, state: dict[str, Any], step: str, intent: dict[str, Any], action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     previous = state["steps"].get(step, {})
-    if previous.get("status") in {"intent", "unknown", "partial"}:
-        raise SetupError(f"{step}: resultado anterior incerto. Verifique no n8n; informe o ID real existente em --remote-project-id/--remote-folder-id. POST não será repetido.")
+    if previous.get("status") in _UNCERTAIN:
+        existing = "--remote-project-id do projeto existente" if step == "create_project" else "--remote-folder-id da pasta existente, no mesmo projeto"
+        raise SetupError(f"{step}: resultado anterior incerto. Verifique no n8n e informe {existing}: o ID informado resolve a incerteza por decisão sua e libera novas criações. POST não será repetido.")
     confirmed = _created(state, step, intent, strict=True)
     if confirmed is not None:
         return confirmed
-    if previous.get("status") == "done":
-        # Nova intenção explícita: a criação confirmada segue reutilizável sem repetir o POST.
+    if previous.get("status") in _SETTLED:
+        # Nova intenção explícita: a criação confirmada (ou resolvida) segue reutilizável sem repetir o POST.
         state.setdefault("confirmed", {}).setdefault(step, []).append(previous)
     _step(path, state, step, "intent", intent=intent)
     try:
@@ -424,27 +501,36 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     profile = active_profile(config, options.get("profile"))
     profile = _ask(prompt, "Profile", profile) if interactive else profile
     journal_file = root / ".n8n-agent" / "state" / "setup" / (hashlib.sha256(profile.encode()).hexdigest()[:20] + ".json")
+    choices: dict[str, Any] = {}
     if journal_file.exists():
         try:
             # IDs confirmados retomam a mesma criação sem repetir; nova intenção explícita descarta IDs obsoletos.
-            options = {**_restored(json.loads(journal_file.read_text()), explicit), **explicit}
+            journal_state = json.loads(journal_file.read_text())
+            options = {**_restored(journal_state, explicit), **explicit}
+            choices = dict(journal_state.get("choices", {}))
         except (ValueError, OSError, AttributeError, TypeError):
             raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
     _require_folder_in_new_project(options)
     if not profile or any(ord(c) < 32 for c in profile):
         raise SetupError("Profile inválido.")
-    options["name"] = options.get("name") or config.get("name") or root.name
-    options["workflows_dir"] = options.get("workflows_dir") or config.get("workflowsDir", "n8n-workflows")
+    # Nome e workflowsDir são do config do root, compartilhado entre profiles: só mudam quando informados nesta
+    # execução (ou respondidos com outro valor no assistente); o padrão é o config atual, relido sob o lock.
+    defaults = _root_defaults(root, config, choices)
     if interactive:
-        options["name"] = _ask(prompt, "Nome do projeto", options["name"])
-        options["workflows_dir"] = _ask(prompt, "Diretório de workflows", options["workflows_dir"])
+        for key, label in (("name", "Nome do projeto"), ("workflows_dir", "Diretório de workflows")):
+            shown = str(options.get(key) or defaults[key])
+            answer = _ask(prompt, label, shown)
+            if options.get(key) or answer != shown:
+                options[key] = answer
         if options.get("local_only") is None:
             options["local_only"] = _ask(prompt, "Modo (local-only/conectado)", "local-only") != "conectado"
     if options.get("local_only") is None and not options.get("dry_run"):
         raise SetupError("Escolha --local-only ou --connected (ou local_only no config JSON).")
     imposed_local = is_local_only(root)
     local = imposed_local or bool(options.get("local_only"))
-    options["workflows_dir"] = _path_relative(root, str(options["workflows_dir"]))
+    _path_relative(root, str(options.get("workflows_dir") or defaults["workflows_dir"]))  # recusa antes de qualquer escrita
+    if options.get("workflows_dir"):
+        options["workflows_dir"] = _path_relative(root, str(options["workflows_dir"]))
     if options.get("api_key_inline"):
         raise SetupError("Não passe chaves na linha de comando. Use --api-key-stdin, N8N_API_KEY ou o store pessoal.")
     clients = options.get("clients") or []
@@ -473,18 +559,21 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             # Arquivos do root são compartilhados entre profiles: relidos e gravados sob o lock do root, em
             # seções curtas sem rede nem prompts. Sem o lock, esta execução não grava nada, nem o journal.
             with root_lock(root):
+                current = load_project_config(root)  # relido sob o lock: outro profile pode ter mudado nome/workflowsDir
+                defaults = _root_defaults(root, current, state.get("choices", {}))
                 state["choices"] = {**saved, **public_choices}
+                if not current.get("_configFile"):  # inicialização pendente retoma com as mesmas escolhas
+                    state["choices"].update({key: options.get(key) or defaults[key] for key in _ROOT_CHOICES})
                 _save(journal_path, state)
                 _step(journal_path, state, "prepare", "intent")
-                if not find_project_config(root):
-                    init_args = project_init.build_parser().parse_args(["--root", str(root), "--name", str(options["name"]), "--profile", profile, "--workflows-dir", options["workflows_dir"], "--with-context"])
+                workflows_dir = _path_relative(root, str(options.get("workflows_dir") or defaults["workflows_dir"]))
+                if not current.get("_configFile"):
+                    init_args = project_init.build_parser().parse_args(["--root", str(root), "--name", str(options.get("name") or defaults["name"]), "--profile", profile, "--workflows-dir", workflows_dir, "--with-context"])
                     project_init.collect_payload(init_args)
-                else:
-                    existing = load_project_config(root)
-                    if options["workflows_dir"] != existing.get("workflowsDir"):
-                        raise SetupError("Repo existente tem outro workflowsDir; altere project config explicitamente antes do setup.")
+                elif workflows_dir != _path_relative(root, defaults["workflows_dir"]):
+                    raise SetupError("Repo existente tem outro workflowsDir; altere project config explicitamente antes do setup.")
                 # Recover initialization interrupted after config creation, preserving every existing file.
-                (root / options["workflows_dir"]).mkdir(parents=True, exist_ok=True)
+                (root / workflows_dir).mkdir(parents=True, exist_ok=True)
                 project_init._install_context(root, force=False, written=[], skipped=[])
                 project_init._write_text(root / "scripts" / "README.md", project_init._scripts_readme(), force=False, written=[], skipped=[])
                 if not (root / ".n8n-agent" / "cloud-scope.json").exists():
@@ -496,8 +585,10 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 raw = json.loads(path.read_text())
                 previous_profiles = set(raw.get("profiles", {}))
                 profile_data = raw.setdefault("profiles", {}).setdefault(profile, {})
-                changed_name = options["name"] != raw.get("name")
-                raw["name"] = options["name"]
+                # Só um nome informado nesta execução muda o config; o de execuções antigas não volta.
+                changed_name = bool(options.get("name")) and options["name"] != raw.get("name")
+                if changed_name:
+                    raw["name"] = options["name"]
                 # Adding a profile does not activate it or replace another profile.
                 if profile not in previous_profiles or changed_name:
                     _step(journal_path, state, "profile", "intent")
@@ -516,17 +607,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     # Instância global: host/chave dela (ou desta execução, ao criar), nunca perguntados de novo.
                     host, key = connection["host"], connection["api_key"]
                 else:
-                    host = options.get("host") or credentials.get("host")
-                    if host:
-                        host = normalize_host(str(host))
-                    key = options.get("api_key") or credentials.get("api_key")
-                    if interactive:
-                        host = _ask(prompt, "Host REST (aceita URL Settings/API)", str(host or ""))
-                        if not key:
-                            key = hidden("API key REST (oculta): ").strip()
-                    if not host or not key:
-                        raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
-                    host = normalize_host(str(host))
+                    # Validada antes da rede e de gravar credenciais: chave salva só para o host do próprio registro.
+                    host, key = _direct_connection(root, profile, options, credentials, interactive=interactive, prompt=prompt, hidden=hidden)
                 # Explicit host/key come from memory/store, never CLI output or journal.
                 args = argparse.Namespace(root=str(root), profile=profile, host=host, api_key=str(key), timeout=options.get("timeout", 15), verbose=False, allow_cloud=False)
                 client = build_client(args)
@@ -580,12 +662,18 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if "remote_folder_id" not in options and not options.get("new_folder") and not options.get("new_project") and project == existing_remote.get("projectId"):
                     options["remote_folder_id"] = existing_remote.get("folderId")
                 if options.get("new_project") and not project:
+                    if interactive:
+                        # Projeto a criar ainda não tem pastas: só uma pasta nova na raiz dele ou a própria raiz.
+                        current = "nova:" + options["new_folder"] if options.get("new_folder") else options.get("remote_folder_id") or ""
+                        selection = _ask(prompt, "Pasta no projeto novo: nova:NOME ou 0 (raiz)", current)
+                        if selection != current:
+                            options = _folder_answer(options, selection, explicit)
                     # All creates share the final explicit plan/authorization below.
                     _require_folder_in_new_project(options)
                 elif not project:
                     raise SetupError("Escolha --remote-project-id ID (personal somente para pastas) ou --new-project NOME. 403 de projetos não comprova licença; personal pode ser usado explicitamente.")
                 if project:
-                    project = resource_id(project, label="remote projectId")
+                    project = chosen_project = resource_id(project, label="remote projectId")
                     folders = list_folders(client, project)
                     result["folders"] = folders
                     if not folders.get("complete"):
@@ -597,29 +685,32 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         elif options.get("bootstrap") == "pull" and not options.get("new_folder") and not interactive:
                             raise SetupError("Árvore personal vazia: informe ID real em --remote-project-id; ou solicite explicitamente --new-folder e revise sua criação. Nenhum recurso foi criado para obter identidade.")
                     options["remote_project_id"] = project
+                    if (explicit.get("remote_project_id") == chosen_project and state["steps"].get("create_project", {}).get("status") in _UNCERTAIN
+                            and any(str(item.get("id")) == chosen_project for item in projects.get("data", []))):
+                        # ID informado nesta execução e visível na listagem: resolve a criação de projeto incerta.
+                        _resolve_uncertain(journal_path, state, "create_project", {"project_id": chosen_project})
                     if origin is not None and origin != project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
                         # Troca explícita (inclusive alias personal resolvido para outro ID): a pasta anterior não acompanha.
                         options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
                         result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
+                    given_folder = explicit.get("remote_folder_id")  # ID de pasta informado nesta execução
                     if interactive:
                         display(json.dumps({"folders": folders}, ensure_ascii=False))
                         current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
                         selection = _ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(current))
-                        if selection.startswith("nova:") and not selection[5:].strip():
-                            raise SetupError("Informe o nome da pasta após nova:; nenhuma mutação remota executada.")
-                        if selection.startswith("nova:"):
-                            if selection[5:].strip() != _norm(options.get("new_folder")) and "parent_folder_id" not in explicit:
-                                options.pop("parent_folder_id", None)
-                            options.update(new_folder=selection[5:].strip(), remote_folder_id=None)
-                        else:
-                            # Pasta existente, ou todas, substitui criação de pasta pendente.
-                            options = {key: value for key, value in options.items() if key not in {"new_folder", "parent_folder_id"}}
-                            options["remote_folder_id"] = None if selection == "todas" else resource_id(selection, label="folderId")
+                        options = _folder_answer(options, selection, explicit)
+                        if selection != str(current):
+                            given_folder = options.get("remote_folder_id")
                     if options.get("new_folder") and not options.get("remote_folder_id") and (created := _created(state, "create_folder", {"project_id": project, "name": options["new_folder"], "parent_id": options.get("parent_folder_id") or "0"})):
                         options["remote_folder_id"] = created.get("folder_id")  # mesma pasta confirmada, p. ex. alias personal já resolvido
                     folder_id = options.get("remote_folder_id")
                     if folder_id and folder_id != "0" and not any(str(f["id"]) == str(folder_id) for f in folders["data"]):
                         raise SetupError("Pasta selecionada não pertence ao projeto; confira --remote-folder-id.")
+                    uncertain_step = state["steps"].get("create_folder", {})
+                    uncertain_project = (uncertain_step.get("intent") or {}).get("project_id")
+                    if given_folder and given_folder == folder_id != "0" and uncertain_step.get("status") in _UNCERTAIN and uncertain_project in {chosen_project, project}:
+                        # Pasta existente do mesmo projeto da criação incerta, informada nesta execução: resolve a incerteza.
+                        _resolve_uncertain(journal_path, state, "create_folder", {"folder_id": folder_id, **({"resolved_project_id": project} if uncertain_project != project else {})})
                 if interactive:
                     options["bootstrap"] = _ask(prompt, "Conteúdo inicial (empty/pull)", options.get("bootstrap") or "empty")
                     if options["bootstrap"] == "pull" and not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
@@ -680,9 +771,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                             resource_name(options["new_folder"], folder=True)  # pasta do mesmo plano validada antes do primeiro POST
                     except ValueError:
                         raise SetupError("Criação de projeto/pasta não comprovada: confira nomes e capacidade POST /projects; nenhuma mutação enviada.") from None
-                    if options.get("new_folder") and not options.get("remote_folder_id") and state["steps"].get("create_folder", {}).get("status") in {"intent", "unknown", "partial"}:
+                    if options.get("new_folder") and not options.get("remote_folder_id") and state["steps"].get("create_folder", {}).get("status") in _UNCERTAIN:
                         # Não aplicar o plano pela metade: a pasta seria bloqueada depois de o projeto já existir.
-                        raise SetupError("create_folder: há criação de pasta anterior com resultado incerto neste profile, e o POST de pasta não será repetido. Verifique no n8n e retome informando --remote-folder-id do recurso existente, ou use outro profile. Nenhuma mutação enviada; o projeto não foi criado.")
+                        raise SetupError("create_folder: há criação de pasta anterior com resultado incerto neste profile, e o POST de pasta não será repetido. Verifique no n8n e resolva-a antes, executando com --remote-project-id do projeto dela e --remote-folder-id da pasta existente (o ID informado resolve a incerteza por decisão sua); depois repita o projeto novo, ou use outro profile. Nenhuma mutação enviada; o projeto não foi criado.")
                     created = _checkpoint_mutation(journal_path, state, "create_project", {"name": options["new_project"]}, lambda: project_mutation(client, report, "create", name=options["new_project"], write=True))
                     project = created["project_id"]
                 if options.get("new_folder") and not options.get("remote_folder_id"):

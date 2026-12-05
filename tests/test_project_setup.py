@@ -530,11 +530,16 @@ def test_unadvertised_create_does_not_poison_journal_as_unknown(sandbox, api, mo
     assert not any(method == "POST" for method, *_ in api.calls)
 
 
-@pytest.mark.parametrize("replacement", [{"host": "https://other.test"}, {"api_key": "different-account-key"}])
-def test_remote_journal_cannot_reuse_ids_or_authorization_on_another_connection(sandbox, api, replacement):
+@pytest.mark.parametrize(("replacement", "refusal"), [
+    # Só o host: a chave salva pertence ao host anterior e nem chega a ser enviada (recusa antes da rede).
+    ({"host": "https://other.test"}, "chave salva"),
+    ({"host": "https://other.test", "api_key": "synthetic-rest-secret"}, "conexão REST difere"),
+    ({"api_key": "different-account-key"}, "conexão REST difere"),
+])
+def test_remote_journal_cannot_reuse_ids_or_authorization_on_another_connection(sandbox, api, replacement, refusal):
     run(connected(sandbox, new_folder="Chosen", apply_remote=True))
     previous_secret = resolve_project_credentials(sandbox)
-    with pytest.raises(setup.SetupError, match="conexão REST difere"):
+    with pytest.raises(setup.SetupError, match=refusal):
         run({"root": sandbox, "new_folder": "Another", "remote_folder_id": None, **replacement})
     assert sum(method == "POST" for method, *_ in api.calls) == 1
     assert resolve_project_credentials(sandbox) == previous_secret
