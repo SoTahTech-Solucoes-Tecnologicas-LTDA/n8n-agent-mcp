@@ -689,6 +689,14 @@ def _project_doctor(args: Json) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _project_migrate_check(args: Json) -> str:
+    from common.cli import json_ready
+    from n8n_project.migrate import check_project
+    # Somente leitura: aplicar exige o usuário rodar n8n-agent project migrate --apply; argumentos extras são ignorados.
+    payload = check_project(PROJECT_ROOT, include_personal_store=bool(args.get("include_personal_store", False)))
+    return json.dumps(payload, ensure_ascii=False) if args.get("format") == "json" else dump_toon(json_ready(payload))
+
+
 def _nodes_command(operation: str, args: Json) -> str:
     from n8n_nodes.cli import build_parser, collect_payload
     command=[operation]
@@ -801,6 +809,14 @@ TOOLS: dict[str, ToolDef] = {
             "timeout": _int("Prazo por handshake/chamada.", default=10),
             "project_id": _str("ID esperado do projeto."),
         }), _project_doctor,
+    ),
+    "project_migrate_check": ToolDef(
+        "project_migrate_check",
+        "Verificação somente leitura de migração deste projeto (formato de versões anteriores, segredos no config versionado, .gitignore, estado de sync, registros de clientes, store pessoal e caches), sem rede e sem valores de segredos. Nunca grava: aplicar exige o usuário rodar n8n-agent project migrate --apply no terminal.",
+        _schema({
+            "include_personal_store": _bool("Mostra como migrate os itens do store pessoal que --apply --include-personal-store corrigiria; continua somente leitura."),
+            "format": _str("Formato de saída.", default="toon", enum=["toon", "json"]),
+        }), _project_migrate_check,
     ),
     "project_register": ToolDef(
         "project_register",

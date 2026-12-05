@@ -60,6 +60,14 @@ uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-
 n8n-agent --help
 ```
 
+Depois de atualizar, confira os projetos que já existiam. A verificação não grava nada; `--apply` aplica só as migrações locais seguras, com backup, e `--include-personal-store` libera ajustes no store pessoal:
+
+```bash
+n8n-agent project migrate --scan ~/repos
+```
+
+Veja [o que cada verificação faz](docs/MIGRACAO.md).
+
 ## Criar Um Projeto n8n
 
 Para começar pelo assistente:
@@ -349,6 +357,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 ## Documentação
 
 - [Quickstart](docs/QUICKSTART.md)
+- [Migração de projetos de versões anteriores](docs/MIGRACAO.md)
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)

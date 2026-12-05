@@ -9,6 +9,8 @@ n8n-agent --help
 
 Durante desenvolvimento, use `uv run --project . n8n-agent --help`. Para testar uma branch ou o wheel desta PR sem instalar globalmente, siga o roteiro em [validação](VALIDATION.md).
 
+Já tem projetos criados com uma versão anterior? Antes de sincronizar, confira-os com `n8n-agent project migrate --root PASTA` ou `--scan DIR`. A verificação não grava nada; [o que muda com `--apply`](MIGRACAO.md).
+
 ## 2. Preparar o projeto pelo assistente
 
 ```bash

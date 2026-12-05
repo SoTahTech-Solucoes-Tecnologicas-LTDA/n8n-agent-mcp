@@ -10,6 +10,7 @@ COMMANDS = {
     ("nodes",): "n8n_nodes.cli",
     ("doctor",): "n8n_project.doctor",
     ("project", "doctor"): "n8n_project.doctor",
+    ("project", "migrate"): "n8n_project.migrate",
     ("project", "register"): "n8n_project.registration",
     ("project", "setup"): "n8n_project.setup",
     ("start",): "n8n_project.setup",
@@ -70,6 +71,7 @@ Usage:
   n8n-agent doctor [--online] [--native] [--root ...]
   n8n-agent project setup [...]  # início guiado; --non-interactive/--dry-run disponíveis
   n8n-agent project init [...]
+  n8n-agent project migrate [--root R | --scan DIR] [--apply] [--include-personal-store]  # projetos de versões anteriores; sem --apply só verifica
   n8n-agent project register --client <codex|claude|gemini|copilot> --scope <project|user> [--apply]
   n8n-agent project config <init|show> [...]
   n8n-agent project credentials <set|list> [...]
