@@ -35,7 +35,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import load_state, upsert_workflow_state, sync_content_hash
+from common.sync_state import _tree_record_for_file, load_state, upsert_workflow_state, sync_content_hash
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import update_workflow_dto, publication_status
@@ -80,7 +80,12 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     identity = _identity(client, profile, root)
     remote = client.get(f"/workflows/{workflow_id}")
     validate_selected_detail(remote, selection)
-    record = (load_state(root, profile).get("workflows") or {}).get(str(workflow_id), {})
+    state = load_state(root, profile)
+    record = (state.get("workflows") or {}).get(str(workflow_id), {})
+    if not (isinstance(record.get("file"), str) and (root / record["file"]).resolve() == path.resolve()):
+        # O registro legado é o último sync/push do ID no profile e pode ser de outro arquivo (outro projeto em
+        # remote_tree); a base de divergência é a do namespace que gerencia exatamente o arquivo enviado.
+        record = _tree_record_for_file(root, state, str(workflow_id), path, identity) or record
     if not getattr(args, "force", False):
         if not record.get("remote_hash") or record.get("connection_identity") != identity:
             return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation}

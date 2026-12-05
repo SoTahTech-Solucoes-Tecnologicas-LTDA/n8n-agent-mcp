@@ -306,3 +306,26 @@ def test_legacy_pull_into_tree_managed_file_keeps_namespace_coherent(root, serve
     following = sync(root)
     assert (following["conflicts"], item(following)["action"]) == (0, "unchanged")
     assert json.loads(path.read_text()) == exported(server)
+
+
+def test_push_of_stale_copy_from_another_project_namespace_is_blocked(root, server):
+    """Mesmo workflow em dois namespaces (p1 e p2) da mesma conexão: a base do push é a do arquivo enviado."""
+    server.workflows["w1"].update(parentFolder=None, shared=[{"role": "workflow:owner", "projectId": "p1"},
+                                                            {"role": "workflow:editor", "projectId": "p2"}])
+    first = sync(root)
+    p1_file = root / load_state(root, "dev")["workflows"]["w1"]["file"]
+    other = sync(root, "--remote-project-id", "p2")
+    p2_file = root / load_state(root, "dev")["tree_namespaces"][other["namespace"]]["workflows"]["w1"]["file"]
+    assert first["namespace"] != other["namespace"] and p1_file != p2_file
+    edit_local(p2_file, set_parameter(p2_edit=1))
+    confirmed = push.collect_payload(args(push, root, str(p2_file)))
+    assert (confirmed["pushed"], confirmed["draft_state"]) == (True, "saved")
+    before, state_before = puts(server), load_state(root, "dev")
+    edit_local(p1_file, set_parameter(p1_edit=1))  # cópia p1 com base antiga
+    stale = push.collect_payload(args(push, root, str(p1_file), "--id", "w1"))
+    assert (stale["pushed"], stale["reason"]) == (False, "remote_diverged") and puts(server) == before
+    assert load_state(root, "dev") == state_before
+    assert server.workflows["w1"]["nodes"][0]["parameters"].get("p2_edit") == 1
+    again = sync(root, "--remote-project-id", "p2")
+    assert (again["conflicts"], item(again)["action"]) == (0, "unchanged")
+    assert json.loads(p2_file.read_text())["nodes"][0]["parameters"].get("p2_edit") == 1
