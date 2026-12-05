@@ -74,23 +74,74 @@ def _literal(text: str) -> Any:
         raise ValueError('Not a safe literal')
 
 
+def _scan(ts: str):
+    """Gera (índice, caractere, profundidade) fora de aspas/comentários; '=>' não abre nem fecha."""
+    depth,quote,comment,escaped=0,None,None,False
+    for index,char in enumerate(ts):
+        if comment:
+            if comment=='line' and char=='\n':comment=None
+            elif comment=='block' and ts[index-1:index+1]=='*/':comment=None
+            continue
+        if quote:
+            if escaped:escaped=False
+            elif char=='\\':escaped=True
+            elif char==quote:quote=None
+            continue
+        if ts[index:index+2]=='//':comment='line';continue
+        if ts[index:index+2]=='/*':comment='block';continue
+        if char in "'\"`":quote=char;continue
+        if char in '{[(<':depth+=1
+        elif char in '}])>' and ts[index-1:index]!='=':depth-=1
+        yield index,char,depth
+
+
+def _union(ts: str) -> list[str]:
+    """Membros da união no nível superior: 'a|b' segue um literal; parênteses externos saem."""
+    cuts=[index for index,char,depth in _scan(ts) if char=='|' and depth==0]
+    members=[ts[a+1:b].strip() for a,b in zip([-1,*cuts],[*cuts,len(ts)])]
+    if len(members)>1 and not members[0]:members=members[1:]  # '|' inicial de uniões multilinha
+    output=[]
+    for member in members:
+        wrapped=member[:1]=='(' and member[-1:]==')' and all(depth>0 for index,_,depth in _scan(member) if index<len(member)-1)
+        output.extend(_union(member[1:-1]) if wrapped else [member])
+    return output
+
+
+_SCALARS={'string':str,'number':(int,float),'boolean':bool}
+
+
+def _type(ts: str) -> dict[str,Any]:
+    """Aceita só formas comprovadas: escalar, Expression<escalar>, literais seguros e suas uniões.
+
+    Arrays, genéricos/records, tuplas, uniões mistas, interseções, funções, template literals
+    e nomes opacos ficam 'unknown' (pendência quando visíveis), nunca viram escalar.
+    """
+    members=_union(ts);scalars=set();literals=[]
+    for member in members:
+        scalar=re.fullmatch(r'(string|number|boolean)|Expression<\s*(string|number|boolean)\s*>',member)
+        if scalar:scalars.add(scalar.group(1) or scalar.group(2));continue
+        if member=='undefined':continue
+        try:value=_literal(member)
+        except ValueError:return {'type':'unknown'}
+        if not isinstance(value,(str,int,float,bool)) or isinstance(value,float) and not math.isfinite(value):return {'type':'unknown'}
+        literals.append(value)
+    if len(scalars)>1 or not scalars and not literals:return {'type':'unknown'}
+    kind=next(iter(scalars),'options')
+    if kind!='options' and any(not isinstance(v,_SCALARS[kind]) or isinstance(v,bool)!=(kind=='boolean') for v in literals):
+        return {'type':'unknown'}
+    found: dict[str,Any]={'type':kind}
+    if literals:found['options']=[{'name':str(v),'value':v} for v in literals]
+    if len(literals)==1 and len(members)==1:found['literal']=literals[0]
+    return found
+
+
 def _property(name: str, ts: str, required: bool, docs: str) -> dict[str, Any]:
     prop: dict[str,Any]={'name':name,'required':required or '@required ' in docs,'typescript':ts,'type':'unknown'}
     if re.match(r'^\{',ts):
         body,end=_block(ts,0)
         if ts[end:].strip() in ('','| undefined'):
             prop.update(type='collection', options=[_property(*member) for member in _members(body)])
-    elif re.search(r'\bstring\b|Expression<string>',ts):prop['type']='string'
-    elif re.search(r'\bnumber\b|Expression<number>',ts):prop['type']='number'
-    elif re.search(r'\bboolean\b|Expression<boolean>',ts):prop['type']='boolean'
-    literals=[]
-    for value in ts.split('|'):
-        try:literals.append(_literal(value))
-        except ValueError:pass
-    if literals and all(isinstance(v,(str,int,float,bool)) for v in literals):
-        prop['options']=[{'name':str(v),'value':v} for v in literals]
-        if prop['type']=='unknown':prop['type']='options'
-        if len(literals)==1 and len(ts.split('|'))==1:prop['literal']=literals[0]
+    else:prop.update(_type(ts))
     default=re.search(r'@default\s+([^\r\n]+)',docs)
     if default:
         raw=default.group(1).strip().removesuffix('*/').strip()
