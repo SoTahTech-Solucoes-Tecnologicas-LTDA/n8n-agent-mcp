@@ -115,8 +115,11 @@ def _field(data: Any, fields: tuple[str, ...]) -> str | None:
 
 
 def _same_host(value: str, host: str) -> bool:
+    """O valor salvo, como a execução o usa (resolve_project_credentials só remove /api/v1 e a barra final),
+    aponta para o mesmo host normalizado que o setup valida."""
     try:
-        return normalize_host(value) == host
+        parsed = urlsplit(str(value).strip().removesuffix("/api/v1").rstrip("/"))
+        return normalize_host(str(value)) == host and urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, parsed.fragment)) == host
     except SetupError:
         return False
 
@@ -125,7 +128,19 @@ def _instance_name(value: Any) -> str:
     name = str(value).strip()
     if not name or any(ord(char) < 32 or ord(char) == 127 for char in name):
         raise SetupError("Nome de instância inválido; use um nome sem caracteres de controle.")
+    if name.casefold() == "direta":
+        raise SetupError("'direta' é reservado para a conexão direta do repositório; escolha outro nome de instância.")
     return name
+
+
+def _explicit_connection(repo: dict[str, Any], options: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Host/chave desta execução. Opção e ambiente precisam concordar: o ambiente prevalece em tempo de execução."""
+    key_env = _field(repo, ("apiKeyEnv", "api_key_env"))
+    hosts = {normalize_host(str(value)) for value in (options.get("host"), os.environ.get("N8N_HOST"), os.environ.get("N8N_API_URL")) if value}
+    keys = {str(value) for value in (options.get("api_key"), os.environ.get("N8N_API_KEY"), os.environ.get(key_env) if key_env else None) if value}
+    if len(hosts) > 1 or len(keys) > 1:
+        raise SetupError("Host/chave desta execução divergem entre opção e ambiente (N8N_HOST/N8N_API_URL/N8N_API_KEY ou apiKeyEnv); o ambiente prevaleceria em tempo de execução. Alinhe os valores ou remova as variáveis do ambiente. Nenhuma credencial foi gravada.")
+    return next(iter(hosts), None), next(iter(keys), None)
 
 
 def _connection_sources(root: Path, profile: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -141,50 +156,60 @@ def _connection_sources(root: Path, profile: str) -> tuple[dict[str, Any], dict[
     return repo if isinstance(repo, dict) else {}, stored if isinstance(stored, dict) else {}, store["instances"]
 
 
-def _selected_instance(repo: dict[str, Any], stored: dict[str, Any], options: dict[str, Any], explicit: dict[str, Any]) -> str | None:
-    """--instance desta execução > host/chave próprios do profile no store (conexão direta) > credentialRef do
-    profile (config do repositório, depois store pessoal) > instância registrada no journal."""
+def _complete(record: Any) -> bool:
+    return isinstance(record, dict) and bool(_field(record, _HOST_FIELDS) and _field(record, _KEY_FIELDS))
+
+
+def _selected_instance(repo: dict[str, Any], stored: dict[str, Any], instances: dict[str, Any], options: dict[str, Any], explicit: dict[str, Any]) -> str | None:
+    """--instance desta execução > conexão direta, como em tempo de execução (chave própria no config do repositório
+    ou host/chave próprios no store) > credentialRef do profile (config do repositório, depois store) > journal.
+
+    Sem --instance, só uma instância existente com host e chave define a conexão: referência pendente ou
+    instância só de segredos extras (p. ex. MCP nativo compartilhado) mantém a conexão direta."""
     if explicit.get("instance"):
         return explicit["instance"]
-    if _field(stored, _HOST_FIELDS + _KEY_FIELDS):
+    if _field(repo, _KEY_FIELDS) or _field(stored, _HOST_FIELDS + _KEY_FIELDS):
         return None
-    return _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS) or options.get("instance")
+    name = _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS) or options.get("instance")
+    return name if name and _complete(instances.get(name)) else None
 
 
 def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any] | None:
     """Instância global selecionada e validada sem gravar nada; None mantém a conexão direta do repositório.
 
     Existente nunca é alterada; ausente só é criada com host e chave desta execução (opção, ambiente ou pergunta).
-    Valores do repositório que prevalecem sobre a instância em tempo de execução não podem divergir dela.
+    Valores que prevalecem sobre a instância em tempo de execução (ambiente, config do repositório, store) não
+    podem divergir dela, e o host validado é exatamente o que a execução usará.
     """
     repo, stored, instances = _connection_sources(root, profile)
-    name = _selected_instance(repo, stored, options, explicit)
+    name = _selected_instance(repo, stored, instances, options, explicit)
     if not name:
         return None
-    key_env = _field(repo, ("apiKeyEnv", "api_key_env"))
-    host = options.get("host") or os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")
-    key = options.get("api_key") or os.environ.get("N8N_API_KEY") or (os.environ.get(key_env) if key_env else None)
-    host = normalize_host(str(host)) if host else None
+    host, key = _explicit_connection(repo, options)
     record = instances.get(name)
     if record is None and not (host and key):
-        raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nada foi gravado.")
+        raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nenhuma credencial foi gravada.")
     if record is not None:
-        known_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
+        raw_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
         try:
-            known_host = normalize_host(known_host) if known_host and known_key else None
+            known_host = normalize_host(raw_host) if raw_host and known_key else None
         except SetupError:
             known_host = None
         if not known_host:
-            raise SetupError(f"Instância global {name!r} incompleta ou com host inválido; corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin e retome. Nada foi gravado.")
+            raise SetupError(f"Instância global {name!r} incompleta ou com host inválido; corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin e retome. Nenhuma credencial foi gravada.")
+        if not _same_host(raw_host, known_host):
+            raise SetupError(f"Instância global {name!r} guarda o host num formato que a execução usaria sem normalizar (por exemplo, a URL da tela Settings/API); o setup validaria outra URL. Corrija-a conscientemente com n8n-agent project credentials set --instance {name} --host URL-base --api-key-stdin e retome. Nenhuma credencial foi gravada.")
         if (host and host != known_host) or (key and key != known_key):
-            raise SetupError(f"Host/chave informados (opção ou ambiente) divergem da instância global {name!r}, que pode servir a outros repositórios; o setup não a altera. Para atualizá-la conscientemente: n8n-agent project credentials set --instance {name} --host URL --api-key-stdin. Para outra conexão, remova N8N_HOST/N8N_API_KEY do ambiente ou escolha outra instância/profile. Nada foi gravado.")
+            raise SetupError(f"Host/chave informados (opção ou ambiente) divergem da instância global {name!r}, que pode servir a outros repositórios; o setup não a altera. Se os valores novos são os corretos, atualize-a conscientemente (afeta todos os repositórios vinculados) com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin. Para outra conexão, remova N8N_HOST/N8N_API_KEY do ambiente ou escolha outra instância/profile. Nenhuma credencial foi gravada.")
         host, key = known_host, known_key
     if _field(repo, _REF_FIELDS) not in {None, name}:
-        raise SetupError("O config do repositório vincula este profile a outra instância (credentialRef), que prevalece em tempo de execução; ajuste o config ou use outro profile. Nada foi gravado.")
-    if (_field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host)) or _field(repo, _KEY_FIELDS) not in {None, key}:
-        raise SetupError(f"O config do repositório define host/chave para este profile diferentes da instância {name!r}, e eles prevalecem sobre ela em tempo de execução; ajuste o config ou use outro profile. Nada foi gravado.")
+        raise SetupError("O config do repositório vincula este profile a outra instância (credentialRef), que prevalece em tempo de execução; ajuste o config ou use outro profile. Nenhuma credencial foi gravada.")
+    if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
+        raise SetupError(f"O config do repositório define para este profile um host diferente da instância {name!r}, e ele prevalece em tempo de execução; ajuste o config ou use outro profile. Nenhuma credencial foi gravada.")
+    if _field(repo, _KEY_FIELDS):
+        raise SetupError(f"O config do repositório (n8n-agent.json/n8n-agent.local.json) define a chave deste profile, que prevalece sobre a instância {name!r}: uma rotação da instância não chegaria a este repositório. Remova a chave do config ou use outro profile. Nenhuma credencial foi gravada.")
     if (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)) or _field(stored, _KEY_FIELDS) not in {None, key}:
-        raise SetupError(f"O profile já tem host/chave próprios no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nada foi gravado.")
+        raise SetupError(f"O profile já tem host/chave próprios no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nenhuma credencial foi gravada.")
     return {"instance": name, "host": host, "api_key": str(key), "created": record is None}
 
 
@@ -196,15 +221,17 @@ def _ask_instance(prompt: Callable[[str], str], hidden: Callable[[str], str], di
     listing = [{"name": name, "host": safe_url(_field(record, _HOST_FIELDS))} for name, record in sorted(instances.items()) if isinstance(record, dict)]
     if listing:
         display(json.dumps({"instances": listing}, ensure_ascii=False))
-    answer = _ask(prompt, "Conexão: instância global (nome existente ou novo) ou direta", _selected_instance(repo, stored, options, explicit) or "direta")
-    if answer == "direta":
+    answer = _ask(prompt, "Conexão: instância global (nome existente ou novo) ou direta", _selected_instance(repo, stored, instances, options, explicit) or "direta")
+    if answer.casefold() == "direta":
         return True
     explicit["instance"] = options["instance"] = _instance_name(answer)
     if options["instance"] not in instances:  # nova instância: host e chave desta execução; chave oculta
         default = options.get("host") or os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")
         options["host"] = _ask(prompt, f"Host REST da nova instância {options['instance']}", normalize_host(str(default)) if default else "")
-        if not (options.get("api_key") or os.environ.get("N8N_API_KEY")):
-            options["api_key"] = hidden("API key REST da nova instância (oculta): ").strip() or None
+        if not options.get("api_key"):
+            # Sempre perguntada; vazio usa N8N_API_KEY apenas quando o ambiente a define (e ela é conferida depois).
+            env_hint = "; vazio usa N8N_API_KEY do ambiente" if os.environ.get("N8N_API_KEY") else ""
+            options["api_key"] = hidden(f"API key REST da nova instância (oculta{env_hint}): ").strip() or None
     return False
 
 
@@ -230,11 +257,16 @@ def _records(state: dict[str, Any], step: str) -> list[dict[str, Any]]:
     return [state.get("steps", {}).get(step, {}), *state.get("confirmed", {}).get(step, [])]
 
 
+def _norm(value: Any) -> Any:
+    # Mesma normalização do POST (resource_name faz strip): 'New team ' é a mesma intenção que 'New team'.
+    return value.strip() if isinstance(value, str) else value
+
+
 def _created(state: dict[str, Any], step: str, intent: dict[str, Any], *, strict: bool = False) -> dict[str, Any] | None:
     """Resultado de criação confirmada com a mesma intenção; strict recusa projeto pessoal não comprovado."""
     for record in _records(state, step):
         old, result = record.get("intent") or {}, record.get("result") or {}
-        if record.get("status") != "done" or old.get("name") != intent.get("name") or old.get("parent_id") != intent.get("parent_id"):
+        if record.get("status") != "done" or _norm(old.get("name")) != _norm(intent.get("name")) or old.get("parent_id") != intent.get("parent_id"):
             continue
         # Pasta criada pelo alias personal também corresponde ao ID real resolvido.
         project = result.get("resolved_project_id") or old.get("project_id")
@@ -250,6 +282,36 @@ def _same_project(before: Any, after: Any) -> bool:
     return before == after or (isinstance(before, str) and isinstance(after, str) and "personal" in {before, after})
 
 
+def _resolving_uncertain_project(state: dict[str, Any], explicit: dict[str, Any]) -> bool:
+    """--remote-project-id informado para a criação de projeto incerta do journal, como a mensagem orienta:
+    é o mesmo destino (já conferido no n8n pelo usuário), então a pasta pendente continua no plano."""
+    choice, pending = state.get("choices", {}), state.get("steps", {}).get("create_project", {})
+    return bool(explicit.get("remote_project_id") and not explicit.get("new_project")
+                and choice.get("new_project") and not choice.get("remote_project_id")
+                and pending.get("status") in {"intent", "unknown", "partial"}
+                and _norm((pending.get("intent") or {}).get("name")) == _norm(choice["new_project"]))
+
+
+def _personal_id(state: dict[str, Any]) -> str | None:
+    """ID real do alias personal comprovado por criação confirmada pelo alias neste journal."""
+    found = {(record.get("result") or {}).get("resolved_project_id") for record in _records(state, "create_folder")
+             if record.get("status") == "done" and (record.get("intent") or {}).get("project_id") == "personal"} - {None, "personal"}
+    return found.pop() if len(found) == 1 else None
+
+
+def _origin(state: dict[str, Any], explicit: dict[str, Any]) -> Any:
+    """Projeto ao qual pertencem as pastas restauradas, quando esta execução troca o projeto explicitamente.
+
+    Só depois de resolver o alias personal dá para saber se a troca mantém o mesmo projeto; None = sem troca."""
+    choice = state.get("choices", {})
+    if not any(key in explicit and explicit[key] != choice.get(key) for key in _PROJECT_KEYS) or _resolving_uncertain_project(state, explicit):
+        return None
+    if choice.get("new_project") and not choice.get("remote_project_id"):
+        return (_created(state, "create_project", {"name": choice["new_project"]}) or {}).get("project_id") or ("new", _norm(choice["new_project"]))
+    project = choice.get("remote_project_id")
+    return (_personal_id(state) or project) if project == "personal" else project
+
+
 def _destination(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any]:
     """Destino projeto/pasta: escolhas explícitas substituem as restauradas; IDs obsoletos não voltam."""
     chosen = {key: value for key, value in state.get("choices", {}).items() if key in _PROJECT_KEYS + _FOLDER_KEYS}
@@ -258,7 +320,7 @@ def _destination(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, A
             return (_created(state, "create_project", {"name": choice["new_project"]}) or {}).get("project_id") or ("new", choice["new_project"])
         return choice.get("remote_project_id")
     if explicit.keys() & set(_PROJECT_KEYS):
-        before = project_of(chosen)
+        before = None if _resolving_uncertain_project(state, explicit) else project_of(chosen)
         chosen = {key: value for key, value in chosen.items() if key not in _PROJECT_KEYS}
         chosen.update({key: explicit[key] for key in _PROJECT_KEYS if key in explicit})
         if before is not None and not _same_project(before, project_of(chosen)):
@@ -282,8 +344,10 @@ def _destination(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, A
 
 
 def _require_folder_in_new_project(options: dict[str, Any]) -> None:
-    if options.get("new_project") and not options.get("remote_project_id") and (options.get("remote_folder_id") or "0") != "0":
-        raise SetupError("Projeto a criar ainda não tem pastas: use --new-folder NOME ou --remote-folder-id 0; nenhuma mutação remota executada.")
+    if options.get("new_project") and not options.get("remote_project_id") and "0" != (options.get("remote_folder_id") or "0"):
+        raise SetupError("Projeto a criar ainda não tem pastas: use --new-folder NOME ou --remote-folder-id 0, ou informe --remote-project-id de um projeto existente para cancelar a criação pendente; nenhuma mutação remota executada.")
+    if options.get("new_project") and not options.get("remote_project_id") and options.get("new_folder") and "0" != (options.get("parent_folder_id") or "0"):
+        raise SetupError("Projeto a criar ainda não tem pastas: a nova pasta só pode ficar na raiz (--parent-folder-id 0 ou omitido); nenhuma mutação remota executada.")
 
 
 def _restored(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any]:
@@ -342,6 +406,12 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     options = dict(options)
     if float(options.get("timeout", 15)) <= 0:
         raise SetupError("timeout deve ser positivo.")
+    for key in _PROJECT_KEYS + _FOLDER_KEYS:
+        # Normalizado como no POST (strip); vazio (p. ex. cliente MCP) equivale a não informado.
+        if isinstance(options.get(key), str):
+            options[key] = options[key].strip()
+            if not options[key]:
+                options.pop(key)
     # Escolhas desta execução; journal/config só completam o que não foi informado.
     explicit = {key: value for key, value in options.items() if value is not None}
     for existing, new, label in (("remote_project_id", "new_project", "projeto"), ("remote_folder_id", "new_folder", "pasta")):
@@ -358,7 +428,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         try:
             # IDs confirmados retomam a mesma criação sem repetir; nova intenção explícita descarta IDs obsoletos.
             options = {**_restored(json.loads(journal_file.read_text()), explicit), **explicit}
-        except (ValueError, OSError, AttributeError):
+        except (ValueError, OSError, AttributeError, TypeError):
             raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
     _require_folder_in_new_project(options)
     if not profile or any(ord(c) < 32 for c in profile):
@@ -395,6 +465,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         result["journal"] = str(journal_path)
         # Persist only public choices. Keys/tokens/host never enter the journal.
         public_choices = {key: options[key] for key in ("name", "workflows_dir", "local_only", "bootstrap", "clients", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope", "indices", "examples", "native") if key in options and options[key] is not None}
+        # Projeto das pastas restauradas quando esta execução troca o projeto; conferido após resolver o alias personal.
+        origin = _origin(state, explicit)
         saved = _restored(state, explicit)
         options = {**saved, **options}
         try:
@@ -465,14 +537,15 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 identity = hashlib.sha256(json.dumps([host, str(key)]).encode()).hexdigest()
                 if state.get("remote_identity") not in {None, identity}:
                     raise SetupError("A conexão REST difere do journal; use outro profile para outro host/credencial. IDs e autorizações anteriores não serão reutilizados.")
-                state["remote_identity"] = identity
-                _save(journal_path, state)
                 _step(journal_path, state, "credentials", "intent")
                 if connection:
                     with secret_store_lock():  # relê sob o lock: outra execução pode ter criado ou alterado a instância
-                        current = _instance_plan(root, profile, options, explicit)
+                        try:
+                            current = _instance_plan(root, profile, options, explicit)
+                        except SetupError:
+                            current = None
                         if not current or (current["instance"], current["host"], current["api_key"]) != (connection["instance"], host, key):
-                            raise SetupError("A instância global mudou durante o setup (outra execução); nada foi vinculado. Confira-a com project credentials list --instances e execute novamente.")
+                            raise SetupError("A instância global mudou durante o setup (outra execução a criou ou alterou); nada foi vinculado e o store pessoal não foi alterado. Confira-a com n8n-agent project credentials list --instances e execute novamente.")
                         link_instance(root, profile=profile, instance=current["instance"], host=host, api_key=key)
                     # O journal guarda só o nome público da instância, já validada com esta identidade.
                     state["choices"]["instance"] = current["instance"]
@@ -480,6 +553,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 else:
                     set_project_credentials(root, profile=profile, host=host, api_key=str(key))
                     state["choices"].pop("instance", None)
+                # Identidade só depois de salvar/vincular: uma recusa acima não prende o profile a uma conexão não usada.
+                state["remote_identity"] = identity
                 _step(journal_path, state, "credentials", "done")
                 from common.capabilities import discover_capabilities
                 from n8n_cloud.organization import list_projects, list_folders, resolve_personal_project_id, project_mutation, folder_mutation, resource_id
@@ -493,7 +568,11 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         # A resposta é escolha desta execução: o padrão retoma, novo:NOME substitui.
                         current = options.get("remote_project_id") or ("novo:" + options["new_project"] if options.get("new_project") else profile_data.get("remote", {}).get("projectId") or "personal")
                         selected = _ask(prompt, "Projeto: ID, personal ou novo:NOME", str(current))
-                        explicit.update({"new_project": selected[5:]} if selected.startswith("novo:") else {"remote_project_id": selected})
+                        if selected.startswith("novo:") and not selected[5:].strip():
+                            raise SetupError("Informe o nome do projeto após novo:; nenhuma mutação remota executada.")
+                        choice = {"new_project": selected[5:].strip()} if selected.startswith("novo:") else {"remote_project_id": selected}
+                        origin = _origin(state, {**explicit, **choice}) if selected != str(current) else None
+                        explicit.update(choice)
                         options = {**{key: value for key, value in options.items() if key not in _PROJECT_KEYS + _FOLDER_KEYS}, **_destination(state, explicit)}
                 # A seleção do profile só vale como fallback sem criação de projeto pendente.
                 project = options.get("remote_project_id") or (None if options.get("new_project") else profile_data.get("remote", {}).get("projectId"))
@@ -518,14 +597,20 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         elif options.get("bootstrap") == "pull" and not options.get("new_folder") and not interactive:
                             raise SetupError("Árvore personal vazia: informe ID real em --remote-project-id; ou solicite explicitamente --new-folder e revise sua criação. Nenhum recurso foi criado para obter identidade.")
                     options["remote_project_id"] = project
+                    if origin is not None and origin != project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
+                        # Troca explícita (inclusive alias personal resolvido para outro ID): a pasta anterior não acompanha.
+                        options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
+                        result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
                     if interactive:
                         display(json.dumps({"folders": folders}, ensure_ascii=False))
                         current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
                         selection = _ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(current))
+                        if selection.startswith("nova:") and not selection[5:].strip():
+                            raise SetupError("Informe o nome da pasta após nova:; nenhuma mutação remota executada.")
                         if selection.startswith("nova:"):
-                            if selection[5:] != options.get("new_folder") and "parent_folder_id" not in explicit:
+                            if selection[5:].strip() != _norm(options.get("new_folder")) and "parent_folder_id" not in explicit:
                                 options.pop("parent_folder_id", None)
-                            options.update(new_folder=selection[5:], remote_folder_id=None)
+                            options.update(new_folder=selection[5:].strip(), remote_folder_id=None)
                         else:
                             # Pasta existente, ou todas, substitui criação de pasta pendente.
                             options = {key: value for key, value in options.items() if key not in {"new_folder", "parent_folder_id"}}
@@ -561,9 +646,12 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 display(json.dumps({"setup_plan": plan}, ensure_ascii=False))
                 # Authorization survives cancellation only for the same concrete intent.
                 authorized_intent = {key: options.get(key) for key in ("new_project", "new_folder", "parent_folder_id", "bootstrap", "tags", "workflow_ids", "name_regex", "allow_all_scope")}
-                for field, step, identity in (("remote_project_id", "create_project", "project_id"), ("remote_folder_id", "create_folder", "folder_id")):
-                    known = {(record.get("result") or {}).get(identity) for record in _records(state, step) if record.get("status") == "done"}
-                    authorized_intent[field] = "created:" + step if (options.get(field) and options.get(field) in known) or (not options.get(field) and options.get("new_project" if step == "create_project" else "new_folder")) else options.get(field)
+                for field, step, identity, pending in (("remote_project_id", "create_project", "project_id", "new_project"), ("remote_folder_id", "create_folder", "folder_id", "new_folder")):
+                    # Só o ID confirmado pela MESMA intenção pendente equivale a ela (pendente → criado mantém a chave);
+                    # outro recurso criado antes pelo setup entra pelo próprio ID e exige nova autorização.
+                    intent = {"name": options.get(pending)} if step == "create_project" else {"project_id": options.get("remote_project_id"), "name": options.get(pending), "parent_id": options.get("parent_folder_id") or "0"}
+                    same = options.get(pending) and (_created(state, step, intent) or {}).get(identity)
+                    authorized_intent[field] = "created:" + step if (options.get(field) and options.get(field) == same) or (not options.get(field) and options.get(pending)) else options.get(field)
                 if not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
                     authorized_intent["existing_scope"] = load_cloud_scope(root)["scope"]
                 authorization_key = hashlib.sha256(json.dumps(authorized_intent, sort_keys=True).encode()).hexdigest()
@@ -584,11 +672,17 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         raise SetupError("Pull exige escopo explícito (--tag/--workflow-id/--name-regex ou manifesto existente); usar todo o projeto exige --allow-all-scope. Nenhuma criação executada.")
                 if options.get("new_project") and not project:
                     from n8n_cloud.organization import require_operation, resource_name
+                    _require_folder_in_new_project(options)
                     try:
                         resource_name(options["new_project"])
                         require_operation(report, "POST", "/projects")
+                        if options.get("new_folder") and not options.get("remote_folder_id"):
+                            resource_name(options["new_folder"], folder=True)  # pasta do mesmo plano validada antes do primeiro POST
                     except ValueError:
-                        raise SetupError("Criação de projeto não comprovada: confira nome e capacidade POST /projects; nenhuma mutação enviada.") from None
+                        raise SetupError("Criação de projeto/pasta não comprovada: confira nomes e capacidade POST /projects; nenhuma mutação enviada.") from None
+                    if options.get("new_folder") and not options.get("remote_folder_id") and state["steps"].get("create_folder", {}).get("status") in {"intent", "unknown", "partial"}:
+                        # Não aplicar o plano pela metade: a pasta seria bloqueada depois de o projeto já existir.
+                        raise SetupError("create_folder: há criação de pasta anterior com resultado incerto neste profile, e o POST de pasta não será repetido. Verifique no n8n e retome informando --remote-folder-id do recurso existente, ou use outro profile. Nenhuma mutação enviada; o projeto não foi criado.")
                     created = _checkpoint_mutation(journal_path, state, "create_project", {"name": options["new_project"]}, lambda: project_mutation(client, report, "create", name=options["new_project"], write=True))
                     project = created["project_id"]
                 if options.get("new_folder") and not options.get("remote_folder_id"):

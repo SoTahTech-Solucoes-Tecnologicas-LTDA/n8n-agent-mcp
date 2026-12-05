@@ -102,10 +102,14 @@ def test_cancel_after_new_project_resumes_folder_in_created_project(sandbox, api
     from n8n_cloud import organization
     run(connected(sandbox, remote_folder_id="f1"))
     original = organization.resource_name
+    checks = []
     def interrupt(value, *, folder=False):
-        if folder:
+        # A pasta do plano é validada antes do POST do projeto e de novo antes do POST da pasta;
+        # o cancelamento acontece nessa segunda checagem, entre as duas criações.
+        if folder and len(checks) == 1:
             raise KeyboardInterrupt
-        return original(value)
+        checks.append(folder) if folder else None
+        return original(value, folder=folder)
     monkeypatch.setattr(organization, "resource_name", interrupt)
     assert run({"root": sandbox, **INTENT})["status"] == "cancelled"
     assert posts(api) == ["/projects"] and "create_folder" not in journal(sandbox)["steps"]
@@ -300,3 +304,138 @@ def test_interactive_new_project_answer_cannot_keep_folder_of_another_project(sa
             prompt=lambda label: "novo:New team" if label.startswith("Projeto:") else "")
     assert not posts(api) and remote(sandbox)["projectId"] == "p1"
     assert "new_project" not in journal(sandbox)["choices"]
+
+
+# Regressões da verificação adversarial: autorização por recurso, alias personal, nomes normalizados,
+# recuperação de criação incerta e plano projeto+pasta recusado inteiro antes do primeiro POST.
+
+
+def personal_resolves_to(api, real):
+    """O alias personal passa a resolver para outro projeto real: pastas listadas e criadas por ele pertencem a `real`."""
+    api.folders = [{"id": "fp1", "name": "Mine", "homeProject": {"id": real, "type": "personal"}, "parentFolderId": "0"}]
+    original = api.request
+    def request(method, endpoint, **kw):
+        record = original(method, endpoint, **kw)
+        if endpoint == "/projects/personal/folders":
+            record["homeProject"] = {"id": real, "type": "personal"}
+        return record
+    api.request = request
+
+
+def test_authorization_of_one_created_project_never_covers_another(sandbox, api):
+    distinct_ids(api)
+    run(connected(sandbox, remote_project_id=None, new_project="Team A", apply_remote=True))
+    run({"root": sandbox, "new_project": "Team B", "apply_remote": True})
+    run({"root": sandbox, "remote_project_id": "p-team-a", "new_folder": "Shared", "apply_remote": True})
+    before = posts(api)
+    result = run({"root": sandbox, "remote_project_id": "p-team-b", "new_folder": "Shared"})
+    assert result["status"] == "awaiting_authorization" and posts(api) == before
+    assert [(action["action"], action["project_id"]) for action in result["plan"]["remote"]] == [("create_folder", "p-team-b")]
+    # A mesma intenção já criada continua retomável, sem POST nem nova autorização.
+    result = run({"root": sandbox, "remote_project_id": "p-team-a", "new_folder": "Shared"})
+    assert result["status"] == "prepared" and posts(api) == before
+    assert (remote(sandbox)["projectId"], remote(sandbox)["folderId"]) == ("p-team-a", "f-shared")
+
+
+def test_authorization_of_pull_from_one_created_folder_never_covers_another(sandbox, api, monkeypatch):
+    import n8n_cloud.remote_sync as remote_sync
+    distinct_ids(api)
+    pulls = []
+    monkeypatch.setattr(remote_sync, "build_sync_plan", lambda root, client, **kw: {"selectors": kw["selectors"]})
+    def sync(root, client, write, **kw):
+        pulls.append(kw["selectors"]["folderId"])
+        return {"actions": [], "complete": True}
+    monkeypatch.setattr(remote_sync, "sync_remote_tree", sync)
+    run(connected(sandbox, new_folder="Folder A", apply_remote=True))
+    run({"root": sandbox, "new_folder": "Folder B", "apply_remote": True})
+    run({"root": sandbox, "remote_folder_id": "f-folder-a", "bootstrap": "pull", "tags": ["t"], "apply_remote": True})
+    result = run({"root": sandbox, "remote_folder_id": "f-folder-b", "bootstrap": "pull", "tags": ["t"]})
+    assert result["status"] == "awaiting_authorization" and pulls == ["f-folder-a"]
+
+
+def test_switch_to_personal_alias_of_another_project_drops_previous_folder_intent(sandbox, api):
+    run(connected(sandbox))
+    run({"root": sandbox, "new_folder": "X", "apply_remote": True})
+    assert posts(api) == ["/projects/p1/folders"]
+    personal_resolves_to(api, "pp")
+    planned = run({"root": sandbox, "remote_project_id": "personal"})
+    assert planned["status"] == "prepared" and not planned["plan"]["remote"]
+    assert any("descartou a pasta" in item for item in planned["pending"])
+    result = run({"root": sandbox, "remote_project_id": "personal", "apply_remote": True})
+    assert result["status"] == "prepared" and result["resolved_project_id"] == "pp"
+    assert posts(api) == ["/projects/p1/folders"]
+    assert (remote(sandbox)["projectId"], remote(sandbox)["folderId"]) == ("pp", None)
+
+
+def test_switch_from_resolved_personal_alias_to_team_project_drops_folder_intent(sandbox, api):
+    personal_resolves_to(api, "me")
+    api.folders = []  # árvore pessoal vazia: o ID real só é comprovado pela criação via alias
+    first = run(connected(sandbox, remote_project_id="personal", new_folder="X", apply_remote=True))
+    assert first["resolved_project_id"] == "me" and posts(api) == ["/projects/personal/folders"]
+    result = run({"root": sandbox, "remote_project_id": "p1", "apply_remote": True})
+    assert result["status"] == "prepared" and not result["plan"]["remote"]
+    assert posts(api) == ["/projects/personal/folders"]
+    assert (remote(sandbox)["projectId"], remote(sandbox)["folderId"]) == ("p1", None)
+
+
+@pytest.mark.parametrize(("first", "second", "endpoint"), [
+    ({"remote_project_id": None, "new_project": "New team"}, {"new_project": "New team "}, "/projects"),
+    ({"new_folder": "Reports"}, {"new_folder": " Reports "}, "/projects/p1/folders"),
+])
+def test_names_differing_only_by_surrounding_spaces_are_the_same_intent(sandbox, api, first, second, endpoint):
+    run(connected(sandbox, **first, apply_remote=True))
+    result = run({"root": sandbox, **second, "apply_remote": True})
+    assert result["status"] == "prepared" and posts(api) == [endpoint]
+
+
+def test_interactive_new_project_name_is_normalized_like_the_post(sandbox, api):
+    run(connected(sandbox))
+    def answer(label):
+        return "novo: New team" if label.startswith("Projeto:") else ""
+    run({"root": sandbox, "local_only": False, "apply_remote": True}, interactive=True, prompt=answer)
+    result = run({"root": sandbox, "new_project": "New team", "apply_remote": True})
+    assert result["status"] == "prepared" and posts(api) == ["/projects"]
+    assert [kw["json"]["name"] for method, _, kw in api.calls if method == "POST"] == ["New team"]
+
+
+def test_explicit_id_for_uncertain_project_creation_keeps_pending_folder(sandbox, api):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, remote_project_id=None, **INTENT))
+    api.uncertain = False
+    api.projects.append({"id": "preal", "name": "New team", "type": "team"})  # conferido no n8n, como a mensagem orienta
+    planned = run({"root": sandbox, "remote_project_id": "preal"})
+    assert planned["status"] == "awaiting_authorization"
+    assert [(action["action"], action["project_id"]) for action in planned["plan"]["remote"]] == [("create_folder", "preal")]
+    result = run({"root": sandbox, "remote_project_id": "preal", "apply_remote": True})
+    assert result["status"] == "prepared" and posts(api) == ["/projects", "/projects/preal/folders"]
+    assert (remote(sandbox)["projectId"], remote(sandbox)["folderId"]) == ("preal", "fnew")
+
+
+def test_new_project_plan_with_uncertain_folder_is_refused_before_creating_project(sandbox, api):
+    run(connected(sandbox))
+    api.uncertain = True
+    with pytest.raises(setup.SetupError):
+        run({"root": sandbox, "new_folder": "Old", "apply_remote": True})
+    api.uncertain = False
+    with pytest.raises(setup.SetupError, match="o projeto não foi criado"):
+        run({"root": sandbox, **INTENT})
+    assert posts(api) == ["/projects/p1/folders"]
+
+
+def test_new_project_rejects_parent_folder_of_previous_project_before_any_post(sandbox, api):
+    run(connected(sandbox, remote_folder_id="f1"))
+    with pytest.raises(setup.SetupError, match="só pode ficar na raiz"):
+        run({"root": sandbox, "new_project": "New team", "new_folder": "Child", "parent_folder_id": "f1", "apply_remote": True})
+    assert not posts(api)
+
+
+@pytest.mark.parametrize("corruption", [{"create_project": None}, {"create_project": 5}, [], {"create_project": ["x"]}])
+def test_corrupted_confirmed_history_is_reported_as_invalid_journal(sandbox, api, corruption):
+    run(connected(sandbox, remote_project_id=None, new_project="Team A", apply_remote=True))
+    path = next((sandbox / ".n8n-agent/state/setup").glob("*.json"))
+    data = json.loads(path.read_text())
+    data["confirmed"] = corruption
+    path.write_text(json.dumps(data))
+    with pytest.raises(setup.SetupError, match="Journal inválido"):
+        run({"root": sandbox, "new_project": "Team B", "apply_remote": True})

@@ -377,10 +377,15 @@ def test_concurrent_creation_of_same_instance_never_overwrites(sandbox, fleet):
     won = [index for index, outcome in enumerate(outcomes) if not isinstance(outcome, BaseException)]
     assert len(won) == 1 and outcomes[won[0]]["instance"] == {"name": "shared", "created": True}
     lost = outcomes[1 - won[0]]
-    assert isinstance(lost, setup.SetupError) and "divergem da instância global 'shared'" in str(lost)
+    # Conforme o timing: a instância já existia na validação inicial, ou surgiu durante o setup (revalidação sob o lock).
+    assert isinstance(lost, setup.SetupError) and ("mudou durante o setup" in str(lost) or "divergem da instância global 'shared'" in str(lost))
     assert store()["instances"]["shared"] == {"host": ACME[0], "api_key": f"synthetic-key-{won[0] + 1}"}
     assert linked(roots[won[0]]) == {"credentialRef": "shared"}
     assert project_config.load_project_config(roots[1 - won[0]])["id"] not in store()["projects"]
+    # A recusa não prendeu o perdedor à própria chave no journal: retomar vinculando à instância vencedora funciona.
+    retry = setup_with(roots[1 - won[0]], instance="shared")
+    assert retry["status"] == "prepared" and retry["instance"] == {"name": "shared", "created": False}
+    assert linked(roots[1 - won[0]]) == {"credentialRef": "shared"}
 
 
 def test_link_waits_for_personal_store_lock_and_changes_nothing_when_busy(sandbox, fleet, monkeypatch):
@@ -421,3 +426,103 @@ def test_local_only_defers_instance_binding(sandbox):
     result = run({"root": sandbox, "local_only": True, "instance": "acme"})
     assert result["status"] == "prepared" and any("instância global" in item and "local-only" in item for item in result["pending"])
     assert store_bytes() == before
+
+
+# Regressões da verificação adversarial: host validado = host usado em execução, opção x ambiente,
+# chave no config do repositório, seleção implícita só de instância completa e identidade só após o vínculo.
+
+
+def test_instance_saved_with_screen_url_is_refused_instead_of_validating_another_url(sandbox, fleet):
+    instance("acme", ACME[0] + "/settings/api", ACME[1])  # como `credentials set --host <URL da tela>` grava
+    before = store_bytes()
+    with pytest.raises(setup.SetupError, match="sem normalizar"):
+        setup_with(sandbox, instance="acme")
+    assert store_bytes() == before and not fleet
+
+
+def test_repository_host_in_screen_url_form_is_refused_for_instance(sandbox, fleet):
+    instance("acme", *ACME)
+    sandbox.mkdir(parents=True, exist_ok=True)
+    (sandbox / "n8n-agent.local.json").write_text(json.dumps({"profiles": {"default": {"host": ACME[0] + "/settings/api"}}}))
+    with pytest.raises(setup.SetupError, match="host diferente"):
+        setup_with(sandbox, instance="acme")
+    assert not fleet
+
+
+@pytest.mark.parametrize("env", [("N8N_API_KEY", "synthetic-other-key"), ("N8N_HOST", "https://other.test")])
+def test_option_cannot_mask_divergent_environment_for_instance(sandbox, fleet, monkeypatch, env):
+    instance("acme", *ACME)
+    monkeypatch.setenv(*env)
+    before = store_bytes()
+    with pytest.raises(setup.SetupError, match="divergem entre opção e ambiente"):
+        setup_with(sandbox, instance="acme", host=ACME[0], api_key=ACME[1])
+    assert store_bytes() == before and not fleet
+
+
+def test_assistant_asks_key_of_new_instance_even_with_environment_key(sandbox, fleet, monkeypatch):
+    monkeypatch.setenv("N8N_API_KEY", "synthetic-env-key")
+    asked = []
+    def hidden(label):
+        asked.append(label)
+        return ACME[1]
+    answers = {"Conexão": "acme", "Host REST da nova instância": ACME[0]}
+    def prompt(label):
+        return next((value for key, value in answers.items() if label.startswith(key)), "")
+    with pytest.raises(setup.SetupError, match="divergem entre opção e ambiente"):
+        run({"root": sandbox, "local_only": False, "remote_project_id": "p1"}, interactive=True, prompt=prompt, hidden=hidden)
+    assert any("nova instância" in label and "N8N_API_KEY" in label for label in asked)
+    assert "acme" not in store()["instances"] and not fleet
+
+
+def test_repository_config_key_blocks_linking_even_when_equal(sandbox, fleet):
+    instance("acme", *ACME)
+    sandbox.mkdir(parents=True, exist_ok=True)
+    (sandbox / "n8n-agent.local.json").write_text(json.dumps({"profiles": {"default": {"api_key": ACME[1]}}}))
+    with pytest.raises(setup.SetupError, match="define a chave deste profile"):
+        setup_with(sandbox, instance="acme")
+    assert not fleet
+
+
+def test_secrets_only_instance_reference_keeps_direct_connection(sandbox, fleet):
+    with project_config.secret_store_lock():
+        data = project_config.load_secret_store()
+        data["instances"]["native-only"] = {"secrets": {"nativeMcpUrl": "https://mcp.test/mcp"}}
+        project_config.save_secret_store(data)
+    set_project_credentials(sandbox, profile="default", credential_ref="native-only")
+    result = setup_with(sandbox, host=ACME[0], api_key=ACME[1])
+    assert result["status"] == "prepared" and "instance" not in result and used(fleet) == [ACME]
+    assert store()["instances"]["native-only"] == {"secrets": {"nativeMcpUrl": "https://mcp.test/mcp"}}
+
+
+def test_repository_direct_connection_wins_over_old_credential_ref(sandbox, fleet):
+    instance("acme", *ACME)
+    set_project_credentials(sandbox, profile="default", credential_ref="acme")
+    sandbox.mkdir(parents=True, exist_ok=True)
+    (sandbox / "n8n-agent.local.json").write_text(json.dumps({"profiles": {"default": {"host": BETA[0], "api_key": BETA[1]}}}))
+    result = setup_with(sandbox)
+    assert result["status"] == "prepared" and "instance" not in result and used(fleet) == [BETA]
+    assert store()["instances"]["acme"] == {"host": ACME[0], "api_key": ACME[1]}
+
+
+def test_refusal_under_store_lock_does_not_bind_profile_to_unused_connection(sandbox, fleet, monkeypatch):
+    instance("acme", *ACME)
+    real_plan, calls = setup._instance_plan, []
+    def rotating(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:  # revalidação sob o lock: outra execução rotacionou a chave da instância
+            instance("acme", ACME[0], "synthetic-rotated-key")
+        return real_plan(*args, **kwargs)
+    monkeypatch.setattr(setup, "_instance_plan", rotating)
+    with pytest.raises(setup.SetupError, match="mudou durante o setup"):
+        setup_with(sandbox, instance="acme")
+    assert "remote_identity" not in journal(sandbox)
+    monkeypatch.setattr(setup, "_instance_plan", real_plan)
+    result = setup_with(sandbox, instance="acme")
+    assert result["status"] == "prepared" and used(fleet)[-1] == (ACME[0], "synthetic-rotated-key")
+    assert linked(sandbox) == {"credentialRef": "acme"}
+
+
+def test_direta_is_a_reserved_instance_name(sandbox, fleet):
+    with pytest.raises(setup.SetupError, match="reservado"):
+        setup_with(sandbox, instance="Direta", host=ACME[0], api_key=ACME[1])
+    assert "Direta" not in store()["instances"] and not fleet
