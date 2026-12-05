@@ -51,7 +51,7 @@ O destino do store pessoal também deve ficar fora do repositório. Se `XDG_CONF
 
 Um pull exige manifesto existente com filtros, `--tag`, `--workflow-id` ou `--name-regex`. Para selecionar todo o universo do projeto/pasta, use `--allow-all-scope` explicitamente. O setup não amplia um escopo vazio silenciosamente.
 
-Em um profile já configurado, o setup preserva pasta, recursividade e filtro de arquivados do mesmo projeto. No assistente, escolher `todas` remove explicitamente o filtro de pasta; escolher `nova:NOME` substitui a seleção anterior pela pasta criada.
+Em um profile já configurado, o setup preserva pasta, recursividade e filtro de arquivados do mesmo projeto. No assistente, o projeto é perguntado a cada execução, com a escolha atual como padrão; `novo:NOME` substitui o projeto anterior. Escolher `todas` remove explicitamente o filtro de pasta, `nova:NOME` substitui a seleção anterior pela pasta criada, e um ID de pasta ou `todas` cancela uma criação de pasta pendente.
 
 ```bash
 # Exibe plano remoto e prepara arquivos locais; sem autorização não cria/puxa.
@@ -65,13 +65,15 @@ n8n-agent project setup --non-interactive --profile dev --apply-remote
 
 `--new-project NOME`, `--new-folder NOME` e `--parent-folder-id ID` solicitam criações explícitas. Elas exigem operação anunciada pelo discovery e autorização do plano. `--apply-remote` autoriza apenas as ações selecionadas; o setup não publica ou executa workflows, cria credenciais operacionais nem habilita recursos da instância.
 
+Opções informadas na execução têm precedência sobre as escolhas restauradas do journal e sobre a seleção salva no profile. `--new-project NOME` é uma nova intenção: o projeto é criado e `--new-folder` fica dentro dele, sem reaproveitar o projeto ou a pasta escolhidos antes. Até a autorização, o plano mostra `project_id: null` e o nome do projeto pendente. `--new-folder NOME` substitui a pasta anterior no projeto selecionado. Trocar o projeto descarta a pasta escolhida no projeto anterior. Combinar `--remote-project-id` com `--new-project`, `--remote-folder-id` com `--new-folder`, ou `--new-project` com pasta existente diferente de `0` é recusado antes de qualquer escrita. `--remote-project-id personal` com `--new-folder` continua válido.
+
 O pull usa os helpers de planejamento/sync por IDs, exporta sem `pinData`/`staticData` e preserva arquivos locais com modificações ou ocupações conflitantes. Índices e exemplos opcionais contêm apenas referências de tipos e metadados dos exports selecionados, sem valores de parâmetros. Referências já existentes são preservadas. Elas não constituem validação de configuração ou de execução do node.
 
 ## Cancelamento, retomada e concorrência
 
 Ctrl+C preserva arquivos, credenciais já salvas e registros de clientes concluídos. Execute novamente no mesmo root/profile, sem `--force`. As escolhas públicas ficam em `.n8n-agent/state/setup/<hash-do-profile>.json`, ignorado pelo Git. O journal contém intenção antes das mutações, status e IDs confirmados; não contém chaves ou tokens.
 
-Uma criação com resposta incerta, parcial ou interrompida não é repetida automaticamente. Confira o recurso no n8n e informe `--remote-project-id`/`--remote-folder-id` do recurso existente para prosseguir. Não apague o journal para tentar novamente sem verificar o estado remoto. Uma criação confirmada é reutilizada na retomada. Autorizações permanecem válidas para a mesma intenção; alterações no plano exigem nova autorização.
+Uma criação com resposta incerta, parcial ou interrompida não é repetida automaticamente. Confira o recurso no n8n e informe `--remote-project-id`/`--remote-folder-id` do recurso existente para prosseguir. Não apague o journal para tentar novamente sem verificar o estado remoto. Uma criação confirmada é reutilizada na retomada: retomar sem novas opções, ou repetir a mesma intenção, não envia outro POST. Uma criação confirmada com outro nome não bloqueia a nova intenção; o setup cria o novo recurso e mantém o anterior no journal, de modo que voltar a ele não gera duplicata. Uma criação incerta continua bloqueando qualquer POST da mesma etapa. Se uma pasta de mesmo nome já foi criada pelo alias `personal` sem ID real comprovado, a nova criação é recusada até você informar o ID existente. Autorizações permanecem válidas para a mesma intenção; alterações no plano exigem nova autorização.
 
 O journal vincula IDs e autorizações ao host REST normalizado e a um fingerprint não reversível da credencial. Trocar host ou chave exige outro profile, inclusive na rotação da chave: o setup não presume que credenciais diferentes representam a mesma conta. A recusa preserva o segredo anterior no store.
 

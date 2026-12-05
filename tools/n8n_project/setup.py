@@ -135,23 +135,97 @@ def _path_relative(root: Path, value: str) -> str:
 
 
 def _public_plan(options: dict[str, Any], root: Path, profile: str, local: bool) -> dict[str, Any]:
+    # Projeto ainda a criar aparece como destino; nunca um ID anterior.
+    target = {"project_id": None, "new_project": options["new_project"]} if options.get("new_project") and not options.get("remote_project_id") else {"project_id": options.get("remote_project_id")}
     return {"root": str(root), "profile": profile, "local_only": local,
             "local": ["Preparar arquivos ausentes sem substituir existentes", "Salvar credenciais fornecidas apenas no store pessoal", "Registrar clientes com merge seguro"],
             "remote": [] if local else [
                 *([{"action": "create_project", "name": options["new_project"]}] if options.get("new_project") and not options.get("remote_project_id") else []),
-                *([{"action": "create_folder", "name": options["new_folder"], "project_id": options.get("remote_project_id"), "parent_id": options.get("parent_folder_id") or "0"}] if options.get("new_folder") and not options.get("remote_folder_id") else []),
-                *([{"action": "pull", "project_id": options.get("remote_project_id"), "folder_id": options.get("remote_folder_id"), "all_scope": bool(options.get("allow_all_scope"))}] if options.get("bootstrap") == "pull" else [])],
+                *([{"action": "create_folder", "name": options["new_folder"], **target, "parent_id": options.get("parent_folder_id") or "0"}] if options.get("new_folder") and not options.get("remote_folder_id") else []),
+                *([{"action": "pull", **target, "folder_id": options.get("remote_folder_id"), "all_scope": bool(options.get("allow_all_scope"))}] if options.get("bootstrap") == "pull" else [])],
             "clients": list(options.get("clients") or []), "bootstrap": options.get("bootstrap", "empty")}
+
+
+_PROJECT_KEYS = ("remote_project_id", "new_project")
+_FOLDER_KEYS = ("remote_folder_id", "new_folder", "parent_folder_id")
+
+
+def _records(state: dict[str, Any], step: str) -> list[dict[str, Any]]:
+    """Registro atual e criações confirmadas substituídas por intenção explícita posterior."""
+    return [state.get("steps", {}).get(step, {}), *state.get("confirmed", {}).get(step, [])]
+
+
+def _created(state: dict[str, Any], step: str, intent: dict[str, Any], *, strict: bool = False) -> dict[str, Any] | None:
+    """Resultado de criação confirmada com a mesma intenção; strict recusa projeto pessoal não comprovado."""
+    for record in _records(state, step):
+        old, result = record.get("intent") or {}, record.get("result") or {}
+        if record.get("status") != "done" or old.get("name") != intent.get("name") or old.get("parent_id") != intent.get("parent_id"):
+            continue
+        # Pasta criada pelo alias personal também corresponde ao ID real resolvido.
+        project = result.get("resolved_project_id") or old.get("project_id")
+        if step == "create_project" or intent.get("project_id") in {old.get("project_id"), project}:
+            return result
+        if strict and "personal" in {project, intent.get("project_id")}:
+            raise SetupError(f"{step}: pasta de mesmo nome já confirmada sem ID real do projeto pessoal; informe --remote-folder-id existente ou --remote-project-id real. POST não será repetido.")
+    return None
+
+
+def _same_project(before: Any, after: Any) -> bool:
+    # O alias personal pode ser qualquer ID real; só escolhas distintas provam outro projeto.
+    return before == after or (isinstance(before, str) and isinstance(after, str) and "personal" in {before, after})
+
+
+def _destination(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any]:
+    """Destino projeto/pasta: escolhas explícitas substituem as restauradas; IDs obsoletos não voltam."""
+    chosen = {key: value for key, value in state.get("choices", {}).items() if key in _PROJECT_KEYS + _FOLDER_KEYS}
+    def project_of(choice: dict[str, Any]) -> Any:
+        if choice.get("new_project") and not choice.get("remote_project_id"):
+            return (_created(state, "create_project", {"name": choice["new_project"]}) or {}).get("project_id") or ("new", choice["new_project"])
+        return choice.get("remote_project_id")
+    if explicit.keys() & set(_PROJECT_KEYS):
+        before = project_of(chosen)
+        chosen = {key: value for key, value in chosen.items() if key not in _PROJECT_KEYS}
+        chosen.update({key: explicit[key] for key in _PROJECT_KEYS if key in explicit})
+        if before is not None and not _same_project(before, project_of(chosen)):
+            # Pastas restauradas do projeto anterior não acompanham outro projeto.
+            chosen = {key: value for key, value in chosen.items() if key not in _FOLDER_KEYS}
+    if chosen.get("new_project") and not chosen.get("remote_project_id") and isinstance(project := project_of(chosen), str):
+        chosen["remote_project_id"] = project  # mesma criação confirmada: retoma sem POST
+    if "remote_folder_id" in explicit:
+        chosen = {key: value for key, value in chosen.items() if key not in _FOLDER_KEYS}
+    elif explicit.keys() & {"new_folder", "parent_folder_id"}:
+        if explicit.get("new_folder", chosen.get("new_folder")) != chosen.get("new_folder"):
+            chosen.pop("parent_folder_id", None)  # o pai pertence à intenção de pasta substituída
+        if chosen.get("new_folder") or explicit.get("new_folder"):
+            chosen.pop("remote_folder_id", None)
+    chosen.update({key: explicit[key] for key in _FOLDER_KEYS if key in explicit})
+    if chosen.get("new_folder") and not chosen.get("remote_folder_id") and chosen.get("remote_project_id"):
+        folder = _created(state, "create_folder", {"project_id": chosen["remote_project_id"], "name": chosen["new_folder"], "parent_id": chosen.get("parent_folder_id") or "0"})
+        if folder:
+            chosen["remote_folder_id"] = folder.get("folder_id")
+    return chosen
+
+
+def _require_folder_in_new_project(options: dict[str, Any]) -> None:
+    if options.get("new_project") and not options.get("remote_project_id") and (options.get("remote_folder_id") or "0") != "0":
+        raise SetupError("Projeto a criar ainda não tem pastas: use --new-folder NOME ou --remote-folder-id 0; nenhuma mutação remota executada.")
+
+
+def _restored(state: dict[str, Any], explicit: dict[str, Any]) -> dict[str, Any]:
+    """Escolhas do journal ainda válidas nesta execução, já com a precedência explícita."""
+    return {**{key: value for key, value in state.get("choices", {}).items() if key not in _PROJECT_KEYS + _FOLDER_KEYS}, **_destination(state, explicit)}
 
 
 def _checkpoint_mutation(path: Path, state: dict[str, Any], step: str, intent: dict[str, Any], action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     previous = state["steps"].get(step, {})
     if previous.get("status") in {"intent", "unknown", "partial"}:
         raise SetupError(f"{step}: resultado anterior incerto. Verifique no n8n; informe o ID real existente em --remote-project-id/--remote-folder-id. POST não será repetido.")
+    confirmed = _created(state, step, intent, strict=True)
+    if confirmed is not None:
+        return confirmed
     if previous.get("status") == "done":
-        if previous.get("intent") != intent:
-            raise SetupError(f"{step}: intenção difere do journal; use o ID existente ou outro profile.")
-        return previous["result"]
+        # Nova intenção explícita: a criação confirmada segue reutilizável sem repetir o POST.
+        state.setdefault("confirmed", {}).setdefault(step, []).append(previous)
     _step(path, state, step, "intent", intent=intent)
     try:
         result = action()
@@ -193,6 +267,11 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     options = dict(options)
     if float(options.get("timeout", 15)) <= 0:
         raise SetupError("timeout deve ser positivo.")
+    # Escolhas desta execução; journal/config só completam o que não foi informado.
+    explicit = {key: value for key, value in options.items() if value is not None}
+    for existing, new, label in (("remote_project_id", "new_project", "projeto"), ("remote_folder_id", "new_folder", "pasta")):
+        if explicit.get(existing) and explicit.get(new):
+            raise SetupError(f"Escolha --{existing.replace('_', '-')} ({label} existente) ou --{new.replace('_', '-')} (criação), não ambos; nenhuma ação executada.")
     root = detect_root(options.get("root"))
     config = load_project_config(root)
     profile = active_profile(config, options.get("profile"))
@@ -200,15 +279,11 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     journal_file = root / ".n8n-agent" / "state" / "setup" / (hashlib.sha256(profile.encode()).hexdigest()[:20] + ".json")
     if journal_file.exists():
         try:
-            saved_state = json.loads(journal_file.read_text())
-            options = {**saved_state.get("choices", {}), **{k: v for k, v in options.items() if v is not None}}
-            # Confirmed IDs make resuming creation idempotent even after a cancelled next step.
-            for step, field, identity in (("create_project", "remote_project_id", "project_id"), ("create_folder", "remote_folder_id", "folder_id")):
-                record = saved_state.get("steps", {}).get(step, {})
-                if record.get("status") == "done" and not options.get(field):
-                    options[field] = record.get("result", {}).get(identity)
+            # IDs confirmados retomam a mesma criação sem repetir; nova intenção explícita descarta IDs obsoletos.
+            options = {**_restored(json.loads(journal_file.read_text()), explicit), **explicit}
         except (ValueError, OSError, AttributeError):
             raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
+    _require_folder_in_new_project(options)
     if not profile or any(ord(c) < 32 for c in profile):
         raise SetupError("Profile inválido.")
     options["name"] = options.get("name") or config.get("name") or root.name
@@ -240,7 +315,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         result["journal"] = str(journal_path)
         # Persist only public choices. Keys/tokens/host never enter the journal.
         public_choices = {key: options[key] for key in ("name", "workflows_dir", "local_only", "bootstrap", "clients", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope", "indices", "examples", "native") if key in options and options[key] is not None}
-        saved = state.get("choices", {})
+        saved = _restored(state, explicit)
         options = {**saved, **options}
         state["choices"] = {**saved, **public_choices}
         _save(journal_path, state)
@@ -313,19 +388,20 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 result["projects"] = projects
                 if interactive:
                     display(json.dumps({"projects": projects}, ensure_ascii=False))
-                    if not options.get("remote_project_id") and not options.get("new_project"):
-                        selected = _ask(prompt, "Projeto: ID, personal ou novo:NOME", str(profile_data.get("remote", {}).get("projectId") or "personal"))
-                        if selected.startswith("novo:"):
-                            options["new_project"] = selected[5:]
-                        else:
-                            options["remote_project_id"] = selected
-                project = options.get("remote_project_id") or profile_data.get("remote", {}).get("projectId")
+                    if not any(explicit.get(key) for key in _PROJECT_KEYS):
+                        # A resposta é escolha desta execução: o padrão retoma, novo:NOME substitui.
+                        current = options.get("remote_project_id") or ("novo:" + options["new_project"] if options.get("new_project") else profile_data.get("remote", {}).get("projectId") or "personal")
+                        selected = _ask(prompt, "Projeto: ID, personal ou novo:NOME", str(current))
+                        explicit.update({"new_project": selected[5:]} if selected.startswith("novo:") else {"remote_project_id": selected})
+                        options = {**{key: value for key, value in options.items() if key not in _PROJECT_KEYS + _FOLDER_KEYS}, **_destination(state, explicit)}
+                # A seleção do profile só vale como fallback sem criação de projeto pendente.
+                project = options.get("remote_project_id") or (None if options.get("new_project") else profile_data.get("remote", {}).get("projectId"))
                 existing_remote = profile_data.get("remote", {})
                 if "remote_folder_id" not in options and not options.get("new_folder") and not options.get("new_project") and project == existing_remote.get("projectId"):
                     options["remote_folder_id"] = existing_remote.get("folderId")
                 if options.get("new_project") and not project:
                     # All creates share the final explicit plan/authorization below.
-                    pass
+                    _require_folder_in_new_project(options)
                 elif not project:
                     raise SetupError("Escolha --remote-project-id ID (personal somente para pastas) ou --new-project NOME. 403 de projetos não comprova licença; personal pode ser usado explicitamente.")
                 if project:
@@ -343,14 +419,18 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     options["remote_project_id"] = project
                     if interactive:
                         display(json.dumps({"folders": folders}, ensure_ascii=False))
-                        selection = _ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(options.get("remote_folder_id") or "todas"))
+                        current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
+                        selection = _ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(current))
                         if selection.startswith("nova:"):
-                            options["new_folder"] = selection[5:]
-                            options["remote_folder_id"] = None
-                        elif selection == "todas":
-                            options["remote_folder_id"] = None
-                        elif selection != "todas":
-                            options["remote_folder_id"] = resource_id(selection, label="folderId")
+                            if selection[5:] != options.get("new_folder") and "parent_folder_id" not in explicit:
+                                options.pop("parent_folder_id", None)
+                            options.update(new_folder=selection[5:], remote_folder_id=None)
+                        else:
+                            # Pasta existente, ou todas, substitui criação de pasta pendente.
+                            options = {key: value for key, value in options.items() if key not in {"new_folder", "parent_folder_id"}}
+                            options["remote_folder_id"] = None if selection == "todas" else resource_id(selection, label="folderId")
+                    if options.get("new_folder") and not options.get("remote_folder_id") and (created := _created(state, "create_folder", {"project_id": project, "name": options["new_folder"], "parent_id": options.get("parent_folder_id") or "0"})):
+                        options["remote_folder_id"] = created.get("folder_id")  # mesma pasta confirmada, p. ex. alias personal já resolvido
                     folder_id = options.get("remote_folder_id")
                     if folder_id and folder_id != "0" and not any(str(f["id"]) == str(folder_id) for f in folders["data"]):
                         raise SetupError("Pasta selecionada não pertence ao projeto; confira --remote-folder-id.")
@@ -371,6 +451,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if options.get("bootstrap") not in {None, "empty", "pull"}:
                     raise SetupError("bootstrap exige empty ou pull.")
                 state["choices"].update({key: options[key] for key in ("bootstrap", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope") if key in options and (options[key] is not None or key == "remote_folder_id")})
+                for key in _PROJECT_KEYS + _FOLDER_KEYS:  # seleção substituída não volta na retomada
+                    if options.get(key) is None and (key != "remote_folder_id" or key not in options):
+                        state["choices"].pop(key, None)
                 _save(journal_path, state)
                 plan = _public_plan(options, root, profile, local)
                 result["plan"] = plan
@@ -378,8 +461,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 # Authorization survives cancellation only for the same concrete intent.
                 authorized_intent = {key: options.get(key) for key in ("new_project", "new_folder", "parent_folder_id", "bootstrap", "tags", "workflow_ids", "name_regex", "allow_all_scope")}
                 for field, step, identity in (("remote_project_id", "create_project", "project_id"), ("remote_folder_id", "create_folder", "folder_id")):
-                    known = state["steps"].get(step, {}).get("result", {}).get(identity)
-                    authorized_intent[field] = "created:" + step if (known and known == options.get(field)) or (not options.get(field) and options.get("new_project" if step == "create_project" else "new_folder")) else options.get(field)
+                    known = {(record.get("result") or {}).get(identity) for record in _records(state, step) if record.get("status") == "done"}
+                    authorized_intent[field] = "created:" + step if (options.get(field) and options.get(field) in known) or (not options.get(field) and options.get("new_project" if step == "create_project" else "new_folder")) else options.get(field)
                 if not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
                     authorized_intent["existing_scope"] = load_cloud_scope(root)["scope"]
                 authorization_key = hashlib.sha256(json.dumps(authorized_intent, sort_keys=True).encode()).hexdigest()
