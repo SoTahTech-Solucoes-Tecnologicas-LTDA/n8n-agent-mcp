@@ -7,6 +7,7 @@ arquivo, fora do repositório. Mensagens não contêm caminhos, IDs ou segredos.
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+import errno
 import os
 from pathlib import Path
 import secrets
@@ -28,6 +29,9 @@ LOCK_TIMEOUT = 10.0  # s; seções protegidas fazem só E/S local curta, sem red
 POLL = 0.05
 ROOT_BUSY = "Outra execução do n8n-agent está gravando arquivos compartilhados deste root (config, escopo ou registros de clientes); aguarde sua conclusão e execute novamente. Esta etapa não gravou esses arquivos."
 UNSUPPORTED = "Plataforma sem lock de arquivo suportado; nenhuma gravação foi executada. Use sistema POSIX ou Windows com Python padrão."
+UNSUPPORTED_FS = "O sistema de arquivos não oferece lock de arquivo (por exemplo, montagem de rede sem suporte); nenhuma gravação foi executada. Use um diretório local para o projeto e para o store pessoal."
+# Só estes erros significam lock ocupado (flock/msvcrt); outros vêm de FS sem suporte e não devem esperar o timeout.
+_BUSY = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, getattr(errno, "EDEADLK", errno.EAGAIN), getattr(errno, "EDEADLOCK", errno.EAGAIN)}
 _held = threading.local()
 
 
@@ -54,8 +58,10 @@ def _try_lock(handle) -> bool:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             raise FileLockError(UNSUPPORTED)
-    except OSError:
-        return False
+    except OSError as exc:
+        if exc.errno in _BUSY:
+            return False
+        raise FileLockError(UNSUPPORTED_FS) from None
     return True
 
 
@@ -100,9 +106,23 @@ def exclusive_lock(path: Path, *, busy: str, timeout: float | None = None, reent
             _unlock(handle)
 
 
+def _ignore_state_dir(directory: Path) -> None:
+    """Estado local (locks, journal, sync) nunca é versionado, mesmo sem as entradas padrão no .gitignore do repo."""
+    marker = directory / ".gitignore"
+    if not marker.exists():
+        with suppress(OSError):  # só higiene do Git (inclusive corrida: outro processo criou antes); não impede o lock
+            directory.mkdir(parents=True, exist_ok=True)
+            # Conteúdo fixo e criação exclusiva: '*' primeiro, para valer mesmo se a escrita for interrompida.
+            descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write("*\n# Estado local do n8n-agent (locks, journal, sync): nunca versionar.\n")
+
+
 def root_lock(root: Path, *, timeout: float | None = None):
     """Seção curta de leitura-modificação-escrita dos arquivos do root compartilhados entre profiles."""
-    return exclusive_lock(Path(root).resolve() / ".n8n-agent" / "state" / "root.lock", busy=ROOT_BUSY, timeout=timeout)
+    directory = Path(root).resolve() / ".n8n-agent" / "state"
+    _ignore_state_dir(directory)
+    return exclusive_lock(directory / "root.lock", busy=ROOT_BUSY, timeout=timeout)
 
 
 def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:

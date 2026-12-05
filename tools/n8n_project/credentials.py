@@ -17,6 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.api import N8nApiError, N8nClient
+from common.file_lock import FileLockError
 from common.project_mode import assert_cloud_allowed
 from common.project_config import (
     active_profile,
@@ -210,7 +211,10 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except FileLockError as exc:  # store pessoal ocupado por outra execução: mensagem acionável, sem traceback
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

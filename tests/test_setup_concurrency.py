@@ -397,3 +397,46 @@ def test_lock_adapter_polls_with_windows_mock_and_refuses_unsupported_platform(t
     with pytest.raises(file_lock.FileLockError, match="Plataforma sem lock"):
         with file_lock.root_lock(tmp_path):
             pytest.fail("seção protegida executada sem lock")
+
+
+# Regressões da verificação adversarial do lock: CLI sem traceback, estado nunca versionado e FS sem lock.
+
+
+def test_credentials_set_reports_busy_store_without_traceback(sandbox, monkeypatch):
+    from common import file_lock
+    from n8n_project import credentials
+    monkeypatch.setattr(file_lock, "LOCK_TIMEOUT", 0.2)
+    path = project_config.secret_store_path()
+    monkeypatch.setattr(sys, "argv", ["credentials", "--root", str(sandbox), "set", "--profile", "p", "--host", "https://h.test"])
+    with held_by_another_process(path.with_name(path.name + ".lock")):
+        with pytest.raises(SystemExit) as exc:
+            credentials.main()
+    assert exc.value.code == project_config.STORE_BUSY  # mensagem acionável como código de saída, sem traceback
+    assert not path.exists()
+
+
+def test_root_lock_never_leaves_versionable_state_in_repositories_without_defaults(tmp_path):
+    import shutil
+    from common import file_lock
+    with file_lock.root_lock(tmp_path):
+        pass
+    state = tmp_path / ".n8n-agent" / "state"
+    assert (state / ".gitignore").read_text().splitlines()[0] == "*"
+    if shutil.which("git"):
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        listed = subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout
+        assert ".n8n-agent" not in listed
+
+
+def test_filesystem_without_lock_support_fails_fast_instead_of_blaming_another_run(tmp_path, monkeypatch):
+    import errno
+    from common import file_lock
+    def unsupported(fd, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+    monkeypatch.setattr(file_lock, "fcntl", SimpleNamespace(flock=unsupported, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8))
+    monkeypatch.setattr(file_lock, "LOCK_TIMEOUT", 5)
+    started = time.monotonic()
+    with pytest.raises(file_lock.FileLockError) as exc:
+        with file_lock.root_lock(tmp_path):
+            pass
+    assert time.monotonic() - started < 1 and str(exc.value) == file_lock.UNSUPPORTED_FS
