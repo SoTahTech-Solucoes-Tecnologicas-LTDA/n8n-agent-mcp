@@ -97,8 +97,12 @@ seguintes não tratam a alteração já enviada como `local_modified`. Se o push
 renomeou o workflow, a base já guarda o nome confirmado e o plano realinha o
 caminho gerenciado como `update` com `from`/`to`, sem segunda cópia. Save incerto
 (`unknown` ou `different`) não avança nenhum registro; namespaces de outro
-profile, conexão ou projeto não são alterados. Divergência remota real continua
-bloqueando o push (`remote_diverged`) e, com edição local não enviada, o sync.
+profile, conexão ou projeto não são alterados. A base do push é a do arquivo
+enviado: quando o mesmo workflow é gerenciado em mais de um namespace (por
+exemplo, dois projetos sincronizados com `--remote-project-id`), uma cópia
+defasada é comparada com a base do próprio namespace, não com o último registro
+do profile. Divergência remota real em relação a essa base continua bloqueando o
+push (`remote_diverged`) e, com edição local não enviada, o sync.
 
 A adoção de arquivo legado exige ID e connection_identity compatíveis; não usa
 nome. A troca para remote_tree é opt-in e o plano permite revisar as realocações.

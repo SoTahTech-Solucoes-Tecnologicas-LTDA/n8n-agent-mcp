@@ -233,7 +233,19 @@ Os 17 itens do backlog desta issue remetem integralmente às análises #2–#18 
 | Save de rascunho e DTO sem readonly | **E** | Implementação e regressões offline atendidas (#7/#8); webhook publicado real continua pendente. |
 | Capacidades/identidade/escopo/schema/dados/segredos | **O** | Guardas de capabilities/native identity e módulos dedicados; `test_publication_scope.py` cobre publish/activate/tags e efeitos acessórios, `test_export_safety.py` cobre export e ownership status/diff. Destinos novos explícitos e gateway genérico têm intenção própria, sem alegar ACL global. |
 | Docs/help com comandos existentes e fallback/native opcional | **O** | `docs/SETUP.md`, Quickstart e guias por módulo mostram os comandos e limites; docs principais integradas em `0c7e5e2`. |
-| Regressões e wheel; live opt-in isolado | **O** | 652 testes completos e smoke do wheel final passaram. `scripts/live_validation_inventory.py` não chama API; `VALIDATION.md` define protocolo opt-in com recursos novos, identidade não presumida, intents/IDs e limpeza limitada à execução. |
+| Regressões e wheel; live opt-in isolado | **O** | 879 testes completos (652 da entrega original e 227 de regressão das correções do review) e smoke do wheel final passaram, em Python 3.11 e 3.12. `scripts/live_validation_inventory.py` não chama API; `VALIDATION.md` define protocolo opt-in com recursos novos, identidade não presumida, intents/IDs e limpeza limitada à execução. |
+
+## Correções do review de 05/12/2026
+
+O review independente da PR reproduziu quatro falhas P2. Cada correção foi reproduzida primeiro no commit `053be72`, passou por teste de mutação (desfazer a correção faz os testes novos falharem) e por uma verificação adversarial independente, cujos achados também foram corrigidos e cobertos.
+
+| Achado | Correção | Evidência |
+| --- | --- | --- |
+| 1. Setup reutilizava seleções antigas diante de nova intenção de criação (#6) | Opções desta execução têm precedência sobre o journal e o config, decidida antes do plano; IDs substituídos saem do journal; criações confirmadas são idempotentes por intenção; mutação incerta continua bloqueando POST repetido; autorização vale por destino concreto; alias `personal` resolvido para outro projeto não leva a pasta anterior; nomes normalizados como no POST; plano projeto+pasta validado inteiro antes do primeiro POST. | `tests/test_setup_intent_precedence.py` (engine, CLI e MCP). |
+| 2. Setups simultâneos de profiles diferentes perdiam atualizações (#6, #12) | Lock por root com espera limitada em seções curtas sem rede/prompt, relendo o estado dentro da seção; lock próprio do store pessoal; gravação atômica com temporário único (store nasce 0600); `.gitignore` próprio em `.n8n-agent/state/`; FS sem lock falha na hora. | `tests/test_setup_concurrency.py`; 8 processos reais da CLI preservaram todos os profiles. |
+| 3. Push confirmado deixava `remote_tree` desatualizado (#7, #10, #12) | O save confirmado avança, numa única gravação, o registro legado e o do namespace que gerencia exatamente o arquivo (mesma conexão e projeto); a base de divergência do push é a do arquivo enviado. | `tests/test_remote_tree_push_state.py`. |
+| 4. Parser TS aceitava tipos incompatíveis (#15, #16) | Só formas exatas viram escalar; compostos ficam `unknown` com pendência; escapes do gerador decodificados; profundidade limitada; pertinência estrita a opções; expressão recusada em união só de literais; formato do parser na chave do cache. | `tests/test_typescript_schema_types.py`. |
+| Diretriz: múltiplas instâncias globais | `project setup --instance` (CLI, MCP e assistente) sobre `instances.<nome>`/`credentialRef` do store pessoal, sem segredo versionado; precedência e isolamento documentados em `docs/MULTIPLAS_INSTANCIAS.md`. | `tests/test_setup_global_instances.py`. |
 
 ## Limites de evidência e validações adiadas
 

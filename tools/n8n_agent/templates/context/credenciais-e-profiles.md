@@ -55,3 +55,14 @@ n8n-agent project credentials set --profile prod --credential-ref acme-prod
 - `--host` e `--api-key` diretos são override de emergência; prefira profile.
 - `N8N_AGENT_PROFILE` pode sobrescrever o profile ativo só para o processo atual.
 - IDs de credenciais n8n podem mudar por ambiente. Ao criar exemplos, use tipo de credential e placeholder.
+
+## Instâncias globais
+
+Várias instâncias n8n podem ficar salvas uma vez no store pessoal e servir a qualquer repositório, sem segredo versionado:
+
+```bash
+printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --instance acme-prod --host https://n8n.acme.example --api-key-stdin
+n8n-agent project setup --non-interactive --connected --profile prod --instance acme-prod --remote-project-id ID_REAL
+```
+
+Em tempo de execução, cada campo vem da primeira fonte presente: ambiente (`N8N_HOST`/`N8N_API_KEY`) → config do repositório → profile do repositório no store pessoal → instância global (`credentialRef`). Não coloque chaves no `n8n-agent.json` versionado.
