@@ -228,7 +228,10 @@ def test_mcp_instance_argument_matches_cli(sandbox, fleet, monkeypatch, capsys, 
         if existing:
             instance("acme", *ACME)
         else:
-            monkeypatch.setenv("N8N_API_KEY", ACME[1])  # a ferramenta MCP recusa chave em argumento
+            # A ferramenta MCP recusa chave em argumento, e o argumento host só confirma um host já salvo: para criar
+            # a instância pelo MCP, host e chave vêm do ambiente do servidor (escolha do usuário, não do agente).
+            monkeypatch.setenv("N8N_API_KEY", ACME[1])
+            monkeypatch.setenv("N8N_HOST", ACME[0])
         if interface == "cli":
             argv = ["--root", str(root), "--non-interactive", "--connected", "--instance", "acme", "--remote-project-id", "p1"]
             result = setup.collect_payload(setup.build_parser().parse_args(argv + [item for key, value in creation.items() for item in ("--" + key, value)]))
@@ -237,6 +240,7 @@ def test_mcp_instance_argument_matches_cli(sandbox, fleet, monkeypatch, capsys, 
             monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
             result = json.loads(mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "instance": "acme", "remote_project_id": "p1", **creation}))
         monkeypatch.delenv("N8N_API_KEY", raising=False)
+        monkeypatch.delenv("N8N_HOST", raising=False)
         resolved = resolve_project_credentials(root)
         outcomes[interface] = (result["status"], result["instance"], store()["instances"], linked(root), journal(root)["choices"]["instance"],
                                (resolved["host"], resolved["api_key"], resolved["credential_ref"]))
@@ -246,6 +250,43 @@ def test_mcp_instance_argument_matches_cli(sandbox, fleet, monkeypatch, capsys, 
     assert used(fleet) == [ACME, ACME]
     output = capsys.readouterr()
     assert ACME[1] not in output.out + output.err
+
+
+@pytest.mark.parametrize("saved", ["nada", "host-no-store", "instancia"])
+def test_mcp_host_argument_only_confirms_a_saved_host(sandbox, fleet, monkeypatch, saved):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+    monkeypatch.setenv("N8N_API_KEY", ACME[1])  # chave do ambiente do servidor MCP: explícita do processo, sem vínculo a host
+    chosen = {}
+    if saved == "host-no-store":
+        set_project_credentials(sandbox, host=ACME[0])
+    elif saved == "instancia":
+        instance("acme", *ACME)
+        chosen = {"instance": "acme"}
+    before = store_bytes()
+    # O agente não escolhe para onde vai a chave: host fora dos salvos é recusado antes de rede e de escrita.
+    for options in ({}, {"instance": "nova"}, {"dry_run": True}):
+        with pytest.raises(ValueError, match=r"host já salvo.*n8n-agent project setup.*Nenhuma requisição") as error:
+            mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "remote_project_id": "p1", **chosen, **options, "host": "https://agent-chosen.test"})
+        assert ACME[1] not in str(error.value)
+    assert not fleet and store_bytes() == before and not sandbox.exists()
+    confirm = {"local_only": False, "remote_project_id": "p1", **chosen, "host": ACME[0] + "/settings/api"}
+    if saved == "nada":  # nada salvo: host novo só pela CLI do usuário (ou N8N_HOST no ambiente do servidor)
+        with pytest.raises(ValueError, match="host já salvo"):
+            mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], confirm)
+        assert not fleet and store_bytes() == before
+    else:  # o host salvo, em qualquer forma, só confirma
+        assert json.loads(mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], confirm))["status"] == "prepared"
+        assert used(fleet) == [ACME]
+
+
+def test_mcp_host_argument_is_ignored_in_local_only(sandbox, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+    result = json.loads(mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": True, "host": "https://agent-chosen.test"}))
+    assert result["status"] == "prepared" and result["local_only"] and store_bytes() is None
 
 
 def test_interactive_lists_instances_by_name_and_host_never_keys(sandbox, fleet):

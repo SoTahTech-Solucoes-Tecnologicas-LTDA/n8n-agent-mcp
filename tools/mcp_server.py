@@ -675,11 +675,16 @@ def _project_register(args: Json) -> str:
 
 
 def _project_setup(args: Json) -> str:
-    from n8n_project.setup import run_setup
+    from n8n_project.setup import require_saved_host, run_setup
     # The session guard in _invoke_tool propagates local-only to this direct handler.
     if any(key in args for key in ("api_key", "native_token")):
         raise ValueError("Setup MCP usa segredos do ambiente/store pessoal; não envie tokens em argumentos da ferramenta.")
-    result = run_setup({**args, "root": str(PROJECT_ROOT)}, interactive=False, display=lambda _: None)
+    if any(args.get(key) for key in ("rotated_key", "discard_uncertain")):
+        raise ValueError("Confirmar rotação de chave (--rotated-key) e descartar criação incerta (--discard-uncertain ETAPA) são decisões do usuário: "
+                         "rode n8n-agent project setup no terminal. Nenhuma ação executada.")
+    options = {**args, "root": str(PROJECT_ROOT)}
+    require_saved_host(options)  # o agente não escolhe o host para onde vai a chave: host só confirma o já salvo
+    result = run_setup(options, interactive=False, display=lambda _: None)
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
@@ -780,12 +785,12 @@ TOOLS: dict[str, ToolDef] = {
     "n8n_local_connect": ToolDef("n8n_local_connect","Conecta/remove conexão local, incluindo kind AI; dry-run/diff.",_schema({"workflow":_str("Workflow local."),"from":_str("Origem."),"to":_str("Destino."),"from_index":_int("Índice de saída."),"to_index":_int("Índice de entrada."),"kind":_str("Tipo, default main."),"remove":_bool("Remove conexão."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow","from","to"]),_local_connect),
     "n8n_local_format": ToolDef("n8n_local_format","Formata um workflow local com diff; apply explícito.",_schema({"workflow":_str("Workflow local."),"apply":_bool("Aplica localmente."),"format":_common_format()},required=["workflow"]),_local_format),
     "project_setup": ToolDef(
-        "project_setup", "Prepara projeto com journal e merge seguro; escolha local_only explicitamente. Segredos somente env/store; dry_run não escreve nem acessa rede.",
+        "project_setup", "Prepara projeto com journal e merge seguro; escolha local_only explicitamente. Segredos somente env/store; host só confirma o já salvo; dry_run não escreve nem acessa rede. Rotação de chave e descarte de criação incerta só pela CLI.",
         _schema({
             "profile": _str("Profile isolado."), "name": _str("Nome local."), "workflows_dir": _str("Diretório relativo."),
             "local_only": _bool("Bloqueia rede; false não remove bloqueio imposto por ambiente/sessão/projeto."),
-            "host": _str("Host REST sem segredos; chave via env/store."),
-            "instance": _str("Instância global do store pessoal (nome): existente é só vinculada, nunca alterada; ausente é criada com host e N8N_API_KEY."),
+            "host": _str("Só confirma o host já salvo do profile (config, store pessoal, instância ou N8N_HOST do servidor); host novo só pela CLI do usuário, que pede a chave oculta."),
+            "instance": _str("Instância global do store pessoal (nome): existente é só vinculada, nunca alterada; criar pelo MCP exige N8N_HOST e N8N_API_KEY no ambiente do servidor (ou a CLI)."),
             "bootstrap": _str("Conteúdo inicial.", enum=["empty", "pull"]),
             "remote_project_id": _str("ID real remoto; personal é alias somente de pastas."),
             "remote_folder_id": _str("ID de pasta ou 0 para raiz."),

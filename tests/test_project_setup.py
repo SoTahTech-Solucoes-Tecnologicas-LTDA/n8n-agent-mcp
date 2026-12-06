@@ -18,6 +18,8 @@ from n8n_project import setup
 
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # nada do diretório pessoal real (comandos de segredo rodam nele)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     for key in ("N8N_API_KEY", "N8N_HOST", "N8N_API_URL", "N8N_MCP_URL", "N8N_MCP_TOKEN", "N8N_AGENT_ROOT", "N8N_AGENT_LOCAL_ONLY", "N8N_AGENT_PROFILE"):
@@ -216,7 +218,8 @@ def test_unknown_post_checkpoint_prevents_blind_retry(sandbox, api):
     with pytest.raises(setup.SetupError, match="POST não será repetido"):
         run({"root": sandbox, "apply_remote": True})
     assert sum(method == "POST" for method, *_ in api.calls) == 1
-    # An explicitly verified existing resource resolves the operation without repeating POST.
+    # Selecting an existing folder proceeds without repeating POST; only the verified folder with the intended
+    # name resolves the uncertainty itself (see test_setup_preexisting).
     assert run({"root": sandbox, "remote_folder_id": "f1", "apply_remote": True})["status"] == "prepared"
     assert sum(method == "POST" for method, *_ in api.calls) == 1
 
@@ -567,6 +570,65 @@ def test_personal_credential_store_must_remain_outside_repository(sandbox, api, 
         run(connected(sandbox))
     assert not (sandbox / "config/n8n-agent/credentials.json").exists()
     assert not api.calls
+
+
+@pytest.mark.parametrize("content", [b'{"version": 1, "projects": {"x": ', b"[]", b"\xff\xfe\x00"], ids=["truncado", "lista", "binario"])
+@pytest.mark.parametrize("interface", ["engine", "dry-run", "mcp"])
+def test_unreadable_personal_store_is_actionable_in_connected_setup(sandbox, api, monkeypatch, content, interface):
+    import mcp_server
+    store = sandbox.parent / "config/n8n-agent/credentials.json"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(content)
+    with pytest.raises(setup.SetupError, match="Store pessoal de credenciais ilegível.*Conteúdo omitido"):
+        if interface == "mcp":
+            monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+            monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+            mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "remote_project_id": "p1"})
+        else:
+            run(connected(sandbox, dry_run=interface == "dry-run"))
+    assert not sandbox.exists() and not api.calls and store.read_bytes() == content
+    # local-only não usa o store pessoal: segue preparando o repositório.
+    assert run({"root": sandbox, "local_only": True})["status"] == "prepared"
+
+
+def test_rotated_key_on_same_host_resumes_profile_only_with_explicit_option(sandbox, api):
+    run(connected(sandbox, new_folder="Chosen", apply_remote=True))
+    set_project_credentials(sandbox, api_key="synthetic-rotated-key")  # rotação consciente: mesmo host, mesma conta
+    with pytest.raises(setup.SetupError, match=r"conexão REST difere do journal.*--rotated-key"):
+        run({"root": sandbox})
+    result = run({"root": sandbox, "rotated_key": True})
+    assert result["status"] == "prepared" and any("--rotated-key" in item for item in result["pending"])
+    assert run({"root": sandbox})["status"] == "prepared"  # identidade nova registrada: retomadas seguem sem a opção
+    assert sum(method == "POST" for method, *_ in api.calls) == 1  # IDs e autorizações do journal seguem valendo
+    assert "synthetic-rotated-key" not in json.dumps(journal(sandbox))
+    # Outro host continua exigindo outro profile, mesmo com --rotated-key; nada é gravado.
+    previous = resolve_project_credentials(sandbox)
+    with pytest.raises(setup.SetupError, match="conexão REST difere do journal"):
+        run({"root": sandbox, "host": "https://other.test", "api_key": "synthetic-other-key", "rotated_key": True})
+    assert resolve_project_credentials(sandbox) == previous
+
+
+def test_mcp_refuses_user_only_decisions(sandbox, monkeypatch):
+    import mcp_server
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+    for decision in ({"rotated_key": True}, {"discard_uncertain": ["create_folder"]}):
+        with pytest.raises(ValueError, match="terminal"):
+            mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, **decision})
+    assert not sandbox.exists()
+    schema = mcp_server.TOOLS["project_setup"].input_schema["properties"]
+    assert "rotated_key" not in schema and "discard_uncertain" not in schema
+    assert "já salvo" in schema["host"]["description"] and "N8N_HOST" in schema["instance"]["description"]
+
+
+def test_setup_help_describes_host_binding_and_user_decisions():
+    parser = setup.build_parser()
+    options = parser._option_string_actions
+    assert "sozinho é recusado" not in options["--host"].help and "host do próprio registro" in options["--host"].help
+    assert parser.parse_args(["--discard-uncertain", "create_folder", "--rotated-key"]).discard_uncertain == ["create_folder"]
+    assert "não foi criado" in options["--discard-uncertain"].help and "mesmo host" in options["--rotated-key"].help
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--discard-uncertain", "pull"])
 
 
 @pytest.mark.parametrize(("selection", "folder_id"), [("todas", None), ("nova:Chosen", "fnew")])

@@ -45,22 +45,108 @@ def folders_by_project(api, tree):
 # 1. Criação incerta: o ID informado pelo usuário resolve a etapa, sem repetir o POST, e libera novas criações.
 
 
+def created_by_uncertain_post(api, folder_id, name, project="p1"):
+    """A pasta que o POST incerto criou de fato, conferida pelo usuário no n8n."""
+    api.folders.append({"id": folder_id, "name": name, "homeProject": {"id": project, "type": "personal"}, "parentFolderId": "0"})
+
+
 def test_folder_id_resolves_uncertain_creation_and_allows_new_creations(sandbox, api):
     distinct_ids(api)
     api.uncertain = True
     with pytest.raises(setup.SetupError, match="incerto/parcial"):
         run(connected(sandbox, new_folder="Chosen", apply_remote=True))
     api.uncertain = False
-    assert run({"root": sandbox, "remote_folder_id": "f1"})["status"] == "prepared"
+    created_by_uncertain_post(api, "f-chosen", "Chosen")  # só a pasta de mesmo nome resolve a incerteza
+    assert run({"root": sandbox, "remote_folder_id": "f-chosen"})["status"] == "prepared"
     resolved = step(sandbox, "create_folder")
-    assert resolved["status"] == "resolved_by_user" and resolved["result"] == {"folder_id": "f1"}
+    assert resolved["status"] == "resolved_by_user" and resolved["result"] == {"folder_id": "f-chosen"}
     assert resolved["intent"] == {"project_id": "p1", "name": "Chosen", "parent_id": "0"}  # auditoria
     assert run({"root": sandbox, "new_folder": "Other", "apply_remote": True})["status"] == "prepared"
     assert remote(sandbox)["folderId"] == "f-other"
     # A intenção incerta nunca repete o POST: segue para o ID informado.
     result = run({"root": sandbox, "new_folder": "Chosen", "apply_remote": True})
-    assert result["status"] == "prepared" and result["plan"]["remote"] == [] and remote(sandbox)["folderId"] == "f1"
+    assert result["status"] == "prepared" and result["plan"]["remote"] == [] and remote(sandbox)["folderId"] == "f-chosen"
     assert posts(api) == ["/projects/p1/folders"] * 2
+
+
+def test_uncertain_folder_is_resolved_only_by_a_folder_with_the_same_name(sandbox, api):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, new_folder="Reports", apply_remote=True))
+    api.uncertain = False
+    selected = run({"root": sandbox, "remote_folder_id": "f1"})  # 'Existing': outra pasta, vale só como seleção
+    assert selected["status"] == "prepared" and step(sandbox, "create_folder")["status"] == "unknown"
+    assert any("create_folder" in item and "'Reports'" in item and "--discard-uncertain create_folder" in item for item in selected["pending"])
+    with pytest.raises(setup.SetupError, match="POST não será repetido"):
+        run({"root": sandbox, "new_folder": "Reports", "apply_remote": True})
+    created_by_uncertain_post(api, "f-reports", "Reports")
+    resolved = run({"root": sandbox, "remote_folder_id": "f-reports"})
+    assert step(sandbox, "create_folder")["status"] == "resolved_by_user"
+    assert any("create_folder" in item and "resolvida" in item for item in resolved["pending"])
+    assert posts(api) == ["/projects/p1/folders"]
+
+
+def test_uncertain_project_is_resolved_only_by_a_project_with_the_same_name(sandbox, api):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, remote_project_id=None, new_project="Team A", apply_remote=True))
+    api.uncertain = False
+    selected = run({"root": sandbox, "remote_project_id": "p1"})  # 'Team': outro projeto, vale só como seleção
+    assert selected["status"] == "prepared" and step(sandbox, "create_project")["status"] == "unknown"
+    assert any("create_project" in item and "'Team A'" in item for item in selected["pending"])
+    with pytest.raises(setup.SetupError, match="POST não será repetido"):
+        run({"root": sandbox, "new_project": "Team A", "remote_folder_id": "0", "apply_remote": True})
+    assert posts(api) == ["/projects"]
+
+
+def test_project_resolved_by_user_does_not_inherit_authorization_of_the_original_plan(sandbox, api):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, remote_project_id=None, new_project="Team A", new_folder="Reports", apply_remote=True))
+    api.uncertain = False
+    api.projects.append({"id": "preal", "name": "Team A", "type": "team"})  # conferido no n8n
+    run({"root": sandbox, "remote_project_id": "preal"})
+    assert step(sandbox, "create_project")["status"] == "resolved_by_user"
+    # A autorização do plano original valia para a criação feita pelo setup, não para o ID informado depois.
+    result = run({"root": sandbox, "new_project": "Team A", "new_folder": "Reports"})
+    assert result["status"] == "awaiting_authorization" and posts(api) == ["/projects"]
+    assert [(item["action"], item["project_id"]) for item in result["plan"]["remote"]] == [("create_folder", "preal")]
+
+
+def test_uncertain_personal_folder_is_resolved_with_the_real_personal_project_id(sandbox, api):
+    api.folders = []  # árvore pessoal vazia: a criação incerta fica com o alias personal
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, remote_project_id="personal", new_folder="Chosen", apply_remote=True))
+    api.uncertain = False
+    created_by_uncertain_post(api, "fx", "Chosen", project="pp")
+    assert run({"root": sandbox, "remote_project_id": "pp", "remote_folder_id": "fx"})["status"] == "prepared"
+    assert step(sandbox, "create_folder")["status"] == "resolved_by_user"
+    assert step(sandbox, "create_folder")["result"] == {"folder_id": "fx", "resolved_project_id": "pp"}
+    assert posts(api) == ["/projects/personal/folders"]
+
+
+@pytest.mark.parametrize("interface", ["engine", "cli"])
+def test_discarding_uncertain_creation_that_did_not_happen_allows_a_new_post(sandbox, api, interface):
+    api.uncertain = True
+    with pytest.raises(setup.SetupError, match="incerto/parcial"):
+        run(connected(sandbox, new_folder="Reports", apply_remote=True))
+    api.uncertain = False
+    with pytest.raises(setup.SetupError, match="--discard-uncertain create_folder"):
+        run({"root": sandbox, "apply_remote": True})
+    if interface == "cli":
+        argv = ["--root", str(sandbox), "--non-interactive", "--discard-uncertain", "create_folder", "--apply-remote"]
+        result = setup.collect_payload(setup.build_parser().parse_args(argv))
+    else:
+        result = run({"root": sandbox, "discard_uncertain": ["create_folder"], "apply_remote": True})
+    assert result["status"] == "prepared" and posts(api) == ["/projects/p1/folders"] * 2
+    assert any("create_folder" in item and "descartada" in item for item in result["pending"])
+    state = journal(sandbox)
+    assert state["steps"]["create_folder"]["status"] == "done" and remote(sandbox)["folderId"] == "fnew"
+    assert state["discarded"]["create_folder"][0]["intent"]["name"] == "Reports"  # auditoria
+    again = run({"root": sandbox, "discard_uncertain": ["create_folder"]})  # nada incerto: nada muda
+    assert again["status"] == "prepared" and any("nenhuma criação incerta" in item for item in again["pending"])
+    assert posts(api) == ["/projects/p1/folders"] * 2 and len(journal(sandbox)["discarded"]["create_folder"]) == 1
 
 
 def test_project_id_resolves_uncertain_creation_and_allows_new_creations(sandbox, api):
@@ -95,18 +181,21 @@ def test_project_id_not_visible_in_listing_keeps_creation_uncertain(sandbox, api
 
 
 def test_root_or_folder_of_another_project_keeps_folder_creation_uncertain(sandbox, api):
-    folders_by_project(api, {"p1": list(api.folders), "p2": [{"id": "f2", "name": "Elsewhere", "homeProject": {"id": "p2"}, "parentFolderId": "0"}]})
+    tree = {"p1": list(api.folders), "p2": [{"id": "f2", "name": "Chosen", "homeProject": {"id": "p2"}, "parentFolderId": "0"}]}
+    folders_by_project(api, tree)
     api.projects.append({"id": "p2", "name": "Other", "type": "team"})
     api.uncertain = True
     with pytest.raises(setup.SetupError, match="incerto/parcial"):
         run(connected(sandbox, new_folder="Chosen", apply_remote=True))
     api.uncertain = False
+    # Nem a raiz nem a pasta de mesmo nome em outro projeto resolvem a criação incerta em p1.
     for options in ({"remote_folder_id": "0"}, {"remote_project_id": "p2", "remote_folder_id": "f2"}):
         assert run({"root": sandbox, **options})["status"] == "prepared"
         assert step(sandbox, "create_folder")["status"] == "unknown"
     with pytest.raises(setup.SetupError, match="POST não será repetido"):
         run({"root": sandbox, "remote_project_id": "p1", "new_folder": "Other", "apply_remote": True})
-    assert run({"root": sandbox, "remote_project_id": "p1", "remote_folder_id": "f1"})["status"] == "prepared"
+    tree["p1"].append({"id": "fc", "name": "Chosen", "homeProject": {"id": "p1"}, "parentFolderId": "0"})  # criada pelo POST incerto
+    assert run({"root": sandbox, "remote_project_id": "p1", "remote_folder_id": "fc"})["status"] == "prepared"
     assert step(sandbox, "create_folder")["status"] == "resolved_by_user"
     assert posts(api) == ["/projects/p1/folders"]
 
@@ -117,7 +206,8 @@ def test_resolved_folder_no_longer_blocks_new_project_with_folder(sandbox, api):
     with pytest.raises(setup.SetupError, match="incerto/parcial"):
         run({"root": sandbox, "new_folder": "Old", "apply_remote": True})
     api.uncertain = False
-    run({"root": sandbox, "remote_folder_id": "f1"})
+    created_by_uncertain_post(api, "f-old", "Old")
+    run({"root": sandbox, "remote_folder_id": "f-old"})
     result = run({"root": sandbox, "new_project": "New team", "new_folder": "New folder", "apply_remote": True})
     assert result["status"] == "prepared" and result["resolved_project_id"] == "pnew"
     assert posts(api) == ["/projects/p1/folders", "/projects", "/projects/pnew/folders"]
@@ -154,7 +244,8 @@ def test_assistant_folder_answer_resolves_uncertain_creation(sandbox, api):
     with pytest.raises(setup.SetupError, match="incerto/parcial"):
         run(connected(sandbox, new_folder="Chosen", apply_remote=True))
     api.uncertain = False
-    result = run({"root": sandbox}, interactive=True, prompt=lambda label: "f1" if label.startswith("Pasta:") else "")
+    created_by_uncertain_post(api, "fc", "Chosen")
+    result = run({"root": sandbox}, interactive=True, prompt=lambda label: "fc" if label.startswith("Pasta:") else "")
     assert result["status"] == "prepared" and step(sandbox, "create_folder")["status"] == "resolved_by_user"
     assert posts(api) == ["/projects/p1/folders"]
 
@@ -277,6 +368,25 @@ def test_manual_flow_key_only_record_keeps_working_with_saved_host(sandbox, flee
     for options in ({"host": ACME[0]}, {}):  # o mesmo host salvo, explícito ou não
         assert setup_with(sandbox, **options)["status"] == "prepared"
     assert used(fleet) == [ACME, ACME] and linked(sandbox) == {"host": ACME[0], "api_key": ACME[1]}
+
+
+@pytest.mark.parametrize("option", [{}, {"host": ACME[0] + "/settings/api"}], ids=["so-ambiente", "opcao-igual"])
+def test_legacy_key_without_host_accepts_environment_host_as_pending_binding(sandbox, fleet, monkeypatch, option):
+    # Projeto antigo: `credentials set --api-key-stdin` com o host só no ambiente; a execução vincula no primeiro uso.
+    set_project_credentials(sandbox, api_key=ACME[1])
+    monkeypatch.setenv("N8N_HOST", ACME[0])
+    assert resolve_project_credentials(sandbox)["host_binding"] == "pending"
+    assert setup_with(sandbox, **option)["status"] == "prepared" and used(fleet) == [ACME]
+    monkeypatch.delenv("N8N_HOST")
+    assert linked(sandbox) == {"host": ACME[0], "api_key": ACME[1]} and resolve_project_credentials(sandbox)["host_binding"] == "bound"
+
+
+def test_key_without_any_saved_host_is_refused_with_binding_hint(sandbox, fleet):
+    set_project_credentials(sandbox, api_key=ACME[1])  # chave sem host em nenhum registro, config ou ambiente
+    before = store_bytes()
+    with pytest.raises(setup.SetupError, match=r"sem host vinculado.*n8n-agent project credentials --root .+ set --profile default --host URL") as error:
+        setup_with(sandbox, host=ACME[0])
+    assert ACME[1] not in str(error.value) and not fleet and store_bytes() == before
 
 
 # 4. Valores que prevalecem em tempo de execução precisam ser os validados pelo setup direto.
