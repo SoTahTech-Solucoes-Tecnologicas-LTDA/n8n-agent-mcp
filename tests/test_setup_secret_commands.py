@@ -158,17 +158,27 @@ def test_assistant_asks_hidden_key_instead_of_running_command_for_another_host(s
 
 
 @pytest.mark.parametrize("interactive", [False, True], ids=["sem-perguntas", "assistente"])
-def test_command_record_without_host_is_refused_with_binding_hint(sandbox, fleet, tmp_path, interactive):
+def test_command_record_without_host_is_bound_only_by_a_user_decision(sandbox, fleet, tmp_path, interactive):
     command, counter = secret_tool(tmp_path)
-    profile_command(sandbox, command, host=None)  # `credentials set --api-key-command` sem --host
+    profile_command(sandbox, command, host=None)  # comando salvo sem host (versão anterior)
     before = store_bytes()
+    # Sem decisão (assistente com "não" na pergunta de vínculo; sem --host): recusa com a dica, sem executar o comando.
     with pytest.raises(setup.SetupError, match=r"comando de segredo salvo sem host.*n8n-agent project credentials --root .+ set --profile default --host URL --api-key-command") as error:
         if interactive:
             setup.run_setup({"root": sandbox, "local_only": False, "remote_project_id": "p1"},
                             **assistant({"Conexão": "direta", "Host REST": ACME[0]}, lambda label: pytest.fail("chave pedida: o comando seria trocado por texto")))
         else:
-            setup_with(sandbox, host=ACME[0])
+            setup_with(sandbox)
     assert calls(counter) == 0 and not fleet and store_bytes() == before and SECRET not in str(error.value)
+    # Com o host decidido (--host no terminal ou "sim" no assistente), o comando fica vinculado a ele e roda uma vez.
+    if interactive:
+        result = setup.run_setup({"root": sandbox, "local_only": False, "remote_project_id": "p1"},
+                                 **assistant({"Conexão": "direta", "Host REST": ACME[0], "A chave salva deste profile não tem host vinculado": "sim"},
+                                             lambda label: pytest.fail("chave pedida: o comando seria trocado por texto")))
+    else:
+        result = setup_with(sandbox, host=ACME[0])
+    assert result["status"] == "prepared" and calls(counter) == 1 and used(fleet) == [(ACME[0], SECRET)]
+    assert linked(sandbox)["host"] == ACME[0] and "api_key" not in linked(sandbox)
 
 
 def test_command_record_without_host_binds_saved_config_host_on_first_use(sandbox, fleet, tmp_path):

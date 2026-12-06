@@ -38,7 +38,7 @@ from common.gitignore_check import IGNORED, MISSING, OVERRIDDEN, git as _git, gi
 from common.project_config import (CONFIG_FILENAMES, HOST_FIELDS, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, active_profile,
                                    api_key_present, examples_dir, find_local_config, find_project_config, host_identity,
                                    load_project_config, load_secret_store, profile_secret_fields, project_fingerprint,
-                                   resolve_project_credentials, save_secret_store, secret_store_lock, secret_store_path, workflows_dir)
+                                   resolve_project_credentials, save_secret_store, secret_store_lock, secret_store_path, tracked_by_git, workflows_dir)
 from common.runtime import resolve_root
 from common.sync_state import file_index, state_dir, state_path
 from n8n_examples._shared import SECRET_VALUE_RE, SENSITIVE_KEY_RE
@@ -440,6 +440,9 @@ def _local_secret_notes(root: Path) -> list[str]:
         names.append("(fora de profiles)")
     if not names:
         return []
+    if tracked_by_git(root, path):  # versionado: segredo nele nunca é usado (veja arquivos_rastreados)
+        return [f"{path.name} (rastreado pelo Git, tratado como versionado) guarda chave ou segredos em {', '.join(names)}, que nunca são usados: tire-o do índice "
+                f"(arquivos_rastreados), gere chaves novas no n8n e salve-as com `n8n-agent project credentials {_at(root)} set --profile P --host URL --api-key-stdin`."]
     where = "ignorado pelo Git" if ignore_status(root, [path.name])[path.name] == IGNORED else "não ignorado pelo Git: veja a verificação gitignore"
     return [f"{path.name} ({where}) guarda chave ou segredos em {', '.join(names)}: legível por agentes com acesso à pasta; prefira o store pessoal "
             f"e negue a leitura com `n8n-agent project register {_at(root)} --client claude --components none --protect-secrets` (revise e repita com --apply)."]
@@ -533,7 +536,8 @@ def _check_versioned_secrets(project: Project) -> Check:
     hints = []
     if removals:
         hints.append("--apply remove do arquivo os comandos e a URL do MCP nativo vindos do repositório, sem executá-los nem copiá-los para o store; "
-                     f"se eram seus, recrie-os no store pessoal (`n8n-agent project credentials {_at(root)} set --profile P --api-key-command \"...\"`, --native-token-command ou --secret nativeMcpUrl=URL).")
+                     f"se eram seus, recrie-os no store pessoal (`n8n-agent project credentials {_at(root)} set --profile P --host URL --api-key-command \"...\"`; para o MCP nativo, "
+                     "`--secret nativeMcpUrl=URL --native-token-command \"...\"` na mesma chamada).")
     if problems:
         hints.append("Resolva os itens (uma chave por profile, host conhecido e nenhum valor diferente no store pessoal) e rode de novo com --apply --include-personal-store.")
     elif movable and not run.include_personal_store:
@@ -639,15 +643,19 @@ def _check_tracked(project: Project) -> Check:
     root = project.root
     if not _inside_git(root):
         return Check("arquivos_rastreados", "ok", "Sem repositório Git: nada rastreado a conferir.")
-    result = _git(root, "ls-files", "-z", "--", *TRACKED_LOCAL)
+    result = _git(root, "ls-files", "-z", "--", *(f":(icase){spec}" for spec in TRACKED_LOCAL))  # macOS/Windows: N8N-Agent.Local.json
     if result is None or result.returncode != 0:
         return Check("arquivos_rastreados", "blocked", "git ls-files falhou; arquivos rastreados não conferidos.",
                      hint="Confira o repositório (por exemplo, safe.directory) e rode de novo.")
     tracked = sorted(item for item in result.stdout.split("\0") if item)
     if not tracked:
         return Check("arquivos_rastreados", "ok", "Nenhum arquivo local do n8n-agent rastreado pelo Git.")
-    specs = [spec for spec in TRACKED_LOCAL if any(item == spec or item.startswith(spec + "/") for item in tracked)]
-    command = "git rm --cached -r -- " + " ".join(shlex.quote(spec) for spec in specs)
+    names = []  # o nome como está no índice (a consulta não distingue maiúsculas)
+    for spec in TRACKED_LOCAL:
+        found = [item for item in tracked if item.casefold() == spec.casefold() or item.casefold().startswith(spec.casefold() + "/")]
+        if found:
+            names.append(spec if any(item == spec or item.startswith(spec + "/") for item in found) else found[0].split("/")[0] if "/" in spec else found[0])
+    command = f"git -C {shlex.quote(str(root))} rm --cached -r -- " + " ".join(shlex.quote(name) for name in dict.fromkeys(names))
     return Check("arquivos_rastreados", "manual", f"{len(tracked)} arquivo(s) local(is) do n8n-agent rastreado(s) pelo Git; o .gitignore não tira do índice o que já está nele.",
                  tracked[:20], f"Revise, rode `{command}` e faça commit; nada é removido automaticamente. Se algum continha chave, ela segue no histórico do Git: gere uma nova no n8n.")
 

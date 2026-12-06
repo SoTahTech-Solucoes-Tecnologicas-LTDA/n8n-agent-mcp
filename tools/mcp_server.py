@@ -149,10 +149,11 @@ def _run_script(script: str, args: Json, extra: list[str]) -> str:
         command = [PYTHON, str(script_path), *extra]
     else:
         module = script.removesuffix(".py").replace("/", ".")
-        command = [PYTHON, "-m", module, *extra]
+        command = [PYTHON, "-P", "-m", module, *extra]
     _append_common(args, command)
     env = os.environ.copy()
-    env[VIA_MCP_ENV] = "1"  # o comando sabe que veio do MCP: sem vínculo de chave no primeiro uso (só restringe)
+    env[VIA_MCP_ENV] = "1"  # o comando sabe que veio do MCP (só restringe)
+    env["PYTHONSAFEPATH"] = "1"  # com cwd no projeto, `python -m` nunca importa módulo plantado na raiz do projeto
     if _SESSION_LOCAL_ONLY:
         env[MODE_ENV] = "1"
     result = subprocess.run(

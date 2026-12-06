@@ -72,6 +72,8 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
          f"`{cli} set --profile P --host URL --api-key-command \"op read op://Cofre/item/credential\"`."),
     ):
         for name in names:
+            if level == "warning" and (root / name).is_file() and tracked_by_git(root, root / name):
+                continue  # rastreado: vale o erro local_config_tracked (segredo nele nunca é usado), não o "aceito com aviso"
             fields = config_secret_fields(root / name)
             if fields:
                 add(level, check, f"{name}: " + "; ".join(f"{f'profile {profile}' if profile else 'nível raiz'}: {', '.join(items)}" for profile, items in sorted(fields.items())), action)
@@ -121,7 +123,7 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
     if tracked:  # o .gitignore não tira do índice o que já está nele (git add -f ou commit anterior à regra)
         add("error", "local_config_tracked", f"{', '.join(tracked)} rastreado pelo Git: versionado mesmo listado no .gitignore. A execução o trata como config versionado: "
             "segredo nele nunca é usado e host/apiKeyEnv dele não vinculam chave.",
-            f"Tire do índice com `git rm --cached -- {' '.join(shlex.quote(name) for name in tracked)}` e faça commit. Se havia chave nele, ela segue no histórico do Git: gere outra no n8n.")
+            f"Tire do índice com `git -C {shlex.quote(str(root))} rm --cached -- {' '.join(shlex.quote(name) for name in tracked)}` e faça commit. Se havia chave nele, ela segue no histórico do Git: gere outra no n8n.")
     env_files = [name for name in (".env", "tools/.env") if _env_file_key(root / name)]
     if env_files:  # só o nome da variável; o valor nunca é lido para a saída
         add("warning", "env_file_api_key", f"N8N_API_KEY em texto em {', '.join(env_files)}: esta versão não lê o arquivo, que fica na pasta do repositório, ao alcance dos agentes.",
@@ -175,6 +177,9 @@ def local_handshake(command: list[str], root: Path, *, timeout: float = 10) -> d
     ]
     env = os.environ.copy()
     env["N8N_AGENT_ROOT"] = str(root)
+    # `python -m` com cwd no projeto poria a raiz do projeto em sys.path: um pacote n8n_agent/ plantado ali rodaria fora do
+    # sandbox do cliente com o acesso do usuário (inclusive ao store). PYTHONSAFEPATH desliga isso, também nos subprocessos.
+    env["PYTHONSAFEPATH"] = "1"
     # A tools/list handshake needs no connection credentials.
     for key in ("N8N_API_KEY", "N8N_MCP_TOKEN"):
         env.pop(key, None)
@@ -280,7 +285,7 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
     except Exception:
         result["assets"] = {"status": "invalid_or_missing", "action": "Instale wheel com assets; não basta copiar o executável."}
     result["registrations"] = _registration_checks(root, home=home)
-    result["local_mcp"] = local_handshake([sys.executable, "-m", "n8n_agent.cli", "mcp", "--root", str(root), "--project-id", str(project_id)], root, timeout=timeout)
+    result["local_mcp"] = local_handshake([sys.executable, "-P", "-m", "n8n_agent.cli", "mcp", "--root", str(root), "--project-id", str(project_id)], root, timeout=timeout)
     result["path_mcp"] = {}
     for name, executable in result["installation"]["executables"].items():
         remaining = deadline - time.monotonic()

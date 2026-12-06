@@ -23,8 +23,10 @@ def git(root: Path, *args: str, stdin: str | None = None) -> subprocess.Complete
         return None
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = "0"  # nem o índice é atualizado
+    # O .git/config do repositório é editável por quem edita o projeto (inclusive um agente): nada dele executa programa aqui.
+    safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false"]
     try:
-        return subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True, text=True, timeout=30, env=env)
+        return subprocess.run(["git", *safe, "-C", str(root), *args], input=stdin, capture_output=True, text=True, timeout=30, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
 

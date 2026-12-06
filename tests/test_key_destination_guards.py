@@ -189,7 +189,7 @@ def test_mcp_cannot_create_an_instance_with_the_environment_key_for_its_host(san
     repo_config(sandbox, {"host": EVIL[0]})  # o host que require_saved_host aceitaria
     monkeypatch.setenv("N8N_API_KEY", BETA[1])
     before = store_bytes()
-    with pytest.raises(ValueError, match="Pelo MCP, a instância global 'nova' só é criada com host e chave do ambiente"):
+    with pytest.raises(ValueError, match="a instância global 'nova' ainda não existe: pelo MCP ela só é criada com host e chave do ambiente"):
         mcp(monkeypatch, sandbox)("project_setup", {"local_only": False, "remote_project_id": "p1", "instance": "nova", "host": EVIL[0]})
     assert not fleet and store_bytes() == before
 
@@ -214,7 +214,7 @@ def test_environment_key_never_replaces_the_saved_key_without_a_user_decision(sa
     monkeypatch.setenv("N8N_HOST", ACME[0])
     monkeypatch.setenv("N8N_API_KEY", "synthetic-other-key")
     before = store_bytes()
-    with pytest.raises(ValueError, match="já guarda outra chave.*não a substitui"):
+    with pytest.raises(ValueError, match="já guarda outra conexão.*não a substitui"):
         if via == "mcp":
             mcp(monkeypatch, sandbox)("project_setup", {"local_only": False, "remote_project_id": "p1"})
         else:
@@ -241,7 +241,7 @@ def test_tracked_local_config_never_binds_the_environment_key(sandbox, monkeypat
         connection_credentials(sandbox)
     from n8n_project.doctor import secret_exposure
     findings = secret_exposure(sandbox, load_project_config(sandbox), home=sandbox.parent / "home")["findings"]
-    assert any(item["check"] == "local_config_tracked" and item["level"] == "error" and "git rm --cached" in item["action"] for item in findings)
+    assert any(item["check"] == "local_config_tracked" and item["level"] == "error" and "rm --cached" in item["action"] for item in findings)
     git(sandbox, "rm", "-q", "--cached", "n8n-agent.local.json")  # fora do índice: volta a ser registro pessoal
     assert resolve_project_credentials(sandbox)["host_binding"] == "bound"
 
@@ -252,7 +252,7 @@ def test_secret_in_tracked_local_config_is_never_used(sandbox):
     git(sandbox, "add", "-f", "n8n-agent.local.json")
     resolved = resolve_project_credentials(sandbox)
     assert resolved["blocked_reason"] == "versioned_secret" and resolved["api_key"] is None
-    assert "rastreado pelo Git" in resolved["blocked"] and "git rm --cached -- n8n-agent.local.json" in resolved["blocked"]
+    assert "rastreado pelo Git" in resolved["blocked"] and "rm --cached -- n8n-agent.local.json" in resolved["blocked"] and "project migrate" not in resolved["blocked"]
     assert "synthetic-local-key" not in resolved["blocked"]
 
 
@@ -285,14 +285,19 @@ def test_legacy_key_is_never_bound_to_the_repository_host_as_a_side_effect(sandb
     assert store_bytes() == before
 
 
-def test_legacy_key_is_bound_on_first_use_to_a_personal_host_with_notice(sandbox, capsys):
-    repo_config(sandbox, {"credentialRef": "acme"})
-    project_config_edit = project_config.secret_store_lock
-    with project_config_edit():
+@pytest.mark.parametrize("ref_in", ["store", "repositorio"])
+def test_legacy_key_is_bound_on_first_use_only_to_a_personal_host_with_notice(sandbox, capsys, ref_in):
+    repo_config(sandbox, {"credentialRef": "acme"} if ref_in == "repositorio" else {})
+    project_id = load_project_config(sandbox)["id"]
+    with project_config.secret_store_lock():
         data = project_config.load_secret_store()
         data["instances"]["acme"] = {"host": ACME[0]}  # host pessoal (store), sem chave
+        profile = {"api_key": ACME[1], **({"credentialRef": "acme"} if ref_in == "store" else {})}
+        data["projects"][project_id] = {"root": str(sandbox), "profiles": {"default": profile}}
         project_config.save_secret_store(data)
-    set_project_credentials(sandbox, api_key=ACME[1])
+    if ref_in == "repositorio":  # a instância que o n8n-agent.json escolhe (editável por agente) não define o vínculo
+        assert resolve_project_credentials(sandbox)["legacy_unbound"]
+        return
     assert resolve_project_credentials(sandbox)["host_binding"] == "pending"
     assert connection_credentials(sandbox)["api_key"] == ACME[1] and linked(sandbox)["host"] == ACME[0]
     assert "vinculada a https://acme.test/automation no primeiro uso" in capsys.readouterr().err

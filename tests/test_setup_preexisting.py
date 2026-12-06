@@ -400,12 +400,18 @@ def test_legacy_key_without_host_is_bound_by_setup_to_the_repository_host_only_w
     assert linked(sandbox) == {"api_key": ACME[1], "host": ACME[0]} and resolve_project_credentials(sandbox)["host_binding"] == "bound"
 
 
-def test_key_without_any_saved_host_is_refused_with_binding_hint(sandbox, fleet):
+def test_key_without_any_saved_host_is_bound_only_by_a_host_typed_in_the_terminal(sandbox, fleet, monkeypatch):
+    import mcp_server
     set_project_credentials(sandbox, api_key=ACME[1])  # chave sem host em nenhum registro, config ou ambiente
     before = store_bytes()
-    with pytest.raises(setup.SetupError, match=r"sem host vinculado.*n8n-agent project credentials --root .+ set --profile default --host URL") as error:
-        setup_with(sandbox, host=ACME[0])
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr(mcp_server, "_SESSION_LOCAL_ONLY", None)
+    with pytest.raises(ValueError, match=r"sem host vinculado.*n8n-agent project credentials --root .+ set --profile default --host URL") as error:
+        mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], {"local_only": False, "remote_project_id": "p1"})  # pelo MCP: nada vincula
     assert ACME[1] not in str(error.value) and not fleet and store_bytes() == before
+    # --host digitado no terminal: mesmo efeito de `credentials set --host`, e a chave salva segue para ele.
+    assert setup_with(sandbox, host=ACME[0])["status"] == "prepared" and used(fleet) == [ACME]
+    assert linked(sandbox) == {"api_key": ACME[1], "host": ACME[0]}
 
 
 # 4. Valores que prevalecem em tempo de execução precisam ser os validados pelo setup direto.

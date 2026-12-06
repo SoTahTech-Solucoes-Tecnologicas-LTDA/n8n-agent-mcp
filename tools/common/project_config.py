@@ -382,7 +382,9 @@ def set_project_credentials(
                 target[KEY_COMMAND] = list(api_key_command or [])
         if secrets:
             current = target.get("secrets") if isinstance(target.get("secrets"), dict) else {}
-            if "nativeMcpUrl" in secrets and "nativeMcpToken" not in secrets and current.get("nativeMcpToken") and not same_host(current.get("nativeMcpUrl"), secrets["nativeMcpUrl"]):
+            # Token salvo sem URL (receita "token primeiro") ainda não tem vínculo: a primeira URL informada o vincula.
+            if "nativeMcpUrl" in secrets and "nativeMcpToken" not in secrets and current.get("nativeMcpToken") and current.get("nativeMcpUrl") \
+                    and not same_host(current.get("nativeMcpUrl"), secrets["nativeMcpUrl"]):
                 # Como a chave REST, o token do MCP nativo fica preso à URL do mesmo registro.
                 if native_token_policy != "drop":
                     raise ValueError("O token do MCP nativo salvo fica vinculado à nativeMcpUrl do mesmo registro: para trocar a URL, reinforme o token na mesma chamada "
@@ -598,6 +600,7 @@ _HOST_ORIGINS = {
     "env": "N8N_HOST/N8N_API_URL do ambiente",
     "config": "profiles.<profile>.host do config versionado",
     "local_config": "profiles.<profile>.host do n8n-agent.local.json",
+    "tracked_local": "profiles.<profile>.host do n8n-agent.local.json rastreado pelo Git (tratado como versionado)",
     "store": "host próprio do profile no store pessoal",
     "instance": "host da instância global",
 }
@@ -648,13 +651,21 @@ def via_mcp() -> bool:
 
 
 def tracked_by_git(root: Path, path: Any) -> bool:
-    """O arquivo está no índice do Git: versionado mesmo que o .gitignore o liste (git add -f ou commit anterior à regra)."""
+    """O arquivo está no índice do Git: versionado mesmo que o .gitignore o liste (git add -f ou commit anterior à regra).
+
+    Compara sem distinguir maiúsculas (em macOS/Windows, N8N-Agent.Local.json rastreado é o mesmo arquivo) e falha fechado:
+    dentro de uma work tree, um git ls-files que falha conta como rastreado."""
     if not path:
         return False
     from common.gitignore_check import git
     target = Path(path)
-    result = git(target.parent, "ls-files", "--error-unmatch", "--", target.name)
-    return bool(result and result.returncode == 0)
+    inside = git(target.parent, "rev-parse", "--is-inside-work-tree")
+    if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+        return False  # sem Git (ou fora de uma work tree): nada está versionado
+    result = git(target.parent, "ls-files", "-z", "--", f":(icase){target.name}")
+    if result is None or result.returncode != 0:
+        return True
+    return any(Path(item).name.casefold() == target.name.casefold() for item in result.stdout.split("\0") if item)
 
 
 def _legacy_message(record: tuple[str, ...], selected: str, why: str, root: Path) -> str:
@@ -662,11 +673,12 @@ def _legacy_message(record: tuple[str, ...], selected: str, why: str, root: Path
     label, _ = _record_fix(record, selected, root)
     target = f"--instance {shlex.quote(record[1])} --host URL --no-link" if record[0] == "instance" else f"--profile {shlex.quote(selected)} --host URL"
     reason = ("o host efetivo vem do ambiente (N8N_HOST/N8N_API_URL) e não é o host do config do repositório, então pode ser de outra instância"
-              if why == "env" else "o host efetivo vem do config do repositório (ou do ambiente), que agentes podem alterar, e uma chave antiga só é vinculada a um host por decisão sua"
+              if why == "env" else "o host efetivo vem do config do repositório (o host dele, ou a instância que o credentialRef dele escolhe) ou do ambiente, que agentes podem alterar, e uma chave antiga só é vinculada a um host por decisão sua"
               + (", nunca pelo host de um repositório (a instância serve a vários)" if record[0] == "instance" else ""))
-    migrate = "" if record[0] == "instance" else (f"`n8n-agent project migrate --root {shlex.quote(str(Path(root).resolve()))} --apply --include-personal-store` "
-                                                  "(usa o host do config do repositório), `n8n-agent project setup` com --host, ou ")
-    return (f"A chave {label} no store pessoal ainda não tem host vinculado (registro de versão anterior) e {reason}: a chave não é enviada. "
+    at = shlex.quote(str(Path(root).resolve()))
+    migrate = "" if record[0] == "instance" else (f"`n8n-agent project migrate --root {at} --apply --include-personal-store` (usa o host do config do repositório), "
+                                                  f"`n8n-agent project setup --root {at} --profile {shlex.quote(selected)} --host URL`, ou ")
+    return (f"A chave {label} no store pessoal ainda não tem host vinculado (registro sem host, como os gravados por versões anteriores) e {reason}: a chave não é enviada. "
             f"Vincule-a no terminal com {migrate}`{credentials_cli(root)} set {target}` (mantém a chave salva). Nenhuma requisição foi feita.")
 
 
@@ -702,6 +714,7 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     # n8n-agent.local.json rastreado pelo Git é versionado: não é registro pessoal (não vincula chave a host) e segredo nele conta como publicado.
     tracked_local = tracked_by_git(root, local_file)
     local_leaked = profile_secret_fields(local) if tracked_local else []
+    tracked_host = _first(local, HOST_FIELDS) if tracked_local else None
     if tracked_local:
         versioned, local = _deep_merge(versioned, local), {}
     store = load_secret_store()
@@ -714,15 +727,23 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     host_source, host = next(((source, value) for source, value in (
         ("env", _env_value("N8N_HOST", "N8N_API_URL")), ("local_config", _first(local, HOST_FIELDS)), ("config", _first(versioned, HOST_FIELDS)),
         ("store", _first(stored, HOST_FIELDS)), ("instance", _first(instance, HOST_FIELDS))) if value), (None, None))
+    if host_source == "config" and tracked_host and host == tracked_host:
+        host_source = "tracked_local"  # mesma regra do versionado; a mensagem diz de onde veio
     host = str(host).strip().removesuffix("/api/v1").rstrip("/") if host else None
 
     leaked = profile_secret_fields(versioned)
-    leak_file = (f"O {Path(local_file).name}, rastreado pelo Git (versionado mesmo listado no .gitignore; tire-o do índice com "
-                 f"`git rm --cached -- {shlex.quote(Path(local_file).name)}` e faça commit),") if local_leaked else f"O config versionado {Path(config.get('_configFile') or 'n8n-agent.json').name}"
-    blocked = (f"{leak_file} guarda segredo do profile {selected!r} ({', '.join(leaked)}), que nunca é usado. "
-               f"Mova chave e segredos para o store pessoal com {MIGRATE_HINT} ou salve a chave com `{credentials_cli(root)} set --profile {shlex.quote(selected)} --api-key-stdin` "
-               "e remova o campo do arquivo (num host, deixe só esquema://servidor[:porta]/caminho); se ele já foi publicado no Git, gere outra chave (ou senha) no serviço. "
-               "Nenhuma requisição foi feita.") if leaked else None
+    save = f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`"
+    if local_leaked:  # o arquivo pessoal foi parar no índice: tirá-lo de lá devolve o tratamento de arquivo pessoal
+        name = shlex.quote(Path(local_file).name)
+        blocked = (f"O {Path(local_file).name} está rastreado pelo Git (versionado mesmo listado no .gitignore) e guarda segredo do profile {selected!r} "
+                   f"({', '.join(leaked)}), que nunca é usado. Tire-o do índice com `git -C {shlex.quote(str(Path(root).resolve()))} rm --cached -- {name}` e faça commit; "
+                   f"depois disso ele volta a valer como arquivo pessoal. Como a chave foi para o Git, gere outra no n8n e salve-a com {save}, removendo-a do arquivo. "
+                   "Nenhuma requisição foi feita.")
+    else:
+        blocked = (f"O config versionado {Path(config.get('_configFile') or 'n8n-agent.json').name} guarda segredo do profile {selected!r} ({', '.join(leaked)}), que nunca é usado. "
+                   f"Mova chave e segredos para o store pessoal com {MIGRATE_HINT} ou salve a chave com {save} "
+                   "e remova o campo do arquivo (num host, deixe só esquema://servidor[:porta]/caminho); se ele já foi publicado no Git, gere outra chave (ou senha) no serviço. "
+                   "Nenhuma requisição foi feita.") if leaked else None
     reason = "versioned_secret" if leaked else None
     if host and host_identity(host) is None:  # nunca tenta outro host no lugar do recusado
         blocked = blocked or f"O host efetivo vem de {_origin(host_source, selected)} e foi recusado. {INVALID_HOST} Corrija o host nessa fonte. Nenhuma requisição foi feita."
@@ -760,7 +781,8 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
                     # Vínculo no primeiro uso (TOFU) só a um host do store pessoal. O do config do repositório (que agentes podem editar)
                     # ou do ambiente (que pode ser de outra instância) só vincula por decisão do usuário: setup com o host, credentials set
                     # --host ou project migrate --apply --include-personal-store; nunca como efeito de um comando cloud ou ferramenta MCP.
-                    if host_source in {"store", "instance"}:
+                    repo_ref = bool(_first(merged, ("credentialRef", "credential_ref")))  # instância escolhida pelo repositório (editável por agente)
+                    if host_source == "store" or (host_source == "instance" and not repo_ref):
                         binding = "pending"
                     else:
                         repo_host = _first(local, HOST_FIELDS) or _first(versioned, HOST_FIELDS)

@@ -7,6 +7,7 @@ Grava/lista credenciais do projeto no store local do usuário.
 from __future__ import annotations
 
 import argparse
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -122,6 +123,19 @@ def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("--no-link só vale com --instance NOME: atualiza a instância global sem vincular nem alterar o profile deste repositório.")
     if args.no_link and not (args.host or api_key or command or secrets):
         raise SystemExit("--no-link altera só a instância: informe --host, --api-key-stdin/--api-key-command, --secret ou --native-token-command.")
+    if (api_key or command) and not args.host:
+        # A chave fica presa ao host do mesmo registro, e o host do config do repositório não a vincula sozinho: sem --host aqui
+        # (e sem host já salvo no registro), o registro nasceria inutilizável.
+        try:
+            store = load_secret_store()
+        except (OSError, ValueError):
+            store = {"projects": {}, "instances": {}}
+        target = (store.get("instances") or {}).get(args.instance) if args.instance else \
+            ((store.get("projects") or {}).get(str(config.get("id")), {}).get("profiles") or {}).get(profile)
+        if not (isinstance(target, dict) and any(target.get(name) for name in ("host", "N8N_HOST"))):
+            where = f"--instance {shlex.quote(args.instance)}" if args.instance else f"--profile {shlex.quote(profile)}"
+            raise SystemExit(f"A chave (ou o comando) fica presa ao host do mesmo registro, e o registro {where} ainda não tem host: informe --host URL na mesma chamada "
+                             "(o host do config do repositório não vincula a chave sozinho). Nada foi gravado.")
     outcome: dict[str, Any] = {}
     try:
         path = set_project_credentials(

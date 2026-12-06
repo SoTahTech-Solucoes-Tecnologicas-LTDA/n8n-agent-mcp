@@ -70,7 +70,8 @@ def native_connection(root: Path, profile: str | None = None) -> NativeConnectio
 
     Token por comando ({"command": [...]}) não é executado aqui: o namespace usa o comando, não o valor. Como a chave
     REST, o token salvo (profile ou instância) só vai à nativeMcpUrl do mesmo registro: N8N_MCP_URL ou URL de outro
-    registro diferente deixam a conexão em `blocked`. N8N_MCP_TOKEN é escolha explícita do processo.
+    registro diferente deixam a conexão em `blocked`. N8N_MCP_TOKEN, como a chave REST do ambiente, só vai à N8N_MCP_URL
+    ou a uma nativeMcpUrl salva junto do mesmo token.
     """
     root = require_project_root(Path(root), operation="native MCP")
     try:
@@ -90,7 +91,14 @@ def native_connection(root: Path, profile: str | None = None) -> NativeConnectio
     command = None if os.environ.get("N8N_MCP_TOKEN") else secret_command(token_ref.get("command") if isinstance(token_ref, dict) else None)
     token = os.environ.get("N8N_MCP_TOKEN") or (None if command else _secret(token_ref))
     blocked = None
-    if (token or command) and not os.environ.get("N8N_MCP_TOKEN"):
+    env_token = os.environ.get("N8N_MCP_TOKEN")
+    if env_token and url and not os.environ.get("N8N_MCP_URL") and not any(
+            _secret(record.get("nativeMcpToken")) == env_token and same_host(_secret(record.get("nativeMcpUrl")), url) for record in records.values()):
+        # Como a chave REST do ambiente: um N8N_MCP_TOKEN exportado para outra instância não vai para a URL salva deste repositório.
+        blocked = ("O token do ambiente (N8N_MCP_TOKEN) só é enviado à URL do ambiente (N8N_MCP_URL) ou a uma nativeMcpUrl salva junto do mesmo token, mas a URL "
+                   "efetiva vem do store pessoal: o token não é enviado. Defina N8N_MCP_URL com a URL deste token, ou remova N8N_MCP_TOKEN do ambiente para usar o "
+                   "token salvo. Nenhuma requisição foi feita.")
+    if (token or command) and not env_token:
         owner = "profile" if "nativeMcpToken" in records["profile"] else "instance"
         bound = _secret(records[owner].get("nativeMcpUrl"))
         if not same_host(bound, url):

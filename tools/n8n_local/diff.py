@@ -51,8 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _git_head_json(path: Path, root: Path) -> dict[str, object]:
     rel = path.relative_to(root)
+    # Nada do .git/config do projeto (editável por um agente) executa programa: sem fsmonitor, hooks nem textconv.
     result = subprocess.run(
-        ["git", "show", f"HEAD:{rel.as_posix()}"],
+        ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "show", "--no-textconv", f"HEAD:{rel.as_posix()}"],
         cwd=root,
         check=True,
         capture_output=True,

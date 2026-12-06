@@ -282,7 +282,7 @@ def test_git_ignore_rules_and_tracked_files_are_reported_never_removed(sandbox):
     payload = run("--root", root, "--apply")
     tracked = checks(payload)["arquivos_rastreados"]
     assert tracked["status"] == "manual"
-    assert "git rm --cached -r -- .n8n-agent/state .env" in tracked["hint"]
+    assert f"git -C {shlex.quote(str(root))} rm --cached -r -- .n8n-agent/state .env" in tracked["hint"]
     assert set(tracked["details"]) == {".n8n-agent/state/prod.json", ".env"}
     assert ".env" in git(root, "ls-files").split()  # nunca executado automaticamente
     assert statuses(payload)["gitignore"] == "ok"
@@ -1137,7 +1137,7 @@ def test_tracked_tools_env_is_reported_and_its_key_stays_pending(sandbox):
     payload = run("--root", root, "--apply", "--include-personal-store")
     found = checks(payload)
     assert found["arquivos_rastreados"]["status"] == "manual" and found["arquivos_rastreados"]["details"] == ["tools/.env"]
-    assert "git rm --cached -r -- tools/.env" in found["arquivos_rastreados"]["hint"] and "gere uma nova" in found["arquivos_rastreados"]["hint"]
+    assert "rm --cached -r -- tools/.env" in found["arquivos_rastreados"]["hint"] and "gere uma nova" in found["arquivos_rastreados"]["hint"]
     assert found["gitignore"]["status"] == "ok"  # ".env" sem barra também ignora tools/.env
     assert found["credenciais_legadas"]["status"] == "manual"
     assert any(item.startswith("tools/.env guarda N8N_API_KEY") for item in found["credenciais_legadas"]["details"])

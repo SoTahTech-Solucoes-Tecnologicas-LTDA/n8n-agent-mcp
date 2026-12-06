@@ -234,13 +234,15 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
         return None
     host, key = _explicit_connection(repo, options)
     record = instances.get(name)
-    if record is None and not (host and key):
-        raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nenhuma credencial foi gravada.")
-    if record is None and _via_mcp(options) and not _env_host():
+    if record is None and _via_mcp(options) and not (_env_host() and key):
         # O argumento host vem do agente: a chave do ambiente do servidor não vai para um host que ele escolheu.
         raise SetupError(f"Pelo MCP, a instância global {name!r} só é criada com host e chave do ambiente do servidor MCP (N8N_HOST/N8N_API_URL e N8N_API_KEY); "
                          f"o argumento host vem do agente e não escolhe para onde vai a chave. Crie-a no terminal com `n8n-agent project credentials set --instance {shlex.quote(name)} "
                          "--host URL --api-key-stdin --no-link` e retome. Nenhuma requisição foi feita e nada foi gravado.")
+    if record is None and not (host and key):
+        name_env = _env_key_drop(repo)[0]
+        raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin, N8N_API_KEY"
+                         + (f" ou {name_env} (apiKeyEnv)" if name_env != "N8N_API_KEY" else "") + "; ou escolha uma existente (n8n-agent project credentials list --instances). Nenhuma credencial foi gravada.")
     if record is not None:
         raw_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
         command = secret_command(record.get("api_key_command"))
@@ -315,7 +317,14 @@ def require_saved_host(options: dict[str, Any]) -> None:
         return
     known = [_credentials(root, profile).get("host")]
     if options.get("instance"):
-        known.append(_field(_connection_sources(root, profile)[2].get(_instance_name(options["instance"])), _HOST_FIELDS))
+        instances = _connection_sources(root, profile)[2]
+        name = _instance_name(options["instance"])
+        if name not in instances and normalize_host(str(options["host"])) != _normalized(os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")):
+            raise SetupError(f"Pelo MCP, host só confirma o host já salvo, e a instância global {name!r} ainda não existe: pelo MCP ela só é criada com host e chave do "
+                             f"ambiente do servidor MCP (N8N_HOST/N8N_API_URL e N8N_API_KEY). Crie-a no terminal com `n8n-agent project credentials set --instance {shlex.quote(name)} "
+                             f"--host URL --api-key-stdin --no-link` ou `n8n-agent project setup --root {shlex.quote(str(root))} --profile {shlex.quote(profile)} --instance {shlex.quote(name)} "
+                             "--host URL --api-key-stdin`. Nenhuma requisição foi feita e nada foi gravado.")
+        known.append(_field(instances.get(name), _HOST_FIELDS))
     if normalize_host(str(options["host"])) not in {_normalized(value) for value in known if value}:
         raise SetupError(f"Pelo MCP, host só confirma o host já salvo do profile {profile!r} (config do repositório, store pessoal, instância global ou N8N_HOST "
                          "do ambiente do servidor MCP): o agente não escolhe para onde vai a chave. Omita host para usar o salvo; para conectar outro host, "
@@ -337,12 +346,13 @@ def _unbound_key(root: Path, profile: str, credentials: dict[str, Any], *, by_co
     target = f"--instance {shlex.quote(instance)}" if instance else f"--profile {shlex.quote(profile)}"
     hint = f"`n8n-agent project credentials --root {shlex.quote(str(root))} set {target} --host URL" + (' --api-key-command "COMANDO"`' if by_command else "`")
     hint += " (vale para todos os repositórios vinculados à instância)" if instance else ""
+    typed = "" if instance else " (ou rode o setup no terminal com --host URL, que vincula o mesmo registro)"
     if by_command:
-        return ("A chave deste profile vem de um comando de segredo salvo sem host, e o host desta execução não ficaria salvo com ele: o setup "
-                f"não executa o comando nem envia a chave. Vincule o host ao comando no mesmo registro com {hint}, que mantém no store só o comando, "
+        return ("A chave deste profile vem de um comando de segredo salvo sem host, e nenhum host foi decidido por você nesta execução: o setup "
+                f"não executa o comando nem envia a chave. Vincule o host ao comando no mesmo registro com {hint}, que mantém no store só o comando{typed}, "
                 "e execute o setup de novo. Nenhuma requisição foi feita.")
-    return ("A chave salva deste profile está sem host vinculado, e o host desta execução não ficaria salvo com ela: o setup não a envia. "
-            f"Vincule-a com {hint}, que mantém a chave salva, ou informe a chave deste host por --api-key-stdin ou N8N_API_KEY. Nenhuma requisição foi feita.")
+    return ("A chave salva deste profile está sem host vinculado, e nenhum host foi decidido por você nesta execução: o setup não a envia. "
+            f"Vincule-a com {hint}, que mantém a chave salva{typed}, ou informe a chave deste host por --api-key-stdin ou N8N_API_KEY. Nenhuma requisição foi feita.")
 
 
 def _direct_connection(root: Path, profile: str, options: dict[str, Any], credentials: dict[str, Any], *, interactive: bool,
@@ -367,6 +377,10 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     env_key = bool(key) and not options.get("api_key")
     env_name, env_drop = _env_key_drop(repo)
     user_host = bool(options.get("host")) and not _via_mcp(options)
+    # Substituir a conexão salva do profile (chave, comando, host próprio ou instância referenciada) pela do ambiente é decisão
+    # do usuário no terminal: --host, --rotated-key (outra chave no mesmo host do journal) ou "sim" no assistente.
+    decided = user_host or (bool(options.get("rotated_key")) and not _via_mcp(options))
+    stored_command = secret_command(stored.get("api_key_command"))
     host = host or (normalize_host(str(credentials["host"])) if credentials.get("host") else None)
     key = key or credentials.get("api_key")
     # Chave salva por comando (gerenciador de segredos): a execução a obtém ao conectar; aqui ela nunca é gravada.
@@ -386,23 +400,26 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
                              + (" (pelo MCP, o argumento host só confirma o salvo e não conta como escolha)" if options.get("host") else "")
                              + f": a chave não é enviada. Defina N8N_HOST com o host desta chave, informe --host no terminal, ou {env_drop} para usar a chave salva. "
                              "Nenhuma requisição foi feita e nada foi gravado.")
-        if not _yes(prompt, f"A API key vem do ambiente ({env_name}). Enviá-la a {host} e salvá-la vinculada a esse host?"):
+        replacing = (" Isso substitui o comando de segredo salvo deste profile, e a chave do ambiente fica em texto no store pessoal." if stored_command
+                     else " Isso substitui a chave salva deste profile." if _field(stored, _KEY_FIELDS) not in {None, str(key)} else "")
+        if not _yes(prompt, f"A API key vem do ambiente ({env_name}). Enviá-la a {host} e salvá-la vinculada a esse host?{replacing}"):
             # Outra chave digitada aqui perderia para a do ambiente em tempo de execução.
             raise SetupError(f"Setup interrompido por decisão sua: a chave do ambiente ({env_name}) prevaleceria sobre outra chave em tempo de execução. "
                              f"Para usar outra chave, {env_drop} e execute de novo; para usar esta, defina N8N_HOST com o host dela. Nenhuma requisição foi feita e nada foi gravado.")
-        user_host = True  # confirmado por resposta do usuário no assistente
+        user_host = decided = True  # confirmado por resposta do usuário no assistente
     if host:
         _explicit_connection(repo, {"host": host})  # o ambiente prevaleceria sobre o host respondido
         if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
             raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define para este profile outro host (ou o mesmo fora da forma base, como a URL da tela Settings/API), que prevalece em tempo de execução: a chave validada aqui seria enviada a ele. Ajuste ou remova o host do config, ou use outro profile. Nenhuma credencial foi gravada.")
-        if legacy:
-            # Host informado nesta execução no terminal (--host ou N8N_HOST) ou confirmado no assistente: mesmo efeito de
-            # `credentials set --host`. Pelo MCP, sem host explícito ou em instância compartilhada, recusa com o comando de vínculo.
-            record = tuple(credentials.get("key_record") or ())
+        if saved and credentials.get("key_record") and (legacy or not credentials.get("host")):
+            # Chave (ou comando) salva sem host: o host informado nesta execução no terminal (--host ou N8N_HOST) ou confirmado no
+            # assistente a vincula, com o mesmo efeito de `credentials set --host`. Pelo MCP, sem host explícito ou numa instância
+            # compartilhada, recusa com o comando de vínculo.
+            record = tuple(credentials["key_record"])
             explicit_host = bool(options.get("host") or _env_host()) and not _via_mcp(options)
-            if record[:1] == ("instance",) or not _same_host(str(credentials.get("host") or ""), host) or not (
-                    explicit_host or (interactive and _yes(prompt, f"A chave salva deste profile não tem host vinculado (formato anterior). Vinculá-la a {host}?"))):
-                raise SetupError(str(credentials["blocked"]))
+            if record[:1] == ("instance",) or (credentials.get("host") and not _same_host(str(credentials["host"]), host)) or not (
+                    explicit_host or (interactive and _yes(prompt, f"A chave salva deste profile não tem host vinculado. Vinculá-la a {host}?"))):
+                raise SetupError(str(credentials["blocked"]) if legacy else _unbound_key(root, profile, credentials, by_command=by_command))
             set_project_credentials(root, profile=profile, host=host)
             credentials = _credentials(root, profile)
             key, other_host = credentials.get("api_key"), False
@@ -424,16 +441,21 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
             if not _runtime_host(resolved, host):  # o store mudou desde a conferência: a chave obtida não segue para outro host
                 raise SetupError("O registro da chave mudou durante o setup (outra execução alterou o store pessoal); nenhuma requisição foi feita e nada foi gravado. Confira com n8n-agent project credentials list e execute de novo.")
             key = resolved.get("api_key")
+    if not host and saved and credentials.get("key_record") and not credentials.get("host"):
+        raise SetupError(_unbound_key(root, profile, credentials, by_command=by_command))  # chave salva sem host e nenhum host nesta execução
     if interactive and not key:
         key, by_command = hidden(label).strip(), False
     if not host or not key:
         raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
     _explicit_connection(repo, {"host": host, "api_key": key})  # chave do ambiente prevaleceria
-    if env_key and not user_host and ((_field(stored, _KEY_FIELDS) not in {None, str(key)}) or secret_command(stored.get("api_key_command"))):
-        # Trocar a conexão salva do profile pela do ambiente é decisão do usuário no terminal (--host), nunca efeito do ambiente ou do MCP.
-        raise SetupError(f"O store pessoal já guarda outra chave (ou um comando de segredo) para este profile, e a chave do ambiente ({env_name}) não a substitui sem decisão sua. "
-                         f"Para trocar a conexão salva por esta, informe --host no terminal (ou a nova chave por --api-key-stdin); para usar a salva, {env_drop}; "
-                         "para outra conexão, use outro profile. Nenhuma requisição foi feita e nada foi gravado.")
+    saved_connection = (_field(stored, _KEY_FIELDS) not in {None, str(key)} or stored_command or _field(stored, _REF_FIELDS) or _field(repo, _REF_FIELDS)
+                        or (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)))
+    if env_key and not decided and saved_connection:
+        # Trocar a conexão salva do profile pela do ambiente é decisão do usuário no terminal, nunca efeito do ambiente ou do MCP.
+        raise SetupError(f"O store pessoal já guarda outra conexão para este profile (chave, comando de segredo, host próprio ou instância global), e a chave do ambiente ({env_name}) "
+                         f"não a substitui sem decisão sua. Para trocar a conexão salva por esta, informe --host no terminal (ou a nova chave por --api-key-stdin); "
+                         f"para usar a salva, {env_drop}; para outra conexão, use outro profile. Nenhuma requisição foi feita e nada foi gravado.")
+    options["_replaced_command"] = bool(env_key and stored_command)  # aviso no pendente: a referência por comando vira chave em texto
     if _field(repo, _KEY_FIELDS) not in {None, str(key)}:
         raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define outra chave para este profile, que prevalece em tempo de execução sobre a validada aqui. Remova a chave do config e guarde-a só no store pessoal, ou use outro profile. Nenhuma credencial foi gravada.")
     options["_key_by_command"] = by_command  # só em memória: a chave obtida por comando não vai para o store
@@ -456,8 +478,9 @@ def _ask_instance(prompt: Callable[[str], str], hidden: Callable[[str], str], di
         default = options.get("host") or os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL")
         options["host"] = _ask(prompt, f"Host REST da nova instância {options['instance']}", normalize_host(str(default)) if default else "")
         if not options.get("api_key"):
-            # Sempre perguntada; vazio usa N8N_API_KEY apenas quando o ambiente a define (e ela é conferida depois).
-            env_hint = "; vazio usa N8N_API_KEY do ambiente" if os.environ.get("N8N_API_KEY") else ""
+            # Sempre perguntada; vazio usa a chave do ambiente (N8N_API_KEY ou a variável de apiKeyEnv) só quando ela existe, conferida depois.
+            env_name = _env_key_drop(repo)[0]
+            env_hint = f"; vazio usa {env_name} do ambiente" if os.environ.get(env_name) else ""
             options["api_key"] = hidden(f"API key REST da nova instância (oculta{env_hint}): ").strip() or None
     return False
 
@@ -847,12 +870,20 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if state.get("remote_identity") not in {None, identity}:
                     # Rotação confirmada pelo usuário: outra chave no mesmo host registrado (fingerprint, nunca o host em texto).
                     if not options.get("rotated_key"):
+                        # A dica repete as opções de conexão desta execução: sem elas, a chave antiga do store passaria no lugar da nova.
+                        rerun = (f"n8n-agent project setup --root {shlex.quote(str(root))} --profile {shlex.quote(profile)}" + (f" --host {shlex.quote(host)}" if explicit.get("host") else "")
+                                 + (" --api-key-stdin" if options.get("api_key") else "") + (" --non-interactive --connected" if not interactive else "") + " --rotated-key")
+                        rerun = ("printf '%s' \"$CHAVE_N8N\" | " + rerun) if options.get("api_key") else rerun
                         raise SetupError("A conexão REST difere do journal; use outro profile para outro host/credencial. IDs e autorizações anteriores não serão reutilizados. "
-                                         f"Se só a chave mudou (rotação no mesmo host e na mesma conta), confirme no terminal com `n8n-agent project setup --root {shlex.quote(str(root))} --profile {shlex.quote(profile)} --rotated-key`.")
+                                         f"Se só a chave mudou (rotação no mesmo host e na mesma conta), confirme no terminal repetindo o mesmo comando com --rotated-key: `{rerun}`"
+                                         + (" (com a chave nova em CHAVE_N8N)." if options.get("api_key") else "."))
                     if state.get("remote_host") != host_fingerprint:
                         raise SetupError("A conexão REST difere do journal e o host não é o registrado nele (ou o journal não registra o host): --rotated-key só vale para outra chave no mesmo host. "
                                          "Use outro profile para outro host; IDs e autorizações anteriores não serão reutilizados.")
                     result["pending"].append("Rotação de chave confirmada (--rotated-key): mesmo host do journal; IDs e autorizações anteriores seguem valendo para este profile.")
+                elif options.get("rotated_key") and state.get("remote_identity") == identity:
+                    result["pending"].append("--rotated-key informado, mas nada foi rotacionado: a conexão usada é a mesma do journal. Informe a chave nova nesta execução "
+                                             "(--api-key-stdin, N8N_HOST+N8N_API_KEY ou a pergunta oculta do assistente) junto com --rotated-key.")
                 _step(journal_path, state, "credentials", "intent")
                 if connection:
                     with secret_store_lock():  # relê sob o lock: outra execução pode ter criado ou alterado a instância
@@ -872,6 +903,10 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 else:
                     if not options.pop("_key_by_command", False):  # chave por comando nunca vira texto no store
                         set_project_credentials(root, profile=profile, host=host, api_key=str(key))
+                        if options.get("_replaced_command"):
+                            result["pending"].append("O comando de segredo salvo deste profile foi substituído pela chave do ambiente, agora em texto no store pessoal. Para voltar à "
+                                                     f"referência por comando, use `n8n-agent project credentials --root {shlex.quote(str(root))} set --profile {shlex.quote(profile)} "
+                                                     f"--host {shlex.quote(host)} --api-key-command \"COMANDO\"`.")
                     state["choices"].pop("instance", None)
                 # Identidade só depois de salvar/vincular: uma recusa acima não prende o profile a uma conexão não usada.
                 state["remote_identity"], state["remote_host"] = identity, host_fingerprint
@@ -1113,6 +1148,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if native_url:
                     from common.native_mcp import NativeMCPClient
                     NativeMCPClient(native_url, native_token)  # URL validation only; no network.
+                    if not native_token and os.environ.get("N8N_MCP_TOKEN") and not os.environ.get("N8N_MCP_URL") and not _via_mcp(options):
+                        native_token = os.environ["N8N_MCP_TOKEN"]  # URL digitada no terminal com o token do ambiente: ficam salvos juntos
                     _step(journal_path, state, "native_credentials", "intent")
                     # O token salvo fica preso à URL do registro: URL nova sem token novo nesta execução remove o antigo (OAuth no cliente ou token depois).
                     native_outcome: dict[str, Any] = {}
@@ -1123,6 +1160,13 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                                                  f"com `n8n-agent project credentials --root {shlex.quote(str(root))} set --profile {shlex.quote(profile)} --native-token-command \"COMANDO\"` "
                                                  "(ou --native-token-stdin no setup), ou conclua o OAuth no cliente oficial.")
                     _step(journal_path, state, "native_credentials", "done")
+                from common.native_mcp import NativeMCPError, native_connection
+                try:
+                    native_blocked = native_connection(root, profile).blocked
+                except NativeMCPError as exc:
+                    native_blocked = str(exc)
+                if native_blocked:  # p. ex. token da instância com outra URL no profile: explicado aqui, não só no doctor
+                    result["pending"].append("MCP nativo: " + native_blocked)
             # Reaproveita o cliente validado: a chave por comando não é pedida de novo ao gerenciador.
             result["doctor"] = diagnose(root, profile=profile, online=not local, native=native, allow_cloud=False, timeout=options.get("timeout", 15),
                                         **({"client": client} if client is not None else {}))
@@ -1170,7 +1214,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="JSON de opções; prefira arquivo fora do repositório para segredos.")
     parser.add_argument("--stdin-config", action="store_true", help="Lê JSON de opções/segredos de stdin; não combina com --api-key-stdin.")
     parser.add_argument("--api-key-stdin", action="store_true")
-    parser.add_argument("--instance", help="Instância global do store pessoal, reutilizável entre repositórios: vincula o profile; cria só se ausente (--host e chave por --api-key-stdin/N8N_API_KEY); nunca altera uma existente.")
+    parser.add_argument("--instance", help="Instância global do store pessoal, reutilizável entre repositórios: vincula o profile; cria só se ausente (--host e chave por --api-key-stdin, N8N_API_KEY ou a variável de apiKeyEnv); nunca altera uma existente.")
     parser.add_argument("--native-token-stdin", action="store_true")
     parser.add_argument("--name")
     parser.add_argument("--workflows-dir")
