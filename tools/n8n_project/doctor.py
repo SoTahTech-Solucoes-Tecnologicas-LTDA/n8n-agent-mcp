@@ -18,7 +18,7 @@ from common.capabilities import discover_capabilities
 from common.cli import add_common_output_args, emit_result
 from common.native_mcp import NativeMCPClient, NativeMCPError, compare_identity, native_connection, safe_url, structured_result, rest_personal_project_evidence, compare_personal_project_access
 from common.project_config import (CONFIG_FILENAMES, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, api_key_present, config_secret_fields, credentials_cli,
-                                   find_project_config, load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path, tracked_by_git)
+                                   find_project_config, load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path, tracked_by_git, tracked_index_name)
 from common.project_mode import assert_cloud_allowed, is_local_only
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -94,10 +94,12 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
         refs |= {str(item.get("credentialRef")) for item in (config.get("profiles") or {}).values() if isinstance(item, dict) and item.get("credentialRef")}
         records = [("profile", str(name), item) for name, item in sorted(stored.items())] + [("instância", name, data["instances"].get(name)) for name in sorted(refs)]
         keyed = [(kind, name, item) for kind, name, item in records if isinstance(item, dict) and (item.get(KEY_COMMAND) or any(item.get(key) for key in KEY_FIELDS))]
-        plain = [(kind, name) for kind, name, item in keyed if not item.get(KEY_COMMAND)]
+        plain = [(kind, name, item) for kind, name, item in keyed if not item.get(KEY_COMMAND)]
         if plain:
-            add("recommendation", "store_plaintext_key", "Chave em texto no store pessoal: " + ", ".join(f"{kind} {name}" for kind, name in plain) + ".",
-                "Para exigir aprovação a cada uso, guarde só a referência por comando: " + "; ".join(fix(kind, name, "--api-key-command \"op read op://Cofre/item/credential\"") for kind, name in plain)
+            add("recommendation", "store_plaintext_key", "Chave em texto no store pessoal: " + ", ".join(f"{kind} {name}" for kind, name, _ in plain) + ".",
+                "Para exigir aprovação a cada uso, guarde só a referência por comando: " + "; ".join(
+                    fix(kind, name, ("" if item.get("host") or item.get("N8N_HOST") else "--host URL ") + "--api-key-command \"op read op://Cofre/item/credential\"")
+                    for kind, name, item in plain)
                 + ". Backups antigos do store continuam com a chave em texto: apague-os depois da troca.")
         unbound = [(kind, name) for kind, name, item in keyed if not (item.get("host") or item.get("N8N_HOST"))]
         if unbound:
@@ -119,7 +121,7 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
     if missing:
         add("warning", "gitignore_local_config", f"O Git não ignoraria {', '.join(missing)} neste repositório.",
             "Acrescente as entradas ao .gitignore ou rode `n8n-agent project migrate --apply`.")
-    tracked = [name for name in LOCAL_CONFIG_FILENAMES if (root / name).is_file() and tracked_by_git(root, root / name)]
+    tracked = [found for name in LOCAL_CONFIG_FILENAMES if (root / name).is_file() and (found := tracked_index_name(root, root / name))]
     if tracked:  # o .gitignore não tira do índice o que já está nele (git add -f ou commit anterior à regra)
         add("error", "local_config_tracked", f"{', '.join(tracked)} rastreado pelo Git: versionado mesmo listado no .gitignore. A execução o trata como config versionado: "
             "segredo nele nunca é usado e host/apiKeyEnv dele não vinculam chave.",

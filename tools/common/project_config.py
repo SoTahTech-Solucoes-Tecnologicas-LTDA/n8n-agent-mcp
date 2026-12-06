@@ -650,22 +650,36 @@ def via_mcp() -> bool:
     return os.environ.get(VIA_MCP_ENV) == "1"
 
 
-def tracked_by_git(root: Path, path: Any) -> bool:
-    """O arquivo está no índice do Git: versionado mesmo que o .gitignore o liste (git add -f ou commit anterior à regra).
+def tracked_index_name(root: Path, path: Any) -> str | None:
+    """Nome com que o arquivo está no índice do Git (versionado mesmo que o .gitignore o liste), ou None.
 
-    Compara sem distinguir maiúsculas (em macOS/Windows, N8N-Agent.Local.json rastreado é o mesmo arquivo) e falha fechado:
-    dentro de uma work tree, um git ls-files que falha conta como rastreado."""
+    A entrada do índice precisa ser o mesmo arquivo lido: em macOS/Windows, N8N-Agent.Local.json rastreado é o
+    n8n-agent.local.json do disco; no Linux são arquivos distintos. Falha fechado: dentro de uma work tree, um ls-files
+    que falha conta como rastreado (devolve o próprio nome)."""
     if not path:
-        return False
+        return None
     from common.gitignore_check import git
     target = Path(path)
     inside = git(target.parent, "rev-parse", "--is-inside-work-tree")
     if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
-        return False  # sem Git (ou fora de uma work tree): nada está versionado
+        return None  # sem Git (ou fora de uma work tree): nada versionado
     result = git(target.parent, "ls-files", "-z", "--", f":(icase){target.name}")
     if result is None or result.returncode != 0:
-        return True
-    return any(Path(item).name.casefold() == target.name.casefold() for item in result.stdout.split("\0") if item)
+        return target.name
+    for item in (entry for entry in result.stdout.split("\0") if entry):
+        if item == target.name:
+            return item
+        try:
+            if (target.parent / item).exists() and os.path.samefile(target.parent / item, target):
+                return item
+        except OSError:
+            continue
+    return None
+
+
+def tracked_by_git(root: Path, path: Any) -> bool:
+    """O arquivo está no índice do Git (veja tracked_index_name)."""
+    return tracked_index_name(root, path) is not None
 
 
 def _legacy_message(record: tuple[str, ...], selected: str, why: str, root: Path) -> str:
@@ -712,7 +726,8 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     local_file = config.get("_localConfigFile")
     local = _file_profile(local_file, selected)
     # n8n-agent.local.json rastreado pelo Git é versionado: não é registro pessoal (não vincula chave a host) e segredo nele conta como publicado.
-    tracked_local = tracked_by_git(root, local_file)
+    tracked_name = tracked_index_name(root, local_file)
+    tracked_local = tracked_name is not None
     local_leaked = profile_secret_fields(local) if tracked_local else []
     tracked_host = _first(local, HOST_FIELDS) if tracked_local else None
     if tracked_local:
@@ -734,7 +749,7 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     leaked = profile_secret_fields(versioned)
     save = f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`"
     if local_leaked:  # o arquivo pessoal foi parar no índice: tirá-lo de lá devolve o tratamento de arquivo pessoal
-        name = shlex.quote(Path(local_file).name)
+        name = shlex.quote(tracked_name or Path(local_file).name)  # como está no índice
         blocked = (f"O {Path(local_file).name} está rastreado pelo Git (versionado mesmo listado no .gitignore) e guarda segredo do profile {selected!r} "
                    f"({', '.join(leaked)}), que nunca é usado. Tire-o do índice com `git -C {shlex.quote(str(Path(root).resolve()))} rm --cached -- {name}` e faça commit; "
                    f"depois disso ele volta a valer como arquivo pessoal. Como a chave foi para o Git, gere outra no n8n e salve-a com {save}, removendo-a do arquivo. "
@@ -781,8 +796,10 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
                     # Vínculo no primeiro uso (TOFU) só a um host do store pessoal. O do config do repositório (que agentes podem editar)
                     # ou do ambiente (que pode ser de outra instância) só vincula por decisão do usuário: setup com o host, credentials set
                     # --host ou project migrate --apply --include-personal-store; nunca como efeito de um comando cloud ou ferramenta MCP.
-                    repo_ref = bool(_first(merged, ("credentialRef", "credential_ref")))  # instância escolhida pelo repositório (editável por agente)
-                    if host_source == "store" or (host_source == "instance" and not repo_ref):
+                    # Instância global (compartilhada) nunca é vinculada no primeiro uso; a chave do profile só pelo host da instância que o
+                    # próprio store referencia (a escolhida pelo credentialRef do repositório, editável por agente, não conta).
+                    repo_ref = bool(_first(merged, ("credentialRef", "credential_ref")))
+                    if location[0] == "profile" and host_source == "instance" and not repo_ref:
                         binding = "pending"
                     else:
                         repo_host = _first(local, HOST_FIELDS) or _first(versioned, HOST_FIELDS)

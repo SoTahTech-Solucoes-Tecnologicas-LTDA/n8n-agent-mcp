@@ -379,7 +379,7 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     user_host = bool(options.get("host")) and not _via_mcp(options)
     # Substituir a conexão salva do profile (chave, comando, host próprio ou instância referenciada) pela do ambiente é decisão
     # do usuário no terminal: --host, --rotated-key (outra chave no mesmo host do journal) ou "sim" no assistente.
-    decided = user_host or (bool(options.get("rotated_key")) and not _via_mcp(options))
+    decided = user_host  # --rotated-key conta só para o mesmo host registrado no journal (conferido abaixo, com o host final)
     stored_command = secret_command(stored.get("api_key_command"))
     host = host or (normalize_host(str(credentials["host"])) if credentials.get("host") else None)
     key = key or credentials.get("api_key")
@@ -448,11 +448,18 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     if not host or not key:
         raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
     _explicit_connection(repo, {"host": host, "api_key": key})  # chave do ambiente prevaleceria
-    saved_connection = (_field(stored, _KEY_FIELDS) not in {None, str(key)} or stored_command or _field(stored, _REF_FIELDS) or _field(repo, _REF_FIELDS)
-                        or (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)))
-    if env_key and not decided and saved_connection:
+    rotation = bool(options.get("rotated_key")) and not _via_mcp(options) and bool(options.get("_journal_host")) \
+        and options["_journal_host"] == hashlib.sha256(json.dumps(["host", host]).encode()).hexdigest()
+    ref = _field(stored, _REF_FIELDS) or _field(repo, _REF_FIELDS)
+    instances = _connection_sources(root, profile)[2]
+    existing = [label for label, present in (
+        ("chave", _field(stored, _KEY_FIELDS) not in {None, str(key)}), ("comando de segredo", bool(stored_command)),
+        ("host próprio", bool(_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host))),
+        # Instância só conta quando ela é a conexão REST de fato: completa e sem chave própria do profile na frente dela.
+        (f"instância global {ref!r}", bool(ref and _complete(instances.get(ref)) and not (_field(stored, _KEY_FIELDS) or stored_command)))) if present]
+    if env_key and not (decided or rotation) and existing:
         # Trocar a conexão salva do profile pela do ambiente é decisão do usuário no terminal, nunca efeito do ambiente ou do MCP.
-        raise SetupError(f"O store pessoal já guarda outra conexão para este profile (chave, comando de segredo, host próprio ou instância global), e a chave do ambiente ({env_name}) "
+        raise SetupError(f"O profile já guarda outra conexão ({', '.join(existing)}), e a chave do ambiente ({env_name}) "
                          f"não a substitui sem decisão sua. Para trocar a conexão salva por esta, informe --host no terminal (ou a nova chave por --api-key-stdin); "
                          f"para usar a salva, {env_drop}; para outra conexão, use outro profile. Nenhuma requisição foi feita e nada foi gravado.")
     options["_replaced_command"] = bool(env_key and stored_command)  # aviso no pendente: a referência por comando vira chave em texto
@@ -857,6 +864,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     host, key = connection["host"], connection["api_key"]
                 else:
                     # Validada antes da rede e de gravar credenciais: chave salva só para o host do próprio registro.
+                    options["_journal_host"] = state.get("remote_host")  # --rotated-key só decide no host registrado no journal
                     host, key = _direct_connection(root, profile, options, credentials, interactive=interactive, prompt=prompt, hidden=hidden)
                 # Explicit host/key come from memory/store, never CLI output or journal.
                 args = argparse.Namespace(root=str(root), profile=profile, host=host, api_key=str(key), timeout=options.get("timeout", 15), verbose=False, allow_cloud=False)
@@ -1148,7 +1156,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if native_url:
                     from common.native_mcp import NativeMCPClient
                     NativeMCPClient(native_url, native_token)  # URL validation only; no network.
-                    if not native_token and os.environ.get("N8N_MCP_TOKEN") and not os.environ.get("N8N_MCP_URL") and not _via_mcp(options):
+                    saved_token = (_connection_sources(root, profile)[1].get("secrets") or {}).get("nativeMcpToken")
+                    if not native_token and os.environ.get("N8N_MCP_TOKEN") and not os.environ.get("N8N_MCP_URL") and not _via_mcp(options) \
+                            and (saved_token is None or saved_token == os.environ["N8N_MCP_TOKEN"]):  # nunca troca um token (ou comando) salvo
                         native_token = os.environ["N8N_MCP_TOKEN"]  # URL digitada no terminal com o token do ambiente: ficam salvos juntos
                     _step(journal_path, state, "native_credentials", "intent")
                     # O token salvo fica preso à URL do registro: URL nova sem token novo nesta execução remove o antigo (OAuth no cliente ou token depois).

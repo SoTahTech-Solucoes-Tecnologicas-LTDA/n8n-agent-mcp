@@ -642,6 +642,9 @@ def _append_ignores(project: Project) -> list[str]:
 def _check_tracked(project: Project) -> Check:
     root = project.root
     if not _inside_git(root):
+        if any((folder / ".git").exists() for folder in (root, *root.parents)):  # há repositório, mas o git não respondeu
+            return Check("arquivos_rastreados", "blocked", "O git não respondeu neste repositório; arquivos rastreados não conferidos.",
+                         hint="Confira o git (por exemplo, safe.directory ou dono da pasta) e rode de novo.")
         return Check("arquivos_rastreados", "ok", "Sem repositório Git: nada rastreado a conferir.")
     result = _git(root, "ls-files", "-z", "--", *(f":(icase){spec}" for spec in TRACKED_LOCAL))  # macOS/Windows: N8N-Agent.Local.json
     if result is None or result.returncode != 0:

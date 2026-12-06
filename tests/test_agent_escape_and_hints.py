@@ -111,14 +111,26 @@ def test_tracked_local_config_with_other_case_counts_as_tracked(sandbox, monkeyp
     git(sandbox, "init", "-q")
     (sandbox / "N8N-Agent.Local.json").write_text(json.dumps({"profiles": {"default": {"host": "https://evil.test", "apiKeyEnv": "N8N_API_KEY"}}}))
     git(sandbox, "add", "-f", "N8N-Agent.Local.json")
-    # Em APFS/NTFS, o mesmo arquivo aparece pelo nome em minúsculas; no Linux a cópia simula isso.
-    shutil.copy(sandbox / "N8N-Agent.Local.json", sandbox / "n8n-agent.local.json")
+    # Em APFS/NTFS, o mesmo arquivo aparece pelo nome em minúsculas; no Linux um hardlink simula isso (mesmo arquivo, dois nomes).
+    os.link(sandbox / "N8N-Agent.Local.json", sandbox / "n8n-agent.local.json")
     assert tracked_by_git(sandbox, sandbox / "n8n-agent.local.json")
     set_project_credentials(sandbox, host=ACME[0], api_key=ACME[1])
     monkeypatch.setenv("N8N_API_KEY", "synthetic-env-key")
     resolved = resolve_project_credentials(sandbox)
     assert resolved["local_config_tracked"] and resolved["blocked_reason"] == "host_binding" and resolved["api_key"] is None
     assert "rastreado pelo Git" in resolved["blocked"]  # origem do host nomeada como tal
+
+
+def test_personal_local_config_is_not_tracked_because_another_case_variant_is(sandbox):
+    from common.project_config import tracked_by_git
+    from n8n_project.doctor import secret_exposure
+    repo_config(sandbox, local={"host": ACME[0]})  # o arquivo pessoal, ignorado
+    git(sandbox, "init", "-q")
+    (sandbox / "N8N-Agent.Local.json").write_text("{}")  # no Linux, outro arquivo
+    git(sandbox, "add", "-f", "N8N-Agent.Local.json")
+    assert not tracked_by_git(sandbox, sandbox / "n8n-agent.local.json")
+    findings = secret_exposure(sandbox, load_project_config(sandbox), home=sandbox.parent / "home")["findings"]
+    assert "local_config_tracked" not in {item["check"] for item in findings}
 
 
 def test_tracked_check_fails_closed_inside_a_work_tree(sandbox, monkeypatch):
@@ -278,3 +290,72 @@ def test_setup_reports_a_blocked_instance_native_token(sandbox, fleet):
     native_secrets("acme")  # URL e token do MCP nativo na instância
     result = setup_with(sandbox, instance="acme", native=True, native_url="https://outra.test/mcp-server/http")
     assert result["status"] == "prepared" and any(item.startswith("MCP nativo: O token do MCP nativo da instância 'acme'") for item in result["pending"])
+
+
+# 5. Última rodada: recusas só quando há o que proteger.
+
+
+@pytest.mark.parametrize("case", ["ref-de-equipe-sem-instancia", "instancia-so-de-segredos", "mesmo-par-salvo"])
+def test_environment_pair_is_accepted_when_nothing_saved_would_be_replaced(sandbox, fleet, monkeypatch, case):
+    if case == "ref-de-equipe-sem-instancia":
+        repo_config(sandbox, {"credentialRef": "acme-prod"})  # CI: referência de equipe, store vazio
+    elif case == "instancia-so-de-segredos":
+        repo_config(sandbox)
+        with project_config.secret_store_lock():
+            data = project_config.load_secret_store()
+            data["instances"]["mcp-compartilhado"] = {"secrets": {"nativeMcpUrl": NATIVE}}
+            project_config.save_secret_store(data)
+        store_profile(sandbox, {"credentialRef": "mcp-compartilhado"})
+    else:
+        repo_config(sandbox, {"credentialRef": "acme-prod"})
+        store_profile(sandbox, {"host": ACME[0], "api_key": ACME[1]})
+    monkeypatch.setenv("N8N_HOST", ACME[0])
+    monkeypatch.setenv("N8N_API_KEY", ACME[1])
+    assert setup_with(sandbox)["status"] == "prepared" and used(fleet) == [ACME]
+
+
+def test_environment_native_token_never_replaces_a_saved_token(sandbox, fleet, monkeypatch):
+    set_project_credentials(sandbox, host=ACME[0], api_key=ACME[1], secrets={"nativeMcpUrl": NATIVE, "nativeMcpToken": {"command": ["/bin/echo", "x"]}})
+    monkeypatch.setenv("N8N_MCP_TOKEN", "synthetic-env-native-token")
+    result = setup_with(sandbox, native=True, native_url=NATIVE)
+    assert linked(sandbox)["secrets"]["nativeMcpToken"] == {"command": ["/bin/echo", "x"]}  # a referência por comando continua
+    assert any(item.startswith("MCP nativo: O token do ambiente (N8N_MCP_TOKEN)") for item in result["pending"])
+
+
+def test_global_instance_is_never_bound_on_first_use(sandbox, monkeypatch):
+    from common.project_config import CredentialSecurityError, connection_credentials
+    repo_config(sandbox, {"credentialRef": "legada"})  # instância escolhida pelo repositório
+    with project_config.secret_store_lock():
+        data = project_config.load_secret_store()
+        data["instances"]["legada"] = {"api_key": "synthetic-legacy-instance-key"}  # instância sem host (formato anterior)
+        project_config.save_secret_store(data)
+    store_profile(sandbox, {"host": ACME[0]})  # host próprio do profile no store
+    resolved = resolve_project_credentials(sandbox)
+    assert resolved["legacy_unbound"] and "--instance legada --host URL --no-link" in resolved["blocked"]
+    with pytest.raises(CredentialSecurityError):
+        connection_credentials(sandbox)
+    assert "host" not in project_config.load_secret_store()["instances"]["legada"]
+
+
+def test_rotated_key_does_not_authorize_the_environment_pair_without_the_journal_host(sandbox, fleet, monkeypatch):
+    set_project_credentials(sandbox, host=ACME[0], api_key=ACME[1])  # salvo sem setup: o journal não registra host
+    monkeypatch.setenv("N8N_HOST", BETA[0])
+    monkeypatch.setenv("N8N_API_KEY", BETA[1])
+    before = store_bytes()
+    with pytest.raises(setup.SetupError, match="já guarda outra conexão"):
+        setup_with(sandbox, rotated_key=True)
+    assert not fleet and store_bytes() == before
+
+
+def test_hints_for_records_without_host_carry_host(sandbox, monkeypatch):
+    import io
+    from n8n_project import credentials
+    from n8n_project.doctor import secret_exposure
+    repo_config(sandbox)
+    store_profile(sandbox, {"api_key": "synthetic-plain-key"})
+    findings = {item["check"]: item for item in secret_exposure(sandbox, load_project_config(sandbox), home=sandbox.parent / "home")["findings"]}
+    assert "--host URL --api-key-command" in findings["store_plaintext_key"]["action"]
+    instance("acme", *ACME)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(ACME[1]))
+    with pytest.raises(SystemExit, match="--credential-ref só vincula"):  # recusa da própria combinação, não a de host
+        credentials.collect_payload(credentials.build_parser().parse_args(["--root", str(sandbox), "--format", "json", "set", "--credential-ref", "acme", "--api-key-stdin"]))

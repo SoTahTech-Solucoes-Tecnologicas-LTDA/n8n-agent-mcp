@@ -123,7 +123,7 @@ def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("--no-link só vale com --instance NOME: atualiza a instância global sem vincular nem alterar o profile deste repositório.")
     if args.no_link and not (args.host or api_key or command or secrets):
         raise SystemExit("--no-link altera só a instância: informe --host, --api-key-stdin/--api-key-command, --secret ou --native-token-command.")
-    if (api_key or command) and not args.host:
+    if (api_key or command) and not args.host and not (args.credential_ref and not args.instance):  # essa combinação tem recusa própria abaixo
         # A chave fica presa ao host do mesmo registro, e o host do config do repositório não a vincula sozinho: sem --host aqui
         # (e sem host já salvo no registro), o registro nasceria inutilizável.
         try:
