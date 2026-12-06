@@ -43,7 +43,7 @@ from common.workflow_model import update_workflow_dto, publication_status
 from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
-from n8n_cloud.remote_sync import connection_host
+from n8n_cloud.remote_sync import connection_host, tree_layout_enabled
 from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
 
 
@@ -59,9 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, path: Path, identity: str, host: str) -> str:
+def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, path: Path, identity: str, host: str,
+                       tracked: str | None = None) -> str:
     """Próximo passo acionável para push sem base desta conexão (sem identidades, hosts ou segredos)."""
     profile = shlex.quote(str(state.get("profile") or "default"))
+    wid = shlex.quote(workflow_id)
     namespaces = state.get("tree_namespaces") if isinstance(state.get("tree_namespaces"), dict) else {}
     for namespace in namespaces.values():
         managed = (namespace.get("workflows") or {}).get(workflow_id) if isinstance(namespace, dict) else None
@@ -71,13 +73,27 @@ def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, 
                 return "Arquivo de namespace remote_tree de outro host (outra conexão): use o profile e a conexão daquele host; bases não atravessam hosts."
             return (f"Arquivo de namespace remote_tree ligado a outra identidade da conexão (chave girada ou pasta movida): "
                     f"rode `n8n-agent cloud sync rebind --profile {profile}` e, após revisar o plano, repita com --write.")
+    if not record and tracked:
+        try:
+            relative = shlex.quote(path.resolve().relative_to(root.resolve()).as_posix())
+        except ValueError:
+            relative = shlex.quote(str(path))
+        compare = (f"compare com `n8n-agent local diff {relative} --against {shlex.quote(tracked)}` e leve as mudanças ao arquivo rastreado"
+                   if (root / tracked).is_file() else f"se este arquivo é aquele, renomeado ou movido, volte-o para {tracked} e repita o push")
+        adopt = "" if tree_layout_enabled(root) else (f" Para adotar este arquivo, descartando as edições dele, rode "
+                                                      f"`n8n-agent cloud pull {wid} --path {relative} --profile {profile}`.")
+        return (f"O estado deste profile rastreia o workflow em outro arquivo ({tracked}); a base é daquele caminho e este arquivo "
+                f"(cópia antiga ou paralela?) não a usa: {compare}.{adopt}")
     if not record:
         return "Sem base registrada para este arquivo nesta conexão: faça pull explícito (`cloud pull <id> --path <arquivo>`) ou use --force após revisar."
     if record.get("connection_identity") in (None, "", identity):
         return (f"Base de versão anterior ou incompleta (sem identidade da conexão ou hashes): rode `n8n-agent cloud sync rebaseline "
-                f"--profile {profile}` e, após revisar o plano, repita com --write; arquivo editado localmente fica em needs_review.")
+                f"--profile {profile} --id {wid}` e, após revisar o plano, repita com --write; o rebaseline não altera arquivos e só "
+                "registra base comprovada.")
+    if (record.get("host") or None) not in (None, host):
+        return "Base registrada para outro host (outra conexão): use o profile e a conexão daquele host; bases não atravessam hosts."
     return (f"Base registrada por outra identidade da conexão (chave girada ou pasta movida?): confirme e rode "
-            f"`n8n-agent cloud sync rebaseline --profile {profile} --adopt-other-identity`; para outra instância, faça pull nesta conexão.")
+            f"`n8n-agent cloud sync rebaseline --profile {profile} --id {wid} --adopt-other-identity`; para outra instância, faça pull nesta conexão.")
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
@@ -104,17 +120,24 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     remote = client.get(f"/workflows/{workflow_id}")
     validate_selected_detail(remote, selection)
     state = load_state(root, profile)
-    record = (state.get("workflows") or {}).get(str(workflow_id), {})
-    if not (isinstance(record.get("file"), str) and (root / record["file"]).resolve() == path.resolve()):
-        # O registro legado é o último sync/push do ID no profile e pode ser de outro arquivo (outro projeto em
-        # remote_tree); a base de divergência é a do namespace que gerencia exatamente o arquivo enviado.
-        record = _tree_record_for_file(root, state, str(workflow_id), path, identity) or record
+    legacy = (state.get("workflows") or {}).get(str(workflow_id))
+    tracked = legacy["file"] if isinstance(legacy, dict) and isinstance(legacy.get("file"), str) and legacy["file"] else None
+    if tracked and (root / tracked).resolve() == path.resolve():
+        record = legacy
+    else:
+        # A base é a do arquivo enviado: o registro legado de outro arquivo (cópia antiga ou paralela, ou o último sync do
+        # ID em outro projeto de remote_tree) nunca serve; vale só o namespace que gerencia exatamente este arquivo.
+        record = _tree_record_for_file(root, state, str(workflow_id), path, identity) or {}
+    host = connection_host(client)
     if not getattr(args, "force", False):
         if not record.get("remote_hash") or record.get("connection_identity") != identity:
             return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation,
-                    "next_step": _missing_base_step(root, state, record, str(workflow_id), path, identity, connection_host(client))}
+                    "next_step": _missing_base_step(root, state, record, str(workflow_id), path, identity, host,
+                                                    tracked=None if record is legacy else tracked)}
         if any(field in data for field in record.get("ignored_operational_fields", [])):
-            return {"file": path, "pushed": False, "blocked": True, "reason": "operational_field_requires_explicit_sync_base", "validation": validation}
+            return {"file": path, "pushed": False, "blocked": True, "reason": "operational_field_requires_explicit_sync_base", "validation": validation,
+                    "next_step": "O arquivo traz pinData/staticData, que a base desta conexão não inclui (snapshot de execução, possivelmente "
+                                 "defasado): remova esses campos do arquivo e repita o push; o remoto mantém os dele."}
         if record["remote_hash"] != sync_content_hash(remote, record.get("ignored_operational_fields")):
             return {"file": path, "pushed": False, "blocked": True, "reason": "remote_diverged", "validation": validation,
                     "publication": publication_status(remote)}
@@ -139,7 +162,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
                               name=response.get("name") or data.get("name"), file=path,
                               remote_updated_at=response.get("updatedAt"), remote_hash=sync_content_hash(response, ignored_fields),
                               ignored_operational_fields=ignored_fields, remote_project_id=record.get("remote_project_id"),
-                              local_hash=sync_content_hash(data), connection_identity=identity)
+                              local_hash=sync_content_hash(data), connection_identity=identity, host=host)
     result = {"file": path, "workflow": {"id": workflow_id, "name": data.get("name")},
               "pushed": save_state == "saved", "draft_state": save_state, "activated": False,
               "partial": bool(mutation_error and save_state == "saved"), "validation": validation,

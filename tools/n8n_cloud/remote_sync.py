@@ -302,6 +302,17 @@ def sync_remote_tree(root: Path, client: Any, *, write: bool = False, **kwargs: 
     return report
 
 
+def _parallel_tree(namespaces: dict[str, Any], target: str, sources: list[str]) -> ValueError:
+    """Árvore paralela de versão anterior: o namespace atual já gerencia o projeto; só a revisão manual decide."""
+    current = namespaces[target]["workflows"]
+    pairs = [f"{wid}: {record.get('file')} × {current[wid].get('file')}" for source in sources
+             for wid, record in (namespaces[source].get("workflows") or {}).items()
+             if isinstance(record, dict) and isinstance(current.get(wid), dict)]
+    return ValueError("O namespace da conexão atual já tem registros (árvore paralela de versão anterior); rebind ambíguo recusado. "
+                      "Mantenha a árvore da conexão atual, compare os arquivos duplicados e remova manualmente as cópias órfãs e o "
+                      "namespace órfão do estado" + (f" ({'; '.join(pairs[:10])})" if pairs else "") + ". Nada foi alterado.")
+
+
 def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, selectors: dict[str, Any] | None = None,
                      from_namespace: str | None = None, write: bool = False, max_results: int = 10) -> dict[str, Any]:
     """Liga explicitamente um namespace órfão à identidade atual, mantendo caminhos e bases; só lê o remoto."""
@@ -333,6 +344,8 @@ def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, sel
         candidates = _rebind_candidates(state, profile=profile, project=project, identity=identity, host=host, visible=visible)
         if not candidates:
             return {**report, "status": "nothing_to_rebind", "from_namespace": None}
+        if isinstance(namespaces.get(target), dict) and namespaces[target].get("workflows"):
+            raise _parallel_tree(namespaces, target, [c["namespace"] for c in candidates])  # --from-namespace também seria recusado
         if len(candidates) > 1 or not candidates[0]["host_verified"]:
             raise ValueError("Origem do rebind não comprovada (namespace sem host salvo, de versão anterior, ou mais de um "
                              "candidato): confirme que é a mesma instância e informe --from-namespace com uma destas chaves: "
@@ -344,8 +357,7 @@ def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, sel
         raise ValueError("Namespace sem host salvo e nenhum workflow gerenciado visível nesta conexão; o mesmo projeto não "
                          "foi comprovado. Nada foi alterado.")
     if isinstance(namespaces.get(target), dict) and namespaces[target].get("workflows"):
-        raise ValueError("O namespace da conexão atual já tem registros (árvore paralela de versão anterior?); rebind ambíguo "
-                         "recusado. Revise os arquivos duplicados e o estado manualmente. Nada foi alterado.")
+        raise _parallel_tree(namespaces, target, [from_namespace])
     previous_identity = source.get("connection_identity")
     if not previous_identity and source.get("path_prefix") is None:
         raise ValueError("Namespace sem identidade nem prefixo salvos; os caminhos não podem ser mantidos. Nada foi alterado.")
@@ -354,10 +366,14 @@ def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, sel
     # Registros legados correspondentes: espelho exato (mesmo arquivo e identidade anterior) do registro do namespace.
     mirrors = [wid for wid, record in managed.items() if isinstance(record, dict) and isinstance(legacy.get(wid), dict)
                and legacy[wid].get("file") == record.get("file") and legacy[wid].get("connection_identity") == previous_identity]
+    # Push confirmado depois da troca (sem namespace da identidade atual, só o registro legado avança): o legado do mesmo
+    # arquivo já tem a identidade atual, logo a base mais nova; o namespace a adota, senão o sync acusa local_modified falso.
+    advanced = [wid for wid, record in managed.items() if isinstance(record, dict) and isinstance(legacy.get(wid), dict)
+                and legacy[wid].get("file") == record.get("file") and legacy[wid].get("connection_identity") == identity]
     missing = sorted(set(managed) - visible)
     report.update(status="planned", from_namespace=from_namespace, host_verified=host_verified, managed=len(managed),
                   visible=len(managed) - len(missing), missing=missing[:max_results], missing_total=len(missing),
-                  legacy_records=len(mirrors), path_prefix=prefix)
+                  legacy_records=len(mirrors), advanced_bases=len(advanced), path_prefix=prefix)
     if missing:
         report["diagnostic"] = "Workflows gerenciados não visíveis nesta conexão/seleção mantêm registros e arquivos (out_of_scope no sync)."
     if not write:
@@ -369,6 +385,9 @@ def rebind_namespace(root: Path, client: Any, *, profile: str | None = None, sel
             record["connection_identity"] = identity
     for wid in mirrors:
         legacy[wid]["connection_identity"] = identity
+    for wid in advanced:  # como no push com namespace atual: o namespace avança e o legado volta a espelhá-lo
+        rebound["workflows"][wid].update({key: copy.deepcopy(value) for key, value in legacy[wid].items() if key != "remote_project_id"})
+        legacy[wid] = copy.deepcopy(rebound["workflows"][wid])
     del namespaces[from_namespace]
     namespaces[target] = rebound
     save_state(root, state, profile)

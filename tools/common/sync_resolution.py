@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from common.project_config import active_profile, load_project_config
-from common.sync_state import load_state, state_dir
+from common.sync_state import load_state, state_dir, superseded_legacy_state
 
 
 def _records(state: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], tuple[tuple[Any, Any], ...]]]:
@@ -38,6 +38,8 @@ def _ownership(root: Path) -> dict[Path, list[tuple[Any, Any]]]:
             raise ValueError("Local sync ownership could not be verified; use --against explicitly.") from None
         if not isinstance(state, dict):
             raise ValueError("Local sync ownership could not be verified; use --against explicitly.")
+        if superseded_legacy_state(path, state):
+            continue  # nome legado de um profile que já tem o estado atual: load_state também o ignora
         for _, record, constraints in _records(state):
             owners.setdefault((root / record["file"]).resolve(), []).extend(constraints)
     return owners

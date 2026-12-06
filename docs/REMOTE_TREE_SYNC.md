@@ -69,9 +69,11 @@ remotos nem apaga arquivos por ausência no catálogo.
 Nomes de pastas e workflows viram slugs com sufixo digest de seus IDs. A raiz do
 namespace inclui profile exato e conexão/projeto; hosts diferentes, projetos
 homônimos e profiles que diferem só em caixa não compartilham arquivos. O digest
-previne colisões de slug e de caixa e evita nomes reservados de filesystem. Chave
-nova ou pasta do repositório movida, no mesmo host, nunca gera árvore paralela:
-o sync bloqueia com `rebind_required` (veja abaixo).
+previne colisões de slug e de caixa e evita nomes reservados de filesystem. Com o
+host salvo no namespace, chave nova ou pasta do repositório movida no mesmo host
+não gera árvore paralela: o sync bloqueia com `rebind_required` (veja abaixo).
+Namespace sem host salvo, gravado por versão anterior, tem o limite descrito no
+rebind.
 PathRules mantêm precedência, sempre relativas **dentro** desse namespace e sem
 atravessar a raiz. Colisão com arquivo alheio, ancestral ausente, ciclo ou edição
 local bloqueia a aplicação do conjunto antes da escrita. `--force` em sync permite
@@ -157,19 +159,31 @@ gerenciados que sumiram da seleção (`missing`; registros e arquivos ficam reti
 como `out_of_scope` no sync) e troca a chave do namespace para a identidade atual.
 Ele atualiza `connection_identity` no namespace e nos registros legados que o
 espelham (mesmo arquivo e identidade anterior). Caminhos, hashes e pastas são
-mantidos, e nenhum arquivo de workflow é gravado. O sync seguinte sai `unchanged` e
-o push volta a funcionar com a base existente.
+mantidos, e nenhum arquivo de workflow é gravado. Se um `push --force` confirmado
+depois da troca já gravou, no registro legado do mesmo arquivo, a base da
+identidade atual, o namespace adota essa base mais nova (`advanced_bases` no plano)
+em vez de manter os hashes de antes do push. O sync seguinte sai `unchanged` e o
+push volta a funcionar com a base existente.
 
 O rebind recusa, sem alterar nada:
 
 - namespace de outro host ou de outro projeto;
 - namespace da identidade atual que já tem registros (árvore paralela de versão
-  anterior), por ser ambíguo; revise os arquivos duplicados manualmente;
+  anterior), por ser ambíguo, mesmo sem `--from-namespace`. O erro lista os pares
+  de arquivos duplicados e o rebaseline mostra os órfãos como `parallel_tree`:
+  mantenha a árvore da conexão atual e remova manualmente as cópias órfãs e o
+  namespace órfão do estado;
 - namespace sem host salvo (gravado por versão anterior) sem `--from-namespace
   CHAVE` explícito. Nesse caso, a conexão atual precisa ver ao menos um workflow
-  gerenciado. Um namespace assim, sem nenhum workflow visível, também não bloqueia
-  o sync, porque nada seria duplicado;
+  gerenciado;
 - mais de um candidato; escolha com `--from-namespace`.
+
+Limite conhecido do namespace sem host salvo: ele só bloqueia o sync quando algum
+workflow que ele gerencia aparece na seleção do sync. Um sync restrito a outra pasta
+(`--remote-folder-id`, `--archived only`) ou com esses workflows arquivados grava o
+namespace da identidade atual; quando eles voltam à seleção, o sync seguinte os cria
+de novo sob o prefixo atual. Depois de girar a chave ou mover a pasta, rode o
+rebind com `--from-namespace` antes de qualquer sync parcial.
 
 Mudança de URL da instância (outro domínio, http→https) conta como outro host: o
 sync cria namespace próprio e o rebind não atravessa hosts. Para manter árvores
@@ -179,9 +193,9 @@ IDs (banco clonado), use outro profile.
 ## Bases de versões anteriores: rebaseline
 
 Registros gravados por versões anteriores (sem `connection_identity`, ou com hashes
-de outra canonicalização) bloqueiam todo push (`missing_sync_base_for_connection`).
-Antes, só um pull destravava o push, e o pull sobrescreve edições locais. O
-rebaseline registra a base sem tocar nos arquivos:
+de outra canonicalização) bloqueiam todo push (`missing_sync_base_for_connection`,
+com `next_step` que já traz `--id`). O rebaseline registra a base sem tocar nos
+arquivos e sem pull:
 
 ```bash
 n8n-agent cloud sync rebaseline --profile default            # plano
@@ -189,27 +203,58 @@ n8n-agent cloud sync rebaseline --profile default --write    # registra as bases
 n8n-agent cloud sync rebaseline --profile default --id <id>  # um workflow rastreado
 ```
 
-Para cada workflow rastreado no estado do profile (layout legado e remote_tree), o
-rebaseline lê o remoto só com GET e compara o arquivo local com o export que o
-código atual gravaria, na mesma canonicalização do hash de sync. No layout legado,
-`pinData`/`staticData` só entram na comparação quando o arquivo os mantém, como em
-`pull --include-operational-data`. Se forem iguais, `--write` grava
-`connection_identity`, `remote_hash`, `local_hash`, `ignored_operational_fields` e
-`remote_updatedAt`, numa única escrita atômica do estado. Se forem diferentes, o
-workflow aparece como `needs_review` e nada muda; `reason` distingue
-`content_differs` de `operational_data_differs` (snapshot operacional antigo no
-arquivo). Nunca há mutação remota nem escrita de arquivo de workflow.
+O rebaseline processa só workflows já rastreados no estado do profile (layout
+legado e remote_tree) e não depende do cloudScope: manifest vazio (o padrão do
+`project init` antigo), parcial ou mode=all não bloqueiam nem filtram o lote, e
+`--allow-all-scope` é aceito sem efeito. A seleção remota do profile continua
+valendo: em lote, `out_of_selection` não é lido; com `--id`, vale a guarda do pull
+unitário. O remoto é lido só com GET, e o `next_step` do plano repete os seletores
+usados (`--id`, `--remote-*`, `--adopt-other-identity`), para o `--write` gravar
+exatamente o que foi revisado.
 
-As guardas são as do pull. Em lote, valem cloudScope não vazio, `--allow-all-scope`
-para mode=all e a seleção remota do profile (`out_of_scope` e `out_of_selection`
-não são lidos). Com `--id`, vale a guarda de seleção do pull unitário. Bases já
-válidas não são reapresentadas. Namespace órfão aparece como `rebind_required`.
-Registro legado de outra identidade (`other_identity`) só entra com
-`--adopt-other-identity`, depois de confirmar que a chave foi girada ou a pasta
-movida, e ainda exige arquivo igual ao remoto. `needs_review` produz exit code 1
-e `next_steps` com o comando de revisão (`cloud diff --against`), além de
-`push --force` (mantém a edição local) ou `pull --path` (descarta). Depois do
-rebaseline, trocar para remote_tree adota e move os arquivos legados sem duplicar.
+O conteúdo editável do arquivo é comparado com o export que o código atual
+gravaria, na canonicalização do hash de sync. `pinData`/`staticData` (snapshot de
+execução) nunca entram na base, nem quando o arquivo os mantém: a base os registra
+em `ignored_operational_fields`, e mudanças de runtime não viram `remote_diverged`.
+O arquivo que ainda os guarda aparece com `operational_fields`; remova esses campos
+antes do push (o push bloqueia com `operational_field_requires_explicit_sync_base`
+e diz isso). Reenviar o snapshot antigo reverteria o estado de execução dos triggers.
+
+Quando o arquivo difere do export, a base anterior (no hash atual ou no da versão
+anterior, 227cd92) comprova qual lado mudou:
+
+- só o arquivo (o remoto bate com a base anterior): a base passa a ser o remoto
+  atual, com `local_edit`; a edição segue pendente e o push normal a envia,
+  bloqueando com `remote_diverged` se o remoto mudar antes;
+- só o remoto (arquivo intocado desde o último pull/push, layout legado): a base
+  passa a ser o remoto daquele sync, que o próprio arquivo reproduz, com
+  `remote_changed`; `cloud pull <id>` atualiza o arquivo no lugar;
+- os dois, ou sem prova: `needs_review` (`content_differs`) e nada muda. Compare
+  com `cloud diff <id> --against <arquivo>`; para manter a edição com proteção,
+  guarde-a (o arquivo é versionado no Git), rode `cloud pull <id> --path <arquivo>`,
+  reaplique a edição e faça push normal. O rebaseline não recomenda `push --force`.
+
+Bases já válidas não são reapresentadas. Registro de outra identidade
+(`other_identity`) só entra com `--adopt-other-identity`, depois de confirmar que a
+chave foi girada ou a pasta movida, com as mesmas regras: edição local pendente
+mantém a proteção quando o remoto ainda bate com a base registrada. Registro com
+outro host salvo (`other_host`) nunca é adotado. Namespace órfão aparece como
+`rebind_required`, ou como `parallel_tree` quando o namespace da conexão atual já
+gerencia o mesmo projeto. `needs_review` produz exit code 1.
+
+No layout legado, `cloud pull <id>` (e `pull --scope`) sem `--path` de um workflow
+rastreado cuja base não tem a identidade atual (versão anterior, chave girada ou
+pasta movida) é recusado sem gravar nada, com o comando de rebaseline; antes ele
+gravava uma cópia paralela `nome--<hash>.json` e deixava o arquivo rastreado para
+trás. Registro com outro host salvo segue com caminho próprio por conexão. Com
+`--path`, o pull sobrescreve o arquivo indicado e descarta edições locais.
+
+Depois do rebaseline, `cloud status`/`cloud diff` ignoram o arquivo de estado com
+nome da versão anterior (sem digest do profile) quando o atual já existe, como o
+próprio estado faz. Trocar para remote_tree adota e move sem duplicar só os
+arquivos com base desta conexão: resolva antes os `needs_review` (viram `create`
+na árvore, com o arquivo legado fora dela) e envie as edições `local_edit`
+pendentes (o sync as protege como `local_modified`).
 
 ## Limites de comprovação
 

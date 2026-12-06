@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import sys
 
 import pytest
@@ -121,7 +122,8 @@ def test_main_era_bases_are_rebaselined_without_pull_and_push_keeps_local_edit(l
     assert {wid: entry["action"] for wid, entry in by_id(applied).items()} == {"w1": "rebased", "w2": "rebased"}
     identity = _identity(server, "default", root)
     records = load_state(root, "default")["workflows"]
-    for workflow_id, name, ignored in (("w1", "demo", []), ("w2", "root", [])):
+    # Fase 3: pinData/staticData do arquivo da main ficam fora da base (antes: ignored=[] e remote_hash cobrindo o runtime).
+    for workflow_id, name, ignored in (("w1", "demo", OPERATIONAL), ("w2", "root", [])):
         local = json.loads((root / "n8n-workflows" / f"{name}.json").read_text())
         record = records[workflow_id]
         assert (record["connection_identity"], record["ignored_operational_fields"]) == (identity, ignored)
@@ -132,22 +134,27 @@ def test_main_era_bases_are_rebaselined_without_pull_and_push_keeps_local_edit(l
     assert rebaseline(root)["actions"] == []  # bases já válidas não são reapresentadas
 
     edit_local(demo, set_parameter(kept_local_edit=True))
+    assert push_file(root, demo, "--id", "w1")["reason"] == "operational_field_requires_explicit_sync_base"  # snapshot antigo
+    edit_local(demo, lambda data: [data.pop(field) for field in OPERATIONAL])  # como indica o next_step
     pushed = push_file(root, demo, "--id", "w1")
     assert (pushed["pushed"], pushed["draft_state"]) == (True, "saved")
     assert server.workflows["w1"]["nodes"][0]["parameters"] == {"kept_local_edit": True}
     assert json.loads(demo.read_text())["nodes"][0]["parameters"] == {"kept_local_edit": True}
+    assert server.workflows["w1"]["staticData"] == {"counter": 1}  # runtime remoto preservado
 
 
 def test_locally_edited_main_era_file_needs_review_and_nothing_changes(legacy):
     root, server = legacy
     demo = root / "n8n-workflows" / "demo.json"
     edit_local(demo, set_parameter(pending_edit=True))
+    server.workflows["w1"]["name"] = "Demo (UI)"  # fase 3: só o lado local mudado tem base comprovada; aqui os dois mudaram
     files_before, original = tree(root), load_state(root, "default")["workflows"]["w1"]
     report = rebaseline(root, "--write")
     entries = by_id(report)
     assert (entries["w1"]["action"], entries["w1"]["reason"]) == ("needs_review", "content_differs")
     assert entries["w2"]["action"] == "rebased" and report["needs_review"] == 1 and report["written"] == 1
-    assert any("--against" in step for step in report["next_steps"]) and any("--force" in step for step in report["next_steps"])
+    assert any("--against" in step for step in report["next_steps"])
+    assert not any(re.search(r"cloud push[^`]*--force", step) for step in report["next_steps"])  # fase 3: nunca recomenda --force
     assert load_state(root, "default")["workflows"]["w1"] == original and tree(root) == files_before
     blocked = push_file(root, demo, "--id", "w1")
     assert (blocked["pushed"], blocked["reason"]) == (False, "missing_sync_base_for_connection")
@@ -159,7 +166,8 @@ def test_stale_operational_snapshot_is_flagged_and_removing_it_allows_rebaseline
     demo = root / "n8n-workflows" / "demo.json"
     server.workflows["w1"]["staticData"]["counter"] = 2  # runtime avançou depois do pull antigo
     report = rebaseline(root)
-    assert (by_id(report)["w1"]["action"], by_id(report)["w1"]["reason"]) == ("needs_review", "operational_data_differs")
+    # Fase 3: o snapshot fica fora da base (antes: needs_review/operational_data_differs); o arquivo é sinalizado.
+    assert (by_id(report)["w1"]["action"], by_id(report)["w1"]["operational_fields"]) == ("rebaseline", OPERATIONAL)
     assert any("pinData" in step for step in report["next_steps"])
     edit_local(demo, lambda data: [data.pop(field) for field in OPERATIONAL])  # o pull atual não exporta esses campos
     applied = rebaseline(root, "--write")
@@ -170,7 +178,7 @@ def test_stale_operational_snapshot_is_flagged_and_removing_it_allows_rebaseline
     assert server.workflows["w1"]["staticData"] == {"counter": 2}  # snapshot remoto preservado
 
 
-def test_rebaseline_respects_scope_and_remote_selection_guards(legacy):
+def test_rebaseline_ignores_cloud_scope_but_respects_remote_selection_guards(legacy):
     root, server = legacy
     config_path = root / "n8n-agent.json"
     config = json.loads(config_path.read_text())
@@ -179,17 +187,12 @@ def test_rebaseline_respects_scope_and_remote_selection_guards(legacy):
         config.update(changes)
         config_path.write_text(json.dumps(config))
 
-    configure(cloudScope={"mode": "manifest"})
-    with pytest.raises(Exception, match="cloudScope vazio"):
-        rebaseline(root)
-    configure(cloudScope={"mode": "all"})
-    with pytest.raises(Exception, match="mode=all"):
-        rebaseline(root)
-    assert {e["action"] for e in rebaseline(root, "--allow-all-scope")["actions"]} == {"rebaseline"}
-    configure(cloudScope={"mode": "manifest", "workflowIds": ["w2"]})
-    report = rebaseline(root, "--write")
-    assert {wid: entry["action"] for wid, entry in by_id(report).items()} == {"w1": "out_of_scope", "w2": "rebased"}
-    assert "connection_identity" not in load_state(root, "default")["workflows"]["w1"]
+    # Fase 3: só registros já rastreados, sem exportar nem gravar no remoto; cloudScope vazio, mode=all ou parcial não
+    # bloqueia nem filtra o lote (antes: 'cloudScope vazio', exigência de --allow-all-scope e out_of_scope).
+    for scope in ({"mode": "manifest"}, {"mode": "all"}, {"mode": "manifest", "workflowIds": ["w2"]}):
+        configure(cloudScope=scope)
+        assert {wid: entry["action"] for wid, entry in by_id(rebaseline(root)).items()} == {"w1": "rebaseline", "w2": "rebaseline"}
+    assert {e["action"] for e in rebaseline(root, "--allow-all-scope")["actions"]} == {"rebaseline"}  # aceita, sem efeito
     # Seleção remota do profile (projeto p2 não contém w1): nem lote nem --id leem fora dela.
     configure(cloudScope={"mode": "manifest", "workflowIds": ["w1"]}, profiles={"default": {"remote": {"projectId": "p2"}}})
     server.calls.clear()
@@ -200,6 +203,7 @@ def test_rebaseline_respects_scope_and_remote_selection_guards(legacy):
     configure(profiles={"default": {}})
     unitary = rebaseline(root, "--id", "w1", "--write")  # unitário: guarda do pull por ID, sem cloudScope
     assert {wid: entry["action"] for wid, entry in by_id(unitary).items()} == {"w1": "rebased"}
+    assert "connection_identity" not in load_state(root, "default")["workflows"]["w2"]  # só o ID pedido
     with pytest.raises(ValueError, match="não rastreado"):
         rebaseline(root, "--id", "w3")
     assert not mutations(server)
@@ -266,6 +270,7 @@ def test_tree_records_without_base_are_rebaselined_and_orphans_need_rebind(root,
 def test_cli_routes_rebaseline_and_signals_review_without_echoing_secrets(legacy, monkeypatch, capsys):
     root, server = legacy
     edit_local(root / "n8n-workflows" / "demo.json", set_parameter(pending_edit=True))
+    server.workflows["w1"]["name"] = "Demo (UI)"  # fase 3: edição só local com remoto inalterado não é mais needs_review
     monkeypatch.setattr(sys, "argv", ["n8n-agent", "cloud", "sync", "rebaseline", "--root", str(root),
                                       "--profile", "default", "--format", "json"])
     with pytest.raises(SystemExit) as exited:

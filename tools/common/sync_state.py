@@ -13,20 +13,30 @@ def state_dir(root: Path) -> Path:
     return (root.resolve() / ".n8n-agent" / "state").resolve()
 
 
+def _state_names(profile: str) -> tuple[str, str]:
+    """(nome legado, sem digest, da 227cd92; nome atual, com digest do profile) do arquivo de estado."""
+    safe = "".join(char.lower() if char.isalnum() else "-" for char in profile).strip("-") or "default"
+    return f"{safe}.json", f"{safe}-{hashlib.sha256(profile.encode()).hexdigest()[:12]}.json"
+
+
 def state_path(root: Path, profile: str | None = None) -> Path:
-    config = load_project_config(root)
-    selected = active_profile(config, profile)
-    safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
-    digest = hashlib.sha256(selected.encode()).hexdigest()[:12]
-    return state_dir(root) / f"{safe}-{digest}.json"
+    return state_dir(root) / _state_names(active_profile(load_project_config(root), profile))[1]
+
+
+def superseded_legacy_state(path: Path, state: Any) -> bool:
+    """Estado legado (nome sem digest) de um profile que já tem o arquivo atual: load_state o ignora, e quem lê o diretório também."""
+    profile = state.get("profile") if isinstance(state, dict) else None
+    if not isinstance(profile, str) or not profile:
+        return False
+    legacy, current = _state_names(profile)
+    return path.name == legacy and (path.parent / current).exists()
 
 
 def load_state(root: Path, profile: str | None = None) -> dict[str, Any]:
     path = state_path(root, profile)
     selected = active_profile(load_project_config(root), profile)
     if not path.exists():
-        safe = "".join(char.lower() if char.isalnum() else "-" for char in selected).strip("-") or "default"
-        legacy = state_dir(root) / f"{safe}.json"
+        legacy = state_dir(root) / _state_names(selected)[0]
         if legacy.exists():
             candidate = json.loads(legacy.read_text(encoding="utf-8"))
             # Sanitized legacy filenames can collide; recorded identity must match exactly.
@@ -92,6 +102,7 @@ def upsert_workflow_state(
     connection_identity: str | None = None,
     remote_project_id: str | None = None,
     ignored_operational_fields: list[str] | None = None,
+    host: str | None = None,
 ) -> dict[str, Any]:
     state = load_state(root, profile)
     state["updatedAt"] = datetime.now(timezone.utc).isoformat()
@@ -111,6 +122,8 @@ def upsert_workflow_state(
         "remote_project_id": remote_project_id,
         "ignored_operational_fields": list(ignored_operational_fields or []),
         "last_seen_at": state["updatedAt"],
+        # Host normalizado (sem chave nem credenciais): distingue chave girada/pasta movida de outra instância.
+        **({"host": host} if host else {}),
     }
     managed = _tree_record_for_file(root, state, str(workflow_id), file, connection_identity)
     if managed is not None:

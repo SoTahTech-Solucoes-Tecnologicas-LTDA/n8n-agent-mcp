@@ -28,6 +28,7 @@ written: true
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -40,6 +41,7 @@ from common.fs import write_json_canonical
 from common.export_safety import assert_versionable_export
 from common.sync_state import upsert_workflow_state, sync_content_hash, load_state
 from common.capabilities import _identity
+from common.project_config import active_profile, load_project_config
 from n8n_cloud._shared import (
     add_cloud_args,
     add_scope_arg,
@@ -52,6 +54,7 @@ from n8n_cloud._shared import (
     render_scope_lines,
     resolve_project_output_path,
 )
+from n8n_cloud.remote_sync import connection_host
 from n8n_local._shared import canonical_hash, node_line_index, project_root, read_workflow_json, structural_diff_data
 
 
@@ -68,6 +71,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-external-path", action="store_true", help="Permite --path fora do root do projeto.")
     parser.add_argument("--allow-all-scope", action="store_true", help="Permite pull por escopo quando cloudScope.mode=all.")
     return parser
+
+
+def _unproven(root: Path, record: object, identity: str, host: str) -> bool:
+    """Arquivo rastreado deste profile para o ID sem a identidade atual (versão anterior, chave girada ou pasta movida).
+
+    Host salvo diferente é outra conexão: segue o caminho próprio por conexão, sem bloquear.
+    """
+    return (isinstance(record, dict) and record.get("connection_identity") != identity and (record.get("host") or None) in (None, host)
+            and isinstance(record.get("file"), str) and bool(record["file"]) and (root / record["file"]).is_file())
+
+
+def _tracked_without_base(root: Path, args: argparse.Namespace, blocked: list[tuple[str, dict[str, object]]]) -> str:
+    profile = shlex.quote(active_profile(load_project_config(root), getattr(args, "profile", None)))
+    single = blocked[0] if len(blocked) == 1 else None
+    adopt = any(record.get("connection_identity") for _, record in blocked)
+    listing = ", ".join(f"{wid} → {record['file']}" for wid, record in blocked[:10]) + (f" e mais {len(blocked) - 10}" if len(blocked) > 10 else "")
+    rebaseline = (f"n8n-agent cloud sync rebaseline --profile {profile}" + (f" --id {shlex.quote(single[0])}" if single else "")
+                  + (" --adopt-other-identity" if adopt else ""))
+    overwrite = (f"n8n-agent cloud pull {shlex.quote(single[0])} --path {shlex.quote(str(single[1]['file']))}" if single
+                 else "n8n-agent cloud pull <id> --path <arquivo>") + f" --profile {profile}"
+    return (f"Workflow já rastreado neste profile sem a identidade desta conexão ({listing}). Nada foi gravado: sem --path, o pull "
+            "gravaria uma cópia paralela nome--<hash>.json e deixaria o arquivo rastreado, com suas edições, para trás. "
+            f"Registre a base sem pull com `{rebaseline}` (plano; depois repita com --write)"
+            + (", se a chave foi girada ou a pasta movida (mesma instância; outra instância pede outro profile)" if adopt else "")
+            + f". Para descartar as edições locais, sobrescreva o arquivo rastreado: `{overwrite}`.")
 
 
 def _plan_pull_one(
@@ -96,13 +124,15 @@ def _plan_pull_one(
     if args.path:
         target = resolve_project_output_path(root, args.path, allow_external=bool(args.allow_external_path))
     else:
-        from common.project_config import load_project_config, workflow_relative_path
+        from common.project_config import workflow_relative_path
         from n8n_local._shared import workflows_root
         import hashlib
         identity = _identity(client, getattr(args, "profile", None), root)
         record = (load_state(root, getattr(args, "profile", None)).get("workflows") or {}).get(workflow_id, {})
         if record.get("connection_identity") == identity and record.get("file") and (root / record["file"]).exists():
             target = resolve_project_output_path(root, record["file"], allow_external=bool(args.allow_external_path))
+        elif _unproven(root, record, identity, connection_host(client)):
+            raise ValueError(_tracked_without_base(root, args, [(workflow_id, record)]))
         else:
             config = load_project_config(root)
             if config.get("sync", {}).get("layout") == "by_profile":
@@ -158,6 +188,7 @@ def _apply_pull_plan(args: argparse.Namespace, root: Path, client: object, plan:
             ignored_operational_fields=excluded,
             connection_identity=_identity(client, getattr(args, "profile", None), root),
             local_hash=canonical_hash(payload),
+            host=connection_host(client),
         )
     return plan["result"]
 
@@ -200,6 +231,12 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     from common.remote_scope import fetch_selected_workflows
     selected_catalog = fetch_selected_workflows(client, root, profile=args.profile, args=args)
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
+    identity, host = _identity(client, args.profile, root), connection_host(client)
+    tracked = load_state(root, args.profile).get("workflows") or {}
+    blocked = [(wid, tracked[wid]) for wid in dict.fromkeys(str(remote.get("id")) for remote in remote_workflows)
+               if _unproven(root, tracked.get(wid), identity, host)]
+    if blocked:
+        raise ValueError(_tracked_without_base(root, args, blocked))  # todos de uma vez, antes de qualquer escrita
     # Preflight the entire batch, including existing files and diffs, before any
     # write/state mutation. A later unsafe workflow cannot leave silent partial output.
     reserved_paths: set[Path] = set()
