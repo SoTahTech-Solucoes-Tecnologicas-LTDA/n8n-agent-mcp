@@ -144,20 +144,24 @@ def _find_credentials_pair(value: object) -> tuple[str | None, str | None]:
 
 
 def get_n8n_credentials(root: Path | None = None) -> tuple[str, str]:
-    env = load_env(root)
-    host = os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL") or env.get("N8N_HOST") or env.get("N8N_API_URL")
-    api_key = os.environ.get("N8N_API_KEY") or env.get("N8N_API_KEY")
-    if host and api_key:
-        return host.removesuffix("/api/v1").rstrip("/"), api_key
+    # Host e chave vêm juntos da mesma fonte (ambiente do processo ou o mesmo .env): nunca a chave de uma com o host de outra.
+    for source in (os.environ, load_env(root)):
+        host = source.get("N8N_HOST") or source.get("N8N_API_URL")
+        api_key = source.get("N8N_API_KEY")
+        if host and api_key:
+            return host.removesuffix("/api/v1").rstrip("/"), api_key
+
+    from common.project_config import CredentialSecurityError, connection_credentials
+    from common.secret_refs import SecretCommandError
 
     try:
-        from common.project_config import resolve_project_credentials
-
-        resolved = resolve_project_credentials(root or KIT_ROOT)
+        resolved = connection_credentials(root or KIT_ROOT)
         host = resolved.get("host")
         api_key = resolved.get("api_key")
         if host and api_key:
             return str(host).removesuffix("/api/v1").rstrip("/"), str(api_key)
+    except (CredentialSecurityError, SecretCommandError):
+        raise  # recusa de segurança nunca cai em outra credencial
     except Exception:
         pass
 

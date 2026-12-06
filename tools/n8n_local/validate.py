@@ -36,7 +36,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from n8n_local._shared import (
     iter_workflow_files,
-    project_root,
+    local_root,
     read_workflow_json,
     resolve_workflow_file,
     validate_workflow_data,
@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     if args.all:
         paths = iter_workflow_files(root, args, folder=args.folder)
     elif args.workflow:

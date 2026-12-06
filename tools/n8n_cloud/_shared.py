@@ -7,10 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from common.api import N8nApiError, N8nClient
+from common.workflow_model import publication_status
+from common.pagination import collect_pages
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
-from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
+from common.project_config import ProjectRootError, credentials_cli, ensure_inside_root, require_project_root
 from common.project_mode import assert_cloud_allowed
 from common.sync_state import workflow_file_by_remote_id
+from common.remote_scope import add_remote_args, fetch_selected_workflows
 from n8n_local._shared import (
     canonical_hash,
     connection_edges_count,
@@ -23,9 +26,6 @@ from n8n_local._shared import (
 )
 
 
-READ_ONLY_TOP_LEVEL = {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}
-READ_ONLY_SETTINGS = {"binaryMode"}
-
 
 def build_client(args: Any) -> N8nClient:
     root = require_project_root(project_root(args), operation=Path(sys.argv[0]).stem or "cloud")
@@ -34,13 +34,21 @@ def build_client(args: Any) -> N8nClient:
         allow_cloud=bool(getattr(args, "allow_cloud", False)),
         operation=Path(sys.argv[0]).stem or "cloud",
     )
-    if getattr(args, "host", None) and getattr(args, "api_key", None):
-        return N8nClient(
-            host=args.host,
-            api_key=args.api_key,
-            timeout=getattr(args, "timeout", 30),
-            verbose=getattr(args, "verbose", False),
-        )
+    host, api_key = getattr(args, "host", None), getattr(args, "api_key", None)
+    if host and api_key:  # par explícito desta execução: substitui todas as fontes, sem vínculo
+        try:  # host fora da validação estrita é recusado antes de qualquer rede
+            return N8nClient(
+                host=host,
+                api_key=api_key,
+                timeout=getattr(args, "timeout", 30),
+                verbose=getattr(args, "verbose", False),
+            )
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from None
+    if host or api_key:
+        # Nunca combina valor da linha de comando com chave/host salvos: a chave salva só vale com o host do próprio registro.
+        raise SystemExit("--host e --api-key só valem juntos (par explícito desta execução). Informe os dois, use N8N_HOST e N8N_API_KEY "
+                         f"no ambiente, ou troque o host salvo com `{credentials_cli(root)} set --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
     try:
         return N8nClient.from_env(
             root=root,
@@ -54,8 +62,8 @@ def build_client(args: Any) -> N8nClient:
 
 def add_cloud_args(parser: Any) -> None:
     parser.add_argument("--profile", help="Perfil do n8n-agent.json / credentials store.")
-    parser.add_argument("--host", help="Sobrescreve N8N_HOST.")
-    parser.add_argument("--api-key", help="Sobrescreve N8N_API_KEY.")
+    parser.add_argument("--host", help="Com --api-key, conexão explícita que substitui ambiente, config e store; sozinho é recusado.")
+    parser.add_argument("--api-key", help="Com --host, conexão explícita desta execução; sozinha é recusada. Prefira o store pessoal.")
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument(
         "--allow-cloud",
@@ -65,6 +73,7 @@ def add_cloud_args(parser: Any) -> None:
 
 
 def add_scope_arg(parser: Any) -> None:
+    add_remote_args(parser)
     parser.add_argument(
         "--scope",
         action="store_true",
@@ -81,18 +90,17 @@ def response_items(response: Any) -> list[dict[str, Any]]:
 
 
 def fetch_all_workflows(client: N8nClient, *, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    workflows: list[dict[str, Any]] = []
-    cursor = None
-    while True:
-        request_params = dict(params or {})
-        if cursor:
-            request_params["cursor"] = cursor
-        response = client.get("/workflows", params=request_params)
-        workflows.extend(response_items(response))
-        cursor = response.get("nextCursor") if isinstance(response, dict) else None
-        if not cursor:
-            break
-    return workflows
+    result = collect_pages(client, "/workflows", params=params)
+    if not result["complete"]:
+        raise N8nApiError(
+            f"Workflow catalogue incomplete after {result['collected']} items: "
+            f"{result['pagination']['reason']}. No bulk operation performed."
+        )
+    return result["data"]
+
+
+def fetch_workflows_for_args(client: N8nClient, root: Path, args: Any) -> list[dict[str, Any]]:
+    return fetch_selected_workflows(client, root, profile=getattr(args, "profile", None), args=args)["data"]
 
 
 def maybe_filter_by_scope(
@@ -131,12 +139,15 @@ def assert_scope_is_safe_for_bulk_write(root: Path, *, allow_all_scope: bool = F
 
 
 def resolve_project_output_path(root: Path, value: str | Path, *, allow_external: bool = False) -> Path:
+    from common.fs import SECRETS_HINT, ProtectedPathError, confined_path, path_refusal
     path = Path(value)
     if not path.is_absolute():
-        path = (root / path).resolve()
-    if allow_external:
+        path = root / path
+    if allow_external:  # fora do projeto só com intenção explícita, e nunca na área de segredos
+        if path_refusal(root)(path) == "secret":
+            raise ProtectedPathError(f"destino recusado: {value} fica na área de segredos ({SECRETS_HINT}).")
         return path.resolve()
-    return ensure_inside_root(root, path, label="destino")
+    return confined_path(root, path, label="destino")
 
 
 def render_scope_lines(scope: dict[str, Any]) -> list[str]:
@@ -156,20 +167,10 @@ def render_scope_lines(scope: dict[str, Any]) -> list[str]:
 
 
 def clean_workflow_payload(data: dict[str, Any], *, keep_meta: bool = False, for_create: bool = False) -> dict[str, Any]:
-    payload = copy.deepcopy(data)
-    for key in READ_ONLY_TOP_LEVEL:
-        if keep_meta and key in {"id", "versionId", "meta", "active", "tags", "createdAt", "updatedAt"}:
-            continue
-        payload.pop(key, None)
-    if for_create:
-        payload.pop("id", None)
-    settings = payload.get("settings")
-    if isinstance(settings, dict):
-        for key in READ_ONLY_SETTINGS:
-            settings.pop(key, None)
-        if not settings:
-            payload.pop("settings", None)
-    return payload
+    if keep_meta:
+        return copy.deepcopy(data)
+    from common.workflow_model import canonical_workflow, create_workflow_dto
+    return create_workflow_dto(data) if for_create else canonical_workflow(data)
 
 
 def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -177,6 +178,7 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
         "id": workflow.get("id"),
         "name": workflow.get("name"),
         "active": workflow.get("active"),
+        "publication": publication_status(workflow),
         "tags": tag_names(workflow.get("tags")),
         "updatedAt": workflow.get("updatedAt"),
         "nodes_count": len(workflow.get("nodes") or []),
@@ -184,14 +186,13 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None) -> Path:
+def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None, profile: str | None = None) -> Path:
     if against:
-        path = Path(against)
-        if not path.is_absolute():
-            path = (root / path).resolve()
+        from common.fs import confined_path
+        path = confined_path(root, against, label="--against")  # dentro do projeto e fora da área de segredos
         if path.exists():
             return path
-    state_path = workflow_file_by_remote_id(root, workflow_id)
+    state_path = workflow_file_by_remote_id(root, workflow_id, profile)
     if state_path:
         return state_path
     for path in workflows_root(root).rglob("*.json"):

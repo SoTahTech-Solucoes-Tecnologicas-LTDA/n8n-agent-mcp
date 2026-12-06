@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from common.fs import read_text
+from common.fs import cli_path, confined_path, read_confined_text
 from common.project_config import examples_dir, load_project_config
 from common.runtime import display_path
 from common.text import slugify
@@ -21,21 +21,23 @@ SECRET_VALUE_RE = re.compile(r"^(Bearer\s+)?[A-Za-z0-9_\-\.]{32,}$")
 
 
 def example_root(project_root: Path, out: str | None = None) -> Path:
+    """Biblioteca de exemplos (--out ou examples.dir) dentro do projeto e fora da área de segredos."""
     if out:
-        path = Path(out)
-        return path.resolve() if path.is_absolute() else (project_root / path).resolve()
-    return examples_dir(project_root, load_project_config(project_root))
+        return cli_path(project_root, out, label="--out")
+    return cli_path(project_root, examples_dir(project_root, load_project_config(project_root)), label="examples.dir")
 
 
 def manifest_path(root: Path) -> Path:
-    return root / MANIFEST_NAME
+    # Manifest e arquivos de exemplo não saem da biblioteca, nem por link simbólico.
+    return cli_path(root, MANIFEST_NAME, label="manifest de exemplos")
 
 
 def load_manifest(root: Path) -> dict[str, Any]:
     path = manifest_path(root)
     if not path.exists():
         return {"version": 1, "examples": []}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    # Leitura conferida: o save regrava o manifest no projeto, então nada de fora pode entrar por link trocado.
+    data = json.loads(read_confined_text(root, path))
     if not isinstance(data.get("examples"), list):
         data["examples"] = []
     return data
@@ -55,7 +57,11 @@ def _redact_value(value: Any, path: str = "") -> Any:
     if SENSITIVE_KEY_RE.search(key):
         return "<redacted>"
     if isinstance(value, dict):
-        return {str(child_key): _redact_value(child_value, f"{path}.{child_key}" if path else str(child_key)) for child_key, child_value in value.items()}
+        # n8n stores headers/query parameters as [{name: "Authorization", value: "..."}].
+        # Inspect the semantic name as well as JSON keys, including short secrets.
+        semantic_name = value.get("name") or value.get("key")
+        sensitive_pair = isinstance(semantic_name, str) and bool(SENSITIVE_KEY_RE.search(semantic_name))
+        return {str(child_key): "<redacted>" if sensitive_pair and child_key in {"value", "values"} else _redact_value(child_value, f"{path}.{child_key}" if path else str(child_key)) for child_key, child_value in value.items()}
     if isinstance(value, list):
         return [_redact_value(item, path) for item in value]
     if isinstance(value, str) and SECRET_VALUE_RE.search(value.strip()):
@@ -135,10 +141,8 @@ def find_record(root: Path, ref: str) -> dict[str, Any] | None:
 
 
 def read_example(root: Path, record: dict[str, Any]) -> str:
-    path = (root / str(record["file"])).resolve()
-    if root.resolve() not in path.parents and path != root.resolve():
-        raise RuntimeError("Exemplo fora da biblioteca não permitido.")
-    return read_text(path)
+    # ProtectedPathError (ValueError) para entrada do manifest fora da biblioteca ou na área de segredos.
+    return read_confined_text(root, confined_path(root, str(record["file"]), label="exemplo"), errors="ignore")
 
 
 def display_record(record: dict[str, Any]) -> str:

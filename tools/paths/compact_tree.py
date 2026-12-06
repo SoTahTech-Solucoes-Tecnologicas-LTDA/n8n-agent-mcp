@@ -58,7 +58,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.excludes import load_excludes
-from common.fs import iter_dirs, iter_files
+from common.fs import cli_path, guard_cli_paths, iter_dirs, iter_files
 from common.runtime import resolve_root
 
 
@@ -79,11 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_tree(args: argparse.Namespace) -> dict[str, object]:
-    root = resolve_root(args.root)
-    if args.path:
-        from common.fs import resolve_input_path
-
-        root = resolve_input_path(root, args.path)
+    project = resolve_root(args.root)
+    root = cli_path(project, args.path, label="path") if args.path else project
+    guard_cli_paths(args, project, excludes_base=root)
     excludes = load_excludes(args, root)
     include = None if args.dirs_only else args.include
     files = [] if args.dirs_only else list(

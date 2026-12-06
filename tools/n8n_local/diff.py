@@ -37,7 +37,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.n8n_index import coerce_workflow_data
-from n8n_local._shared import node_line_index, project_root, read_workflow_json, resolve_workflow_file, structural_diff_data
+from n8n_local._shared import local_root, node_line_index, read_workflow_json, resolve_workflow_file, structural_diff_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,8 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _git_head_json(path: Path, root: Path) -> dict[str, object]:
     rel = path.relative_to(root)
+    # Nada do .git/config do projeto (editável por um agente) executa programa: sem fsmonitor, hooks nem textconv.
     result = subprocess.run(
-        ["git", "show", f"HEAD:{rel.as_posix()}"],
+        ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "show", "--no-textconv", f"HEAD:{rel.as_posix()}"],
         cwd=root,
         check=True,
         capture_output=True,
@@ -62,7 +63,7 @@ def _git_head_json(path: Path, root: Path) -> dict[str, object]:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     after = read_workflow_json(path)
     if args.against == "git":
@@ -71,7 +72,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         side_a_label = "git_HEAD"
         side_a_lines = None
     else:
-        against_path = resolve_workflow_file(root, args.against, args)
+        against_path = resolve_workflow_file(root, args.against, args, label="--against")
         before = read_workflow_json(against_path)
         against = str(against_path)
         side_a_label = "against_file"
@@ -94,7 +95,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
 def render_text(payload: dict[str, object]) -> str:
     diff = payload["diff"]
     lines = [f"workflow: {payload['workflow']}", f"against: {payload['against']}"]
-    for key in ("nodes_added", "nodes_removed", "nodes_changed", "connections_added", "connections_removed", "settings_changed"):
+    for key in ("nodes_added", "nodes_removed", "nodes_changed", "connections_added", "connections_removed", "connections_changed", "settings_changed", "workflow_fields_changed"):
         lines.append(f"{key}: {len(diff.get(key) or [])}")
     return "\n".join(lines)
 

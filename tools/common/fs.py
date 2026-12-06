@@ -5,7 +5,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from common.text import human_size
 
@@ -222,6 +222,112 @@ def resolve_input_path(root: Path, value: str | Path) -> Path:
 
 def resolve_input_paths(root: Path, values: Iterable[str | Path]) -> list[Path]:
     return [resolve_input_path(root, value) for value in values]
+
+
+# Área de segredos: nenhuma ferramenta local (nem o MCP, que roda fora do sandbox do agente) lê ou grava ali, mesmo
+# dentro do root ou com --root apontando para ela.
+SECRETS_HINT = "store pessoal de credenciais, *.local.json, .env ou .n8n-agent/state"
+
+
+class ProtectedPathError(ValueError):
+    """Caminho recusado (fora do projeto ou área de segredos); a mensagem cita o argumento, nunca o conteúdo."""
+
+
+def _secret_name(path: Path) -> bool:
+    parts = [part.lower() for part in path.parts]
+    return bool(parts) and (parts[-1] == ".env" or parts[-1].endswith(".local.json")
+                            or any(parts[index:index + 2] == [".n8n-agent", "state"] for index in range(len(parts) - 1)))
+
+
+def path_refusal(root: Path) -> Callable[[Path], str | None]:
+    """Verificador do root: "secret", "outside" ou None para um caminho absoluto, sem ler conteúdo.
+
+    Links simbólicos são resolvidos antes da verificação; hardlinks de arquivos de segredo também são recusados.
+    """
+    from common.project_config import LOCAL_CONFIG_FILENAMES, secret_store_path  # tardio: project_config não usa fs
+
+    root = Path(root).resolve()
+    store = secret_store_path()
+    # Pasta do store pessoal, store legado do n8nac (fallback de runtime.get_n8n_credentials) e estado de sync do root.
+    secret_dirs = [path.resolve() for path in (store.parent, Path.home() / ".config" / "n8nac-nodejs", root / ".n8n-agent" / "state")]
+    secret_files = [path.resolve() for path in (store, root / ".env", *(root / name for name in LOCAL_CONFIG_FILENAMES))]
+
+    def same_inode(path: Path) -> bool:
+        try:
+            info = path.stat()
+            return info.st_nlink > 1 and any(other.exists() and os.path.samestat(info, other.stat()) for other in secret_files)
+        except OSError:
+            return False
+
+    def refusal(path: Path) -> str | None:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):  # laço de links: destino não verificável
+            return "outside"
+        if (_secret_name(path) or _secret_name(resolved) or resolved in secret_files or same_inode(resolved)
+                or any(resolved == folder or folder in resolved.parents for folder in secret_dirs)):
+            return "secret"
+        return None if resolved == root or root in resolved.parents else "outside"
+
+    return refusal
+
+
+def confined_path(root: Path, value: str | Path, *, label: str, base: Path | None = None) -> Path:
+    """Caminho de argumento já resolvido, dentro do root e fora da área de segredos.
+
+    Relativos partem de `base` (padrão: o root), como no comando que usa o argumento.
+    """
+    root = Path(root).resolve()
+    candidate = Path(base or root) / value  # absoluto substitui a base
+    reason = path_refusal(root)(candidate)
+    if reason == "secret":
+        raise ProtectedPathError(f"{label} recusado: {value} fica na área de segredos ({SECRETS_HINT}). Ferramentas locais e o MCP "
+                                 "não leem nem gravam segredos; credenciais se gerenciam com `n8n-agent project credentials`.")
+    if reason == "outside":
+        raise ProtectedPathError(f"{label} fora do projeto: {value}. Use um caminho dentro de {root} "
+                                 "(links simbólicos são resolvidos antes da verificação).")
+    return candidate.resolve()
+
+
+def _opened_path(fd: int) -> Path | None:
+    """Caminho real do arquivo aberto (Linux: /proc/self/fd; macOS: F_GETPATH); None quando o sistema não informa."""
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    except OSError:
+        try:
+            import fcntl
+
+            return Path(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0].decode())
+        except (ImportError, AttributeError, OSError, UnicodeError):
+            return None
+
+
+def read_confined_text(root: Path, path: Path, *, errors: str = "strict") -> str:
+    """Lê um caminho já aprovado por confined_path conferindo o arquivo efetivamente aberto: link trocado entre a
+    verificação e a leitura não leva para fora do root nem à área de segredos."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)  # FIFO não trava a ferramenta
+    with open(os.open(path, flags), encoding="utf-8", errors=errors) as stream:
+        opened = _opened_path(stream.fileno())
+        if opened is not None and path_refusal(root)(opened):
+            raise ProtectedPathError(f"Arquivo trocado durante a leitura: {path}. Remova links simbólicos para fora do projeto e repita.")
+        return stream.read()
+
+
+def cli_path(root: Path, value: str | Path, *, label: str, base: Path | None = None) -> Path:
+    """confined_path para argumentos de CLI: a recusa encerra o comando com a mensagem, sem traceback."""
+    try:
+        return confined_path(root, value, label=label, base=base)
+    except ProtectedPathError as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def guard_cli_paths(args: Any, root: Path, *, excludes_base: Path | None = None) -> None:
+    """--output (relativo ao diretório atual, como em emit_result) e --excludes-file (relativo ao root lido pelas
+    exclusões) confinados ao root antes de qualquer leitura ou escrita."""
+    if getattr(args, "output", None):
+        cli_path(root, args.output, label="--output", base=Path.cwd())
+    if getattr(args, "excludes_file", None):
+        cli_path(root, args.excludes_file, label="--excludes-file", base=excludes_base or root)
 
 
 def safe_relative(path: Path, root: Path) -> Path:

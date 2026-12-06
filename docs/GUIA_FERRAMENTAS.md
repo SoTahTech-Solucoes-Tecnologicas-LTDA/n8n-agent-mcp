@@ -1,362 +1,58 @@
-# Guia rapido: MCP n8n-agent em ferramentas de IA
+# MCP e skill nos clientes de IA
 
-Este guia explica como deixar o MCP ativo de forma global (instalar 1x) e usar por projeto apenas as credenciais. Cada tipo de ferramenta abaixo tem um passo a passo simples, o que esperar e os erros comuns.
+Instalar o pacote disponibiliza `n8n-agent` e `n8n-agent-mcp`. O cliente também precisa descobrir a skill e iniciar o servidor MCP no projeto correto. Esses passos são independentes; instalar o pacote ou habilitar o MCP nativo no n8n não conecta automaticamente o agente.
 
-## Pre-requisitos (uma vez)
+## Registrar no projeto
 
-1) Instalar o CLI global:
+Dentro de uma pasta inicializada com `n8n-agent.json`:
 
 ```bash
-uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
+n8n-agent project register --client codex --scope project
+n8n-agent project register --client codex --scope project --apply
+n8n-agent doctor --format json
 ```
 
-2) Confirmar que o comando existe:
+Use `claude`, `gemini` ou `copilot` para os demais adaptadores. O primeiro comando planeja; `--apply` grava. Outros servidores e skills são preservados. Conflitos exigem `--replace` explícito; configuração inválida não é substituída. `--components skill|mcp` seleciona somente um componente.
+
+O [guia de registro](REGISTRO_CLIENTES.md) contém destinos por cliente, diferenças entre projeto e usuário, precedência de arquivos, comandos de descoberta e as verificações já realizadas. O adaptador Copilot atende ao **Copilot CLI**, não à extensão VS Code nem ao antigo `gh copilot`.
+
+Recarregue o cliente e confira a skill e o servidor na interface dele. Aprovação de servidor e confiança no projeto permanecem sob controle do cliente. O doctor verifica assets, configuração, origem dos executáveis e handshake local; não declara descoberta real da skill apenas porque encontrou o arquivo.
+
+## Root e isolamento
+
+O registro de projeto usa `n8n-agent mcp --project-id ID`. Inicie o cliente dentro do projeto: o launcher procura a configuração no cwd e ancestrais e confere o ID, inclusive em clones movidos. Outro projeto é recusado.
+
+Para iniciar fora da pasta, use registro pessoal:
+
+```bash
+n8n-agent project register --client gemini --scope user --apply
+```
+
+Ele vincula root absoluto e ID àquele projeto. Se mover o projeto, registre novamente. Em configurações manuais, `N8N_AGENT_ROOT` absoluto também seleciona o root; `doctor --project-id ID` ajuda a detectar um projeto válido diferente do pretendido.
+
+Profiles versionáveis ficam em `n8n-agent.json`; a chave REST fica no armazenamento pessoal, fora do repo. Instâncias pessoais podem ser reutilizadas por `credentialRef`. Consulte [múltiplas instâncias](MULTIPLAS_INSTANCIAS.md). Um profile incompleto não reutiliza silenciosamente credenciais de outro profile.
+
+## Trabalho local e conexões remotas
+
+O MCP local edita workflows e usa a API REST apenas nas ações cloud solicitadas. `project_mode_set mode=local-only scope=session` bloqueia cloud na sessão; `n8n-agent project mode local-only` bloqueia no projeto.
+
+O MCP **nativo** do n8n é opcional e tem URL e autenticação próprias. A bridge de diagnóstico/catálogo deste pacote usa leituras; não habilita o recurso nem reinstala community nodes. Uma conexão independente configurada no cliente exige também que o agente respeite o pedido de trabalho local. Mesmo host e projeto visível não provam mesma conta REST/MCP: IDs cruzados exigem evidência confiável de identidade.
+
+Veja [conexão nativa e catálogo](AGENTES_E_IDES.md), [doctor e identidade](DOCTOR.md) e [Quickstart](QUICKSTART.md).
+
+## Diagnóstico
 
 ```bash
 n8n-agent --help
-```
-
-3) Em cada projeto, salvar credencial fora do repo:
-
-```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
-  --profile prod \
-  --host https://n8n.example.com \
-  --api-key-stdin
-```
-
-O MCP usa as credenciais guardadas em `~/.config/n8n-agent/credentials.json` e o root do projeto (pasta atual ou N8N_AGENT_ROOT).
-
-## Como o MCP encontra o projeto (root)
-
-O MCP precisa do root correto do projeto para:
-
-- ler `n8n-agent.json`
-- localizar `n8n-workflows/` (ou o diretorio configurado)
-- usar o escopo cloud do projeto (`.n8n-agent/cloud-scope.json`)
-- resolver a credencial correta
-
-Se o root estiver errado, o MCP vai ler outro projeto ou ficar vazio.
-
-Regras praticas:
-
-- Se a CLI inicia o MCP no root do repo, tudo funciona.
-- Se a CLI inicia fora do repo, use `N8N_AGENT_ROOT`.
-
-Exemplo (setar root por ambiente):
-
-```bash
-N8N_AGENT_ROOT=/caminho/do/projeto gemini
-```
-
-## Wrapper universal (para qualquer CLI)
-
-Use quando a CLI nao respeita o root do repo ou voce abre de outra pasta.
-
-1) Crie o script (exemplo em `~/bin/n8n-agent-mcp`):
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-root="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || pwd)"
-N8N_AGENT_ROOT="$root" exec n8n-agent mcp
-```
-
-2) Torne executavel:
-
-```bash
-chmod +x ~/bin/n8n-agent-mcp
-```
-
-3) Registre o wrapper na CLI:
-
-```bash
-<cli> mcp add --scope user n8n-agent ~/bin/n8n-agent-mcp
-```
-
-O wrapper serve para todas as CLIs porque ele so seta `N8N_AGENT_ROOT` e delega para `n8n-agent mcp`.
-
-## Multiplos projetos e multiplas credenciais
-
-O `n8n-agent` identifica cada projeto pelo caminho (hash do root). Por isso:
-
-- projetos em pastas diferentes sao projetos diferentes
-- cada projeto pode ter profiles diferentes (dev, prod)
-- as credenciais ficam fora do repo e sao associadas ao projeto
-
-### Fluxo simples (um projeto, um profile)
-
-```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
-  --profile prod \
-  --host https://n8n.example.com \
-  --api-key-stdin
-```
-
-### Fluxo com multiplas instancias (reaproveitar a mesma credencial)
-
-1) Salve a credencial uma vez como instancia global:
-
-```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
-  --profile prod \
-  --instance acme-prod \
-  --host https://n8n.acme.example \
-  --api-key-stdin
-```
-
-2) Em cada projeto, apenas referencie a instancia:
-
-```bash
-n8n-agent project credentials set --profile prod --credential-ref acme-prod
-```
-
-### Alternar profile ativo
-
-```bash
-n8n-agent project profile list
-n8n-agent project profile set-active staging --host https://staging-n8n.example.com
-```
-
-Override por processo:
-
-```bash
-N8N_AGENT_PROFILE=staging n8n-agent cloud status --scope
-```
-
-### Checar status de credenciais
-
-```bash
-n8n-agent project credentials list
-n8n-agent project config show --with-secrets-status
-```
-
-## Tipo 1: CLI com gerenciador MCP (Gemini CLI)
-
-### Passo a passo
-
-1) Registrar global (escopo user):
-
-```bash
-gemini mcp add --scope user n8n-agent n8n-agent mcp
-```
-
-2) Ativar:
-
-```bash
-gemini mcp enable n8n-agent
-```
-
-3) Verificar:
-
-```bash
-gemini mcp list
-```
-
-### O que esperar
-
-- O servidor aparece na lista como enabled.
-- Ao rodar `gemini` dentro do repo do projeto, o MCP fica disponivel.
-- O root do projeto vem do diretoria atual (cwd). Use N8N_AGENT_ROOT se quiser apontar manualmente.
-
-### Problemas comuns
-
-- **Server not found**: voce adicionou no escopo project. Refaça com `--scope user`.
-- **Credenciais nao encontradas**: rode `n8n-agent project credentials set ...`.
-- **Root errado**: inicie o Gemini dentro do repo ou defina `N8N_AGENT_ROOT`.
-- **Erros de extensoes**: desative extensao com problema:
-
-```bash
-gemini extensions disable <nome-da-extensao>
-```
-
-## Tipo 1B: Codex CLI
-
-### Passo a passo
-
-1) Registrar o MCP:
-
-```bash
-codex mcp add n8n-agent -- n8n-agent mcp
-```
-
-2) Verificar:
-
-```bash
-codex mcp list
-```
-
-### O que esperar
-
-- O servidor aparece na lista do Codex.
-- Rodando `codex` no root do repo, o MCP funciona sem instalar nada por repo.
-
-### Problemas comuns
-
-- **Root errado**: rode `codex` no root do repo ou defina `N8N_AGENT_ROOT` no ambiente.
-- **Credenciais nao encontradas**: rode `n8n-agent project credentials set ...`.
-
-## Tipo 1C: Claude Code CLI
-
-### Passo a passo
-
-1) Registrar global (escopo user):
-
-```bash
-claude mcp add --scope user n8n-agent -- n8n-agent mcp
-```
-
-2) Verificar:
-
-```bash
-claude mcp list
-```
-
-### O que esperar
-
-- O servidor aparece na lista do Claude.
-- Rodando `claude` no root do repo, o MCP funciona sem instalar nada por repo.
-
-### Problemas comuns
-
-- **Server not found**: voce adicionou com `--scope local` (default). Refaça com `--scope user`.
-- **Root errado**: rode `claude` no root do repo ou defina `N8N_AGENT_ROOT` no ambiente.
-- **Credenciais nao encontradas**: rode `n8n-agent project credentials set ...`.
-
-## Tipo 1D: GitHub Copilot CLI (gh copilot / copilot)
-
-### Passo a passo
-
-1) Confirmar o comando:
-
-```bash
-gh copilot --help
-# ou
-copilot --help
-```
-
-2) Se nao existir subcomando `mcp`, esta CLI nao suporta MCP.
-
-### O que esperar
-
-- O Copilot CLI ajuda com comandos e prompts, mas nao registra MCP.
-- Para MCP, use o Tipo 2 (.mcp.json) ou Tipo 3 (plugin), ou outra CLI com gerenciador MCP.
-
-### Problemas comuns
-
-- **Comando nao encontrado**: instale a extensao do GitHub CLI e tente de novo.
-
-```bash
-gh extension install github/gh-copilot
-```
-
-## Tipo 1E: Outras CLIs com gerenciador MCP
-
-### Passo a passo
-
-1) Descobrir o comando MCP da sua CLI:
-
-```bash
-<cli> mcp --help
-```
-
-2) Registrar global (se tiver opcao de escopo):
-
-```bash
-<cli> mcp add --scope user n8n-agent n8n-agent mcp
-```
-
-3) Ativar:
-
-```bash
-<cli> mcp enable n8n-agent
-```
-
-4) Verificar:
-
-```bash
-<cli> mcp list
-```
-
-### O que esperar
-
-- O servidor aparece como enabled.
-- Rodando a CLI dentro do repo do projeto, o MCP funciona sem instalar nada por repo.
-
-### Problemas comuns
-
-- **CLI sem comando MCP**: use o Tipo 2 (.mcp.json) ou Tipo 3 (plugin).
-- **Root errado**: rode a CLI no root do repo ou defina `N8N_AGENT_ROOT`.
-
-## Tipo 2: IDE/CLI que le .mcp.json do projeto
-
-### Passo a passo
-
-1) Gerar o arquivo no projeto:
-
-```bash
-n8n-agent project init --with-mcp
-```
-
-2) Ou criar manualmente um .mcp.json com este conteudo:
-
-```json
-{
-  "mcpServers": {
-    "n8n-agent": {
-      "command": "n8n-agent",
-      "args": ["mcp"],
-      "env": {
-        "N8N_AGENT_ROOT": "."
-      }
-    }
-  }
-}
-```
-
-3) Abrir o repo na IDE/CLI e iniciar o agente. Para `.mcp.json` versionado em equipe, mantenha `N8N_AGENT_ROOT` relativo. Use caminho absoluto só em configuração global/pessoal fora do repo.
-
-### O que esperar
-
-- Clientes que suportam esse formato podem detectar o MCP, sujeito à autorização no cliente. Para outros formatos, siga o [guia por agente](AGENTES_E_IDES.md).
-- As ferramentas aparecem depois que o cliente registra e inicia o servidor com sucesso.
-- O MCP falha cedo se o root resolvido não apontar para uma pasta com `n8n-agent.json`.
-
-### Problemas comuns
-
-- **MCP nao aparece**: o arquivo .mcp.json nao esta no root do repo.
-- **Root errado**: a IDE abriu uma subpasta, nao o repo inteiro.
-- **Permissoes**: confirme que a IDE permite executar comandos locais.
-
-## Tipo 3: Marketplace/Extension (plugin)
-
-### Passo a passo
-
-1) Empacotar/instalar o plugin uma vez na ferramenta.
-2) O plugin registra o MCP com o comando `n8n-agent mcp`.
-
-Opcoes comuns de instalacao:
-
-- instalar via zip do plugin
-- instalar via path local do plugin
-
-Neste repo, o plugin fica em `plugins/n8n-agent-mcp` e pode ser usado por ferramentas que aceitam instalação por path local ou pacote compatível. A skill tem um erro de frontmatter identificado na [investigação](REFAC_PASTAS_TAGS.md); a correção e a distribuição automática estão no backlog. Instalar o pacote Python não instala esse plugin automaticamente.
-
-### O que esperar
-
-- O plugin nao inicia daemon; ele so registra o MCP.
-- O servidor MCP sobe quando a ferramenta precisa usar as tools.
-
-### Problemas comuns
-
-- **Comando nao encontrado**: `n8n-agent` nao esta no PATH.
-- **Plugin nao carrega**: verifique permissao e caminho do plugin.
-
-## Checagens rapidas
-
-```bash
+n8n-agent doctor --root /caminho/do/projeto --format json
 n8n-agent project config show --with-secrets-status
 n8n-agent local list
 ```
 
-Se precisar rodar o MCP manualmente, use `n8n-agent mcp`. Ele abre em stdio e fica aguardando conexoes; use Ctrl+C para sair.
+Para consultas remotas deliberadas, `doctor --online --native` testa as duas conexões separadamente, respeitando local-only. Falta de token nativo não impede REST. HTTP 403 pode refletir scope, permissão ou licença; não justifica ampliar permissões automaticamente. O relatório sugere a próxima ação sem reinstalar pacotes ou alterar configurações globais.
+
+## Migração, bases antigas e proteção de chaves
+
+- `n8n-agent project migrate` (ou a ferramenta MCP somente leitura `project_migrate_check`) verifica projetos criados com versões anteriores; `--apply` executa as migrações locais com backup e `--scan PASTA` verifica vários projetos. Veja [migração](MIGRACAO.md).
+- `n8n_cloud_sync` aceita `action=rebaseline` (registra bases antigas; com `write=true` remove dos arquivos só os `pinData`/`staticData` vazios gravados pela versão anterior, listados em `strip_operational` no plano) e `action=rebind` (reassocia a árvore remota após girar a chave ou mover o repositório); ambos só planejam sem `write=true` e nunca alteram o remoto.
+- Chaves ficam fora do repositório e podem vir de um gerenciador de segredos por comando; `n8n-agent project register --client claude --protect-secrets` adiciona regras para o Claude Code não ler o store. Veja [segurança das credenciais](SEGURANCA_CREDENCIAIS.md).

@@ -46,7 +46,7 @@ from n8n_local._shared import (
     LOCAL_SEARCH_DEFAULT_EXCLUDES,
     flattened,
     iter_workflow_files,
-    project_root,
+    local_root,
     read_workflow_json,
 )
 
@@ -77,7 +77,7 @@ def _has_expression(value: Any) -> list[str]:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     warnings: list[dict[str, object]] = []
     name_regex = compile_user_regex(args.name_regex, field="name_regex", warnings=warnings)
     param_regex = compile_user_regex(args.param_regex, field="param_regex", warnings=warnings)

@@ -17,12 +17,16 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import (
     active_profile,
+    credential_status,
     find_project_config,
     load_project_config,
     load_secret_store,
+    public_host,
     resolve_project_credentials,
+    shown_host,
 )
 from common.runtime import display_path, resolve_root
 
@@ -75,10 +79,8 @@ def _list_payload(args: argparse.Namespace) -> dict[str, Any]:
                 "profile": name,
                 "active": name == current,
                 "in_config": isinstance(profile_data, dict) and name in (config.get("profiles") or {}),
-                "host": profile_data.get("host") if isinstance(profile_data, dict) else None,
-                "host_set": bool(credentials.get("host")),
-                "api_key_set": bool(credentials.get("api_key")),
-                "extra_secrets": sorted((credentials.get("secrets") or {}).keys()),
+                "host": shown_host(profile_data.get("host")) if isinstance(profile_data, dict) else None,  # nunca usuário/senha/token de URL
+                **credential_status(credentials),
             }
         )
     return {"root": root, "active_profile": current, "profiles": records, "total": len(records)}
@@ -86,19 +88,26 @@ def _list_payload(args: argparse.Namespace) -> dict[str, Any]:
 
 def _set_active_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
-    path, data = _read_project_config_file(root)
-    profiles = data.setdefault("profiles", {})
-    if not isinstance(profiles, dict):
-        profiles = {}
-        data["profiles"] = profiles
-    profile_data = profiles.setdefault(args.profile, {})
-    if not isinstance(profile_data, dict):
-        profile_data = {}
-        profiles[args.profile] = profile_data
-    if args.host:
-        profile_data["host"] = args.host.rstrip("/")
-    data["activeProfile"] = args.profile
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:  # o host vai para o arquivo versionado: nunca com usuário/senha/token embutidos
+        host = public_host(args.host) if args.host else None
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    _read_project_config_file(root)  # erro acionável antes de criar lock em pasta sem projeto
+    # Relê e grava sob o lock do root: setup ou outro set-active simultâneos não perdem profiles.
+    with root_lock(root):
+        path, data = _read_project_config_file(root)
+        profiles = data.setdefault("profiles", {})
+        if not isinstance(profiles, dict):
+            profiles = {}
+            data["profiles"] = profiles
+        profile_data = profiles.setdefault(args.profile, {})
+        if not isinstance(profile_data, dict):
+            profile_data = {}
+            profiles[args.profile] = profile_data
+        if host:
+            profile_data["host"] = host
+        data["activeProfile"] = args.profile
+        atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return {"root": root, "config_file": path, "active_profile": args.profile, "profile": profile_data}
 
 
@@ -123,7 +132,8 @@ def render_text(payload: dict[str, Any]) -> str:
         lines.append(
             f"  {marker} {record['profile']}: "
             f"in_config={record['in_config']} host_set={record['host_set']} "
-            f"api_key_set={record['api_key_set']} extra={','.join(record['extra_secrets']) or '-'}"
+            f"api_key_set={record['api_key_set']} source={record.get('api_key_source') or '-'} extra={','.join(record['extra_secrets']) or '-'}"
+            + (f"\n    BLOQUEADO: {record['action']}" if record.get("blocked") else "")
         )
     return "\n".join(lines)
 
@@ -131,7 +141,10 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except FileLockError as exc:
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

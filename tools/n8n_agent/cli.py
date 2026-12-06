@@ -6,7 +6,14 @@ from collections.abc import Sequence
 
 
 COMMANDS = {
-    ("mcp",): "mcp_server",
+    ("mcp",): "n8n_agent.mcp_launcher",
+    ("nodes",): "n8n_nodes.cli",
+    ("doctor",): "n8n_project.doctor",
+    ("project", "doctor"): "n8n_project.doctor",
+    ("project", "migrate"): "n8n_project.migrate",
+    ("project", "register"): "n8n_project.registration",
+    ("project", "setup"): "n8n_project.setup",
+    ("start",): "n8n_project.setup",
     ("project", "init"): "n8n_project.init",
     ("project", "config"): "n8n_project.config",
     ("project", "credentials"): "n8n_project.credentials",
@@ -36,10 +43,19 @@ COMMANDS = {
     ("cloud", "pull"): "n8n_cloud.pull",
     ("cloud", "push"): "n8n_cloud.push",
     ("cloud", "create"): "n8n_cloud.create",
+    ("cloud", "publish"): "n8n_cloud.publish",
     ("cloud", "activate"): "n8n_cloud.activate",
+    ("cloud", "lifecycle"): "n8n_cloud.lifecycle",
     ("cloud", "executions"): "n8n_cloud.executions",
+    ("cloud", "data-tables"): "n8n_cloud.data_tables",
+    ("cloud", "credentials"): "n8n_cloud.credentials",
     ("cloud", "tags"): "n8n_cloud.tags",
     ("cloud", "api"): "n8n_cloud.api",
+    ("cloud", "discover"): "n8n_cloud.discover",
+    ("cloud", "projects"): "n8n_cloud.projects",
+    ("cloud", "folders"): "n8n_cloud.folders",
+    ("cloud", "workflow"): "n8n_cloud.workflow",
+    ("cloud", "sync"): "n8n_cloud.remote_sync",
     ("paths", "find"): "paths.find_paths",
     ("paths", "tree"): "paths.compact_tree",
     ("paths", "excerpt"): "paths.file_focus_excerpt",
@@ -51,22 +67,29 @@ HELP = """n8n-agent
 
 Usage:
   n8n-agent mcp
+  n8n-agent nodes <list|search|describe|scaffold|options> [...]
+  n8n-agent doctor [--online] [--native] [--root ...]
+  n8n-agent project setup [...]  # início guiado; --non-interactive/--dry-run disponíveis
   n8n-agent project init [...]
+  n8n-agent project migrate [--root R | --scan DIR [--max-depth N]] [--apply] [--include-personal-store]  # projetos de versões anteriores; sem --apply só verifica
+  n8n-agent project register --client <codex|claude|gemini|copilot> --scope <project|user> [--apply]
   n8n-agent project config <init|show> [...]
-  n8n-agent project credentials <set|list> [...]
+  n8n-agent project credentials [--root R] <set|list|test> [...]  # --root antes do subcomando
   n8n-agent project context <install|show> [...]
   n8n-agent project mode <local-only|cloud-ok|show> [...]
   n8n-agent project profile <list|set-active> [...]
   n8n-agent project scope <init|show|add|remove> [...]
   n8n-agent examples <ingest|search|read> [...]
   n8n-agent local <list|index|get-node|get-connections|search|diff|edit-node|add-node|remove-node|connect|format|validate> [...]
-  n8n-agent cloud <list|status|diff|pull|push|create|activate|executions|tags|api> [...]
+  n8n-agent cloud <list|status|diff|pull|push|create|publish|activate|executions|lifecycle|tags|api|discover|credentials|data-tables|projects|folders|workflow|sync> [...]
 
 Install globally:
   uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-agent-mcp.git
 
 MCP command for agents:
   n8n-agent mcp
+  n8n-agent nodes <list|search|describe|scaffold|options> [...]
+  n8n-agent doctor [--online] [--native] [--root ...]
 """
 
 

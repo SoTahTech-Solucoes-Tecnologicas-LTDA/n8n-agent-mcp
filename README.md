@@ -8,13 +8,19 @@ O objetivo é simples: cada projeto n8n vira um repositório Git próprio, com w
 
 - CLI global: `n8n-agent`.
 - Servidor MCP: `n8n-agent mcp`.
-- Bootstrap de projeto: `n8n-agent project init`.
+- Setup guiado e retomável: `n8n-agent project setup` (alias `start`).
+- Bootstrap não interativo compatível: `n8n-agent project init`.
+- Registro de MCP e skill por cliente, com plano e merge de configuração.
+- Doctor offline e diagnóstico remoto opcional.
 - Leitura e edição local de workflows JSON.
 - Sync explícito com a API pública do n8n.
 - Escopo cloud por projeto para evitar varrer a instância inteira.
+- Organização remota por IDs e sync opcional da árvore de pastas.
+- Execução explícita com acompanhamento, histórico, versões e rollback para rascunho.
 - Profiles e credenciais locais fora do repo.
 - Modo `local-only` para bloquear cloud.
 - Biblioteca TOON de exemplos de nodes reais.
+- Catálogo de nodes e scaffold local por fonte autorizada, com pendências explícitas.
 - Plugin inicial para agentes em `plugins/n8n-agent-mcp`.
 - Projeto real de referência preservado em `examples/cs-pipeline`.
 
@@ -36,7 +42,7 @@ máquina do usuário
   n8n-agent instalado globalmente
 ```
 
-Segredos nunca devem entrar no repo. O escopo remoto deste cliente usa tags, regex de nome e manifesto de IDs. A API pública do n8n 2.50.6 já permite gerenciar pastas e criar/mover workflows nelas, mas este cliente ainda não oferece comandos dedicados nem sync por pasta remota; veja a [investigação de compatibilidade](docs/REFAC_PASTAS_TAGS.md).
+Segredos ficam fora do repo. Pull e diff bloqueiam literais de segredo reconhecidos antes de escrever ou apresentar conteúdo; [formatos cobertos e isolamento de identidade](docs/EXPORT_SAFETY.md). O escopo combina tags, regex de nome e manifesto de IDs com seletores de projeto/pasta por profile. `sync.layout=remote_tree` espelha a hierarquia por identidade; os layouts anteriores continuam disponíveis. As operações remotas dependem das capacidades, permissões e licença da conexão; consulte a [descoberta da API](docs/API_CAPABILITIES.md). A [investigação de n8n 2.50.6](docs/REFAC_PASTAS_TAGS.md) registra evidências históricas, sem garantir suporte universal.
 
 ## Instalação
 
@@ -54,7 +60,35 @@ uv tool install git+https://github.com/SoTahTech-Solucoes-Tecnologicas-LTDA/n8n-
 n8n-agent --help
 ```
 
+Depois de atualizar, confira os projetos que já existiam. A verificação não grava nada; `--apply` aplica só as migrações locais seguras, com backup, e `--include-personal-store` libera ajustes no store pessoal:
+
+```bash
+n8n-agent project migrate --scan ~/repos
+```
+
+A migração nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado. Os backups não guardam valores de segredos: o do config sai sem eles, e o de configs de clientes redige as entradas de outros servidores MCP. Esta versão não lê mais `.env` nem as credenciais do n8nac: a verificação aponta os profiles que dependiam deles, e `--apply --include-personal-store` copia a chave do `.env` para o store pessoal, vinculada ao host. A linha `N8N_API_KEY` continua pendente até você apagá-la do `.env`. A verificação também aponta o que esta versão recusa e a anterior aceitava, como a chave do `n8n-agent.local.json` sem host no mesmo arquivo. Veja [o que cada verificação faz](docs/MIGRACAO.md).
+
+Depois de atualizar, `N8N_API_KEY` exportado no shell sem `N8N_HOST` é recusado em todos os projetos, antes de qualquer requisição. Remova `N8N_API_KEY` do shell e da configuração do cliente MCP para usar a chave salva do profile, ou defina `N8N_HOST` junto. Veja [ambiente depois da atualização](docs/MIGRACAO.md#ambiente-depois-da-atualização).
+
 ## Criar Um Projeto n8n
+
+Para começar pelo assistente:
+
+```bash
+mkdir meu-projeto-n8n
+cd meu-projeto-n8n
+n8n-agent project setup
+```
+
+O assistente prepara arquivos, escolhe profile e modo, configura REST com segredo fora do repositório e registra os clientes selecionados. Criação remota e pull exigem plano autorizado; salvar registros exige também recarregar e aprovar o MCP no cliente. Cancelamento pode ser retomado no mesmo root/profile. Veja [setup, uso sem perguntas e recuperação](docs/SETUP.md) e o [quickstart](docs/QUICKSTART.md).
+
+Para começar sem rede e registrar dois clientes:
+
+```bash
+n8n-agent project setup --non-interactive --local-only --client codex --client claude
+```
+
+O modo local-only persiste até uma mudança explícita de modo. A preparação não comprova catálogo remoto ou execução; o resultado informa essas pendências. Para preparação manual, `project init` mantém o fluxo anterior:
 
 ```bash
 mkdir meu-projeto-n8n
@@ -87,13 +121,22 @@ Ele não inicializa Git. Revise os arquivos e rode `git init` manualmente quando
 
 ## Credenciais e Profiles
 
-Salve credenciais fora do repositório:
+Salve credenciais fora do repositório. A chave vem de uma variável do shell que não é exportada (um `N8N_API_KEY` exportado iria para todo processo e, sem `N8N_HOST`, é recusado):
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
+read -rs CHAVE_N8N   # entrada oculta
+printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set \
   --profile prod \
   --host https://n8n.sotahtech.com/ \
   --api-key-stdin
+unset CHAVE_N8N
+```
+
+Com um gerenciador de segredos, o store guarda só o comando, executado quando uma conexão precisa da chave. No setup, ele roda uma vez: o `doctor` do fim reaproveita a conexão, então o gerenciador pede uma única aprovação.
+
+```bash
+n8n-agent project credentials set --profile prod --host https://n8n.sotahtech.com/ \
+  --api-key-command "op read op://Cofre/n8n-prod/credential"
 ```
 
 Verifique status sem revelar valores:
@@ -127,14 +170,18 @@ N8N_AGENT_PROFILE=staging n8n-agent cloud status --scope
 Para reutilizar a mesma instância em vários projetos, use uma instância global local:
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
+read -rs CHAVE_N8N
+printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set \
   --profile prod \
   --instance acme-prod \
   --host https://n8n.acme.example \
   --api-key-stdin
+unset CHAVE_N8N
 
 n8n-agent project credentials set --profile prod --credential-ref acme-prod
 ```
+
+No setup, `--instance acme-prod` (ou a pergunta **Conexão** do assistente, que lista só nome e host) vincula o profile a uma instância global sem copiar a chave; instâncias existentes nunca são alteradas pelo setup. A precedência entre ambiente, config do repositório, store pessoal e instância, e o isolamento por conexão e profile, estão em [múltiplas instâncias](docs/MULTIPLAS_INSTANCIAS.md#precedência).
 
 ## Escopo Cloud
 
@@ -241,23 +288,15 @@ Comando do servidor:
 n8n-agent mcp
 ```
 
-Config genérica:
+Registre o cliente a partir do projeto inicializado:
 
-```json
-{
-  "mcpServers": {
-    "n8n-agent": {
-      "command": "n8n-agent",
-      "args": ["mcp"],
-      "env": {
-        "N8N_AGENT_ROOT": "."
-      }
-    }
-  }
-}
+```bash
+n8n-agent project register --client codex --scope project
+n8n-agent project register --client codex --scope project --apply
+n8n-agent doctor --format json
 ```
 
-Neste repo de desenvolvimento, `.mcp.json` usa `uv run --project . n8n-agent mcp`. Em projetos consumidores, prefira `n8n-agent mcp`.
+Substitua `codex` por `claude`, `gemini` ou `copilot` (Copilot CLI). O primeiro comando mostra o plano, o segundo aplica a skill e a configuração MCP, preservando outras entradas. Recarregue o cliente e confira a descoberta da skill e do servidor. Consulte os [formatos, conflitos e escopos de registro](docs/REGISTRO_CLIENTES.md).
 
 **Depois da instalação:** a CLI não registra automaticamente MCP/skills em cada cliente. `.mcp.json` atende ao formato do Claude Code; Codex usa `.codex/config.toml` e Gemini CLI usa `.gemini/settings.json`. Veja o [guia de conexão por agente](docs/AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
 
@@ -267,9 +306,9 @@ Neste repo de desenvolvimento, `.mcp.json` usa `uv run --project . n8n-agent mcp
 
 Operações cloud e o servidor MCP exigem que o root resolvido aponte para uma pasta inicializada com `n8n-agent.json`. Isso evita que um MCP global iniciado no diretório errado opere no workspace pai ou em outro projeto.
 
-Para `.mcp.json` versionado em equipe, mantenha `"N8N_AGENT_ROOT": "."`. Assim cada clone usa a própria pasta do projeto sem edição manual.
+O registro de projeto gera `mcp --project-id ID`: procura o projeto no cwd e ancestrais, confere seu ID e continua portátil entre clones. Inicie o cliente dentro desse projeto.
 
-Use caminho absoluto apenas em configuração pessoal/global de MCP, quando a ferramenta for registrada fora do projeto:
+O registro pessoal (`--scope user`) inclui `--root` absoluto e o ID. Se configurar manualmente por variável de ambiente, use o caminho absoluto quando o servidor começar fora do projeto:
 
 ```json
 "N8N_AGENT_ROOT": "/home/usuario/workspace/meu-projeto-n8n"
@@ -331,9 +370,21 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 ## Documentação
 
 - [Quickstart](docs/QUICKSTART.md)
+- [Migração de projetos de versões anteriores](docs/MIGRACAO.md)
+- [Segurança de chaves e credenciais](docs/SEGURANCA_CREDENCIAIS.md)
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)
+- [Registro de MCP e skill por cliente](docs/REGISTRO_CLIENTES.md)
+- [Doctor e identidade REST/MCP](docs/DOCTOR.md)
+- [Capacidades, paginação e gateway](docs/API_CAPABILITIES.md)
+- [Tags](docs/TAGS.md)
+- [Credenciais remotas por schema](docs/REMOTE_CREDENTIALS.md)
+- [Data Tables, schema e preview de linhas](docs/DATA_TABLES.md)
+- [Catálogo e scaffold de nodes](docs/NODE_CATALOG.md)
+- [Organização de projetos, pastas e workflows](docs/REMOTE_ORGANIZATION.md)
+- [Sync da árvore remota e migração](docs/REMOTE_TREE_SYNC.md)
+- [Execução, histórico e rollback](docs/LIFECYCLE.md)
 - [API versus MCP: escolha da conexão e exemplos](docs/AGENTES_E_IDES.md#qual-conexão-usar-para-cada-tarefa)
 - [Investigação de compatibilidade n8n 2.50.6 e roadmap](docs/REFAC_PASTAS_TAGS.md)
 - [Guia de ferramentas MCP](docs/GUIA_FERRAMENTAS.md)
@@ -374,3 +425,7 @@ Ignorado por padrão:
 - `.claude/`, `.idea/`, `.vscode/`
 
 Arquivos legados sensíveis de projetos n8n, como `env.json` e `n8nac-config.json`, também ficam ignorados.
+
+A [matriz de compatibilidade](docs/COMPATIBILITY.md) separa contratos exercitados de validação externa pendente. Os comandos para reproduzir testes, build e smoke do wheel estão em [validação](docs/VALIDATION.md).
+
+A [cobertura do roadmap](docs/ROADMAP_COVERAGE.md) registra os critérios das issues #1–#19, com evidências offline e validações externas pendentes.

@@ -17,14 +17,17 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import (
     active_profile,
+    credential_status,
     examples_dir,
     find_local_config,
     find_project_config,
     load_project_config,
     master_prompt_path,
     project_fingerprint,
+    public_host,
     redact,
     resolve_project_credentials,
     workflows_dir,
@@ -57,11 +60,15 @@ def build_parser() -> argparse.ArgumentParser:
 def _init_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
     path = root / "n8n-agent.json"
+    exists = f"Config já existe: {display_path(path)}. Use --force para substituir."
     if path.exists() and not args.force:
-        raise SystemExit(f"Config já existe: {display_path(path)}. Use --force para substituir.")
+        raise SystemExit(exists)  # erro acionável antes de criar o lock
     profile_data: dict[str, Any] = {}
     if args.host:
-        profile_data["host"] = args.host.rstrip("/")
+        try:  # arquivo versionado: host público, nunca usuário/senha/token na URL
+            profile_data["host"] = public_host(args.host)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     payload = {
         "version": 1,
         "name": args.name or root.name,
@@ -90,7 +97,14 @@ def _init_payload(args: argparse.Namespace) -> dict[str, Any]:
             args.profile: profile_data,
         },
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        # Mesmo lock de project init/setup/set-active: relê dentro da seção para não sobrescrever um config criado em paralelo.
+        with root_lock(root):
+            if path.exists() and not args.force:
+                raise SystemExit(exists)
+            atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    except FileLockError as exc:
+        raise SystemExit(str(exc)) from None
     return {"created": path, "config": payload}
 
 
@@ -116,13 +130,8 @@ def _show_payload(args: argparse.Namespace) -> dict[str, Any]:
         "config": redact({key: value for key, value in config.items() if not key.startswith("_")}),
     }
     if args.with_secrets_status:
-        creds = resolve_project_credentials(root, profile=profile)
-        payload["credentials"] = {
-            "profile": creds.get("profile"),
-            "host_set": bool(creds.get("host")),
-            "api_key_set": bool(creds.get("api_key")),
-            "extra_secrets": sorted((creds.get("secrets") or {}).keys()),
-        }
+        creds = resolve_project_credentials(root, profile=profile)  # presença apenas: nenhum comando de segredo é executado
+        payload["credentials"] = {"profile": creds.get("profile"), **credential_status(creds)}
     return payload
 
 
@@ -148,7 +157,9 @@ def render_text(payload: dict[str, Any]) -> str:
     ]
     credentials = payload.get("credentials")
     if isinstance(credentials, dict):
-        lines.append(f"credentials: host_set={credentials['host_set']} api_key_set={credentials['api_key_set']} extra={','.join(credentials['extra_secrets']) or '-'}")
+        lines.append(f"credentials: host_set={credentials['host_set']} api_key_set={credentials['api_key_set']} source={credentials.get('api_key_source') or '-'} extra={','.join(credentials['extra_secrets']) or '-'}")
+        if credentials.get("blocked"):
+            lines.append(f"BLOQUEADO: {credentials['action']}")
     return "\n".join(lines)
 
 

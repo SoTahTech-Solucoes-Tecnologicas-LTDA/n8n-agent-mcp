@@ -44,12 +44,12 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.fs import read_json
 from n8n_local._shared import (
+    local_root,
     node_index,
     node_line_index,
     parse_assignment,
-    project_root,
+    read_local_json,
     read_workflow_json,
     rename_node_everywhere,
     resolve_workflow_file,
@@ -97,7 +97,7 @@ def _target_node(data: dict[str, Any], args: argparse.Namespace) -> dict[str, An
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     before = read_workflow_json(path)
     after = copy.deepcopy(before)
@@ -124,7 +124,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             old = set_dotted(node, key, value)
             changes.append({"path": key, "working_tree": old, side_b_label: value})
         if args.patch_file:
-            patch = read_json(Path(args.patch_file))
+            patch = read_local_json(root, args.patch_file, label="--patch-file")
             parameters = node.setdefault("parameters", {})
             before_parameters = copy.deepcopy(parameters)
             _merge_patch(parameters, patch)

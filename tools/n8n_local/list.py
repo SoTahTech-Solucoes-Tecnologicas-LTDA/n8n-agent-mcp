@@ -39,7 +39,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.runtime import display_path
 from common.text import compile_user_regex, human_size
-from n8n_local._shared import iter_workflow_files, project_root, workflow_record
+from n8n_local._shared import iter_workflow_files, local_root, workflow_record
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     warnings: list[dict[str, object]] = []
     name_regex = compile_user_regex(args.name, field="name", warnings=warnings)
     records = []

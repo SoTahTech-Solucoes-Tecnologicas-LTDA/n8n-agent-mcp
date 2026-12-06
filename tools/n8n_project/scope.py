@@ -7,6 +7,7 @@ Gerencia o escopo cloud versionável do projeto.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,8 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.cloud_scope import load_cloud_scope, normalize_cloud_scope, write_cloud_scope
+from common.cloud_scope import CLOUD_SCOPE_RELATIVE, load_cloud_scope, normalize_cloud_scope, write_cloud_scope
+from common.file_lock import FileLockError, root_lock
 from common.runtime import display_path, resolve_root
 
 
@@ -58,12 +60,13 @@ def _scope_from_args(args: argparse.Namespace) -> dict[str, Any]:
 
 def _init_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
-    loaded = load_cloud_scope(root)
-    path = loaded["path"]
-    if path.exists() and not args.force:
-        raise SystemExit(f"Cloud scope já existe: {display_path(path)}. Use --force para substituir.")
-    scope = _scope_from_args(args)
-    write_cloud_scope(root, scope)
+    with root_lock(root):  # verificação e criação atômicas frente a setup/scope simultâneos
+        loaded = load_cloud_scope(root)
+        path = loaded["path"]
+        if path.exists() and not args.force:
+            raise SystemExit(f"Cloud scope já existe: {display_path(path)}. Use --force para substituir.")
+        scope = _scope_from_args(args)
+        write_cloud_scope(root, scope)
     return {"root": root, "scope_file": path, "created": True, "scope": scope}
 
 
@@ -75,21 +78,22 @@ def _show_payload(args: argparse.Namespace) -> dict[str, Any]:
 
 def _change_ids(args: argparse.Namespace, *, remove: bool = False) -> dict[str, Any]:
     root = resolve_root(args.root)
-    loaded = load_cloud_scope(root)
-    scope = normalize_cloud_scope(loaded["scope"])
-    ids = list(scope.get("workflowIds") or [])
-    wanted = [str(item).strip() for item in args.workflow_id if str(item).strip()]
-    if remove:
-        remove_set = set(wanted)
-        ids = [item for item in ids if item not in remove_set]
-    else:
-        seen = set(ids)
-        for workflow_id in wanted:
-            if workflow_id not in seen:
-                ids.append(workflow_id)
-                seen.add(workflow_id)
-    scope["workflowIds"] = ids
-    path = write_cloud_scope(root, scope)
+    with root_lock(root):  # relê e grava o manifest sob o lock: alterações simultâneas não se perdem
+        loaded = load_cloud_scope(root)
+        scope = normalize_cloud_scope(loaded["scope"])
+        ids = list(scope.get("workflowIds") or [])
+        wanted = [str(item).strip() for item in args.workflow_id if str(item).strip()]
+        if remove:
+            remove_set = set(wanted)
+            ids = [item for item in ids if item not in remove_set]
+        else:
+            seen = set(ids)
+            for workflow_id in wanted:
+                if workflow_id not in seen:
+                    ids.append(workflow_id)
+                    seen.add(workflow_id)
+        scope["workflowIds"] = ids
+        path = write_cloud_scope(root, scope)
     return {"root": root, "scope_file": path, "changed": True, "scope": scope}
 
 
@@ -123,7 +127,13 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except json.JSONDecodeError as exc:  # antes de ValueError: posição do erro, nunca o conteúdo
+        raise SystemExit(f"JSON inválido em n8n-agent.json, no config local ou em {CLOUD_SCOPE_RELATIVE.as_posix()} "
+                         f"(linha {exc.lineno}, coluna {exc.colno}); corrija o arquivo e repita.") from None
+    except (FileLockError, ValueError, OSError) as exc:  # recusa de caminho (ProtectedPathError) e leitura: mensagem, sem traceback
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

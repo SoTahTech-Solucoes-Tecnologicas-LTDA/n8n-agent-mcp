@@ -50,7 +50,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.excludes import load_excludes
-from common.fs import collect_file_records, file_record, iter_files, resolve_input_paths
+from common.fs import cli_path, collect_file_records, file_record, guard_cli_paths, iter_files
 from common.runtime import resolve_root
 from common.text import human_size
 
@@ -96,11 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def collect_records(args: argparse.Namespace) -> tuple[Path, list[object]]:
     root = resolve_root(args.root)
+    guard_cli_paths(args, root)
     min_size = parse_size(args.min_size)
     excludes = load_excludes(args, root)
     if args.paths:
         records = []
-        for path in resolve_input_paths(root, args.paths):
+        for path in [cli_path(root, value, label="path") for value in args.paths]:
             if path.is_dir():
                 records.extend(
                     [
