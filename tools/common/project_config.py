@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -78,6 +79,10 @@ KEY_COMMAND = "api_key_command"
 _DIRECT_FIELDS = HOST_FIELDS + KEY_FIELDS + (KEY_COMMAND,)
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 MIGRATE_HINT = "`n8n-agent project migrate --apply --include-personal-store`"
+INVALID_HOST = ("Host exige URL HTTP(S) sem usuário, senha, query ou fragmento, e sem barra invertida, espaços ou caracteres de controle "
+                "(ex.: https://n8n.exemplo.com); chaves e tokens ficam no store pessoal (`n8n-agent project credentials set`).")
+STORE_INSIDE_ROOT = ("O store pessoal de credenciais ($XDG_CONFIG_HOME/n8n-agent ou ~/.config/n8n-agent) fica dentro deste repositório, onde a "
+                     "chave iria para o Git: ajuste XDG_CONFIG_HOME (ou HOME) para uma pasta fora do repositório e execute de novo. Nada foi gravado.")
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -318,19 +323,28 @@ def set_project_credentials(
     path: Path | None = None,
     api_key_command: list[str] | None = None,
     outcome: dict[str, Any] | None = None,
+    link: bool = True,
 ) -> Path:
     """Grava no store pessoal, nunca no repositório, a conexão do profile ou da instância global.
 
     credential_ref/instance trocam a conexão direta do profile pela instância: host, chave e comando próprios
-    saem (outcome["direct_connection_replaced"]), segredos extras ficam. A chave fica vinculada ao host do
-    mesmo registro; trocar esse host exige reinformar a chave. api_key_command guarda o comando, não a chave.
+    saem (outcome["direct_connection_replaced"]), segredos extras ficam. link=False (só com instance) altera só a
+    instância, sem tocar no profile deste repositório. A chave fica vinculada ao host do mesmo registro; trocar
+    esse host exige reinformar a chave. api_key_command guarda o comando, não a chave. O host passa pela
+    validação estrita, e um store dentro do repositório é recusado.
     """
     if api_key and api_key_command:
         raise ValueError("Informe a chave (--api-key/--api-key-stdin) ou --api-key-command, não os dois.")
     if credential_ref and instance and credential_ref != instance:
         raise ValueError("--credential-ref e --instance apontam instâncias diferentes; use só um deles.")
+    if not link and (credential_ref or not instance):
+        raise ValueError("--no-link só vale com --instance NOME: atualiza a instância global sem vincular nem alterar o profile deste repositório.")
+    cli = credentials_cli(root)
     if credential_ref and not instance and (host or api_key or api_key_command):
-        raise ValueError(f"--credential-ref só vincula o profile à instância {credential_ref!r}; para alterar host ou chave dela use --instance {credential_ref} --host URL --api-key-stdin (vale para todos os repositórios vinculados).")
+        raise ValueError(f"--credential-ref só vincula o profile à instância {credential_ref!r}; para alterar host ou chave dela use `{cli} set --instance {shlex.quote(credential_ref)} --host URL --api-key-stdin --no-link` (vale para todos os repositórios vinculados).")
+    host = public_host(host) if host else None
+    if is_inside_root(root, path or secret_store_path()):
+        raise ValueError(STORE_INSIDE_ROOT)
     config = load_project_config(root)
     project_id = str(config.get("id") or project_fingerprint(root))
     # O store é compartilhado por todos os repositórios: relê e grava sob o lock, alterando só as chaves deste profile/instância.
@@ -338,23 +352,24 @@ def set_project_credentials(
         store = load_secret_store(path)
         instances = store.setdefault("instances", {})
         if credential_ref and not instance and not isinstance(instances.get(credential_ref), dict):
-            raise ValueError(f"Instância global {credential_ref!r} inexistente no store pessoal: confira os nomes com `n8n-agent project credentials list --instances` ou crie-a com `n8n-agent project credentials set --instance {credential_ref} --host URL --api-key-stdin`. Nada foi gravado.")
-        project = store.setdefault("projects", {}).setdefault(project_id, {})
-        project.setdefault("root", root.resolve().as_posix())
-        profile_data = project.setdefault("profiles", {}).setdefault(profile, {})
-        removed = []
-        if credential_ref or instance:
+            raise ValueError(f"Instância global {credential_ref!r} inexistente no store pessoal: confira os nomes com `n8n-agent project credentials list --instances` ou crie-a com `{cli} set --instance {shlex.quote(credential_ref)} --host URL --api-key-stdin`. Nada foi gravado.")
+        removed, profile_data = [], {}
+        if link:
+            project = store.setdefault("projects", {}).setdefault(project_id, {})
+            project.setdefault("root", root.resolve().as_posix())
+            profile_data = project.setdefault("profiles", {}).setdefault(profile, {})
+        if link and (credential_ref or instance):
             # Host/chave próprios prevaleceriam sobre a instância e a rotação dela não chegaria a este profile.
             removed = [name for name in _DIRECT_FIELDS if profile_data.pop(name, None) is not None]
             profile_data["credentialRef"] = credential_ref or instance
         target = instances.setdefault(instance, {}) if instance else profile_data
         if host:
             current = _first(target, HOST_FIELDS)
-            if _record_key(target)[0] and current and host_identity(current) != host_identity(host) and not (api_key or api_key_command):
+            if _record_key(target)[0] and current and not same_host(current, host) and not (api_key or api_key_command):
                 raise ValueError("A chave salva fica vinculada ao host do próprio registro: para trocar o host, reinforme a chave na mesma chamada (--api-key-stdin ou --api-key-command). Nada foi gravado.")
             for name in HOST_FIELDS:
                 target.pop(name, None)
-            target["host"] = host.rstrip("/")
+            target["host"] = host
         if api_key or api_key_command:
             for name in KEY_FIELDS + (KEY_COMMAND,):
                 target.pop(name, None)
@@ -383,6 +398,8 @@ def link_instance(
     A instância só é criada quando ausente (exige host e api_key); uma existente nunca é alterada. Host, chave
     e comando próprios do profile no store saem, pois prevaleceriam sobre a instância; segredos extras permanecem.
     """
+    if is_inside_root(root, path or secret_store_path()):
+        raise ValueError(STORE_INSIDE_ROOT)
     config = load_project_config(root)
     project_id = str(config.get("id") or project_fingerprint(root))
     with secret_store_lock(path):
@@ -392,7 +409,7 @@ def link_instance(
         if instance not in instances:
             if not host or not api_key:
                 raise ValueError("Instância global ausente exige host e api_key para ser criada.")
-            instances[instance] = {"host": host.rstrip("/"), "api_key": api_key}
+            instances[instance] = {"host": public_host(host), "api_key": api_key}
         project = store.setdefault("projects", {}).setdefault(project_id, {})
         project.setdefault("root", root.resolve().as_posix())
         profile_data = project.setdefault("profiles", {}).setdefault(profile, {})
@@ -415,16 +432,28 @@ def _record_key(record: Any) -> tuple[str | None, Any]:
     return ("plain", key) if key else (None, None)
 
 
-def host_identity(value: Any) -> str:
-    """Forma normalizada para comparar hosts: esquema e nome em minúsculas, sem porta padrão, credenciais,
-    query, barra final, /api/v1 ou /settings/api."""
+def _host_parts(value: Any) -> Any:
+    """Componentes do host pela validação estrita, ou None: só HTTP(S), sem usuário, senha, query, fragmento, barra
+    invertida, espaço ou caractere de controle. Assim o parser da comparação (urlsplit) e o da conexão
+    (requests/urllib3) enxergam o mesmo servidor: 'https://outro\\@legitimo' não passa por 'legitimo'."""
     text = str(value or "").strip()
+    if not text or "?" in text or "#" in text or any(char == "\\" or char.isspace() or not char.isprintable() for char in text):
+        return None
     try:
         parsed = urlsplit(text)
-        name, port = (parsed.hostname or "").lower(), parsed.port
+        parsed.port  # noqa: B018 - porta inválida levanta ValueError
     except ValueError:
-        return text.lower().rstrip("/")
-    scheme = parsed.scheme.lower()
+        return None
+    return parsed if parsed.scheme.lower() in {"http", "https"} and parsed.hostname and "@" not in parsed.netloc else None
+
+
+def host_identity(value: Any) -> str | None:
+    """Forma normalizada para comparar hosts: esquema e nome em minúsculas, sem porta padrão, barra final, /api/v1 ou
+    /settings/api. None quando o host não passa na validação estrita: nunca equivale a outro (use same_host)."""
+    parsed = _host_parts(value)
+    if parsed is None:
+        return None
+    scheme, name, port = parsed.scheme.lower(), parsed.hostname, parsed.port
     name = f"[{name}]" if ":" in name else name
     if port and (scheme, port) not in {("http", 80), ("https", 443)}:
         name += f":{port}"
@@ -436,18 +465,43 @@ def host_identity(value: Any) -> str:
     return urlunsplit((scheme, name, path, "", ""))
 
 
+def same_host(left: Any, right: Any) -> bool:
+    """Mesmo servidor e caminho na forma normalizada; host inválido nunca é igual a nada."""
+    identity = host_identity(left)
+    return identity is not None and identity == host_identity(right)
+
+
 def public_host(value: str) -> str:
-    """Host que pode ir para arquivo do repositório: URL HTTP(S) sem usuário, senha, query ou fragmento."""
-    text = str(value).strip()
-    try:
-        parsed = urlsplit(text)
-        parsed.port  # noqa: B018 - porta inválida levanta ValueError
-        valid = parsed.scheme in {"http", "https"} and bool(parsed.hostname) and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ValueError("Host do config do repositório exige URL HTTP(S) sem usuário, senha, query ou fragmento; chaves e tokens ficam no store pessoal (`n8n-agent project credentials set`).")
-    return text.rstrip("/")
+    """Host que pode ir para arquivo do repositório ou para o store: o valor sem barra final, se passar na validação
+    estrita (ValueError acionável, sem ecoar o valor, se não passar)."""
+    if _host_parts(value) is None:
+        raise ValueError(INVALID_HOST)
+    return str(value).strip().rstrip("/")
+
+
+def connection_url(value: Any) -> str:
+    """URL base da conexão montada dos componentes do host validado (esquema://nome[:porta]/caminho), nunca da
+    string recebida; host fora da validação estrita é recusado antes de qualquer rede."""
+    parsed = _host_parts(value)
+    if parsed is None:
+        raise CredentialSecurityError("Host da conexão REST recusado. " + INVALID_HOST + " Nenhuma requisição foi feita.")
+    name = parsed.hostname
+    netloc = (f"[{name}]" if ":" in name else name) + (f":{parsed.port}" if parsed.port else "")
+    return urlunsplit((parsed.scheme.lower(), netloc, parsed.path.rstrip("/"), "", ""))
+
+
+def _host_secret(value: Any) -> bool:
+    """Host que pode carregar senha ou token: usuário/senha na autoridade, query ou fragmento."""
+    text = str(value or "")
+    authority = re.split(r"[/?#]", text.split("://", 1)[-1], maxsplit=1)[0]
+    return "@" in authority or "?" in text or "#" in text
+
+
+def shown_host(value: Any) -> str | None:
+    """Host para exibição: o próprio quando passa na validação estrita; senão '<redacted>' (nunca senha ou token)."""
+    if not value:
+        return None
+    return str(value).strip().rstrip("/") if _host_parts(value) is not None else "<redacted>"
 
 
 def _literal_secret(value: Any) -> bool:
@@ -460,14 +514,17 @@ def _literal_secret(value: Any) -> bool:
 
 
 def profile_secret_fields(profile: Any) -> list[str]:
-    """Nomes dos campos de segredo de um profile de config do repositório; nunca os valores."""
+    """Nomes dos campos de segredo de um profile (ou do nível raiz) de config do repositório; nunca os valores.
+
+    Contam chave, comando, valores literais de `secrets` e host com usuário, senha, query ou fragmento (pode levar
+    senha ou token; corrigir é deixar só esquema://servidor[:porta]/caminho)."""
     if not isinstance(profile, dict):
         return []
     fields = [name for name in KEY_FIELDS + (KEY_COMMAND,) if profile.get(name)]
     secrets = profile.get("secrets")
     if isinstance(secrets, dict):
         fields += [f"secrets.{name}" for name, value in secrets.items() if _literal_secret(value)]
-    return fields
+    return fields + [name for name in HOST_FIELDS if isinstance(profile.get(name), str) and _host_secret(profile[name])]
 
 
 def _config_file(path: Any) -> dict[str, Any]:
@@ -479,9 +536,12 @@ def _config_file(path: Any) -> dict[str, Any]:
 
 
 def config_secret_fields(path: Any) -> dict[str, list[str]]:
-    """profile → campos de segredo de um arquivo de config do repositório (versionado ou local)."""
-    profiles = _config_file(path).get("profiles")
+    """profile → campos de segredo de um arquivo de config do repositório (versionado ou local); "" = nível raiz,
+    que nenhuma conexão usa, mas continua sendo segredo no arquivo."""
+    data = _config_file(path)
+    profiles = data.get("profiles")
     found = {str(name): profile_secret_fields(item) for name, item in profiles.items()} if isinstance(profiles, dict) else {}
+    found[""] = profile_secret_fields({key: value for key, value in data.items() if key != "profiles"})
     return {name: fields for name, fields in found.items() if fields}
 
 
@@ -531,21 +591,61 @@ _HOST_ORIGINS = {
 }
 
 
-def _binding_message(record: tuple[str, ...], selected: str, host_source: str | None) -> str:
-    label, fix = (f"da instância {record[1]!r}", f"`n8n-agent project credentials set --instance {record[1]} --host URL --api-key-stdin` (vale para todos os repositórios vinculados)") \
-        if record[0] == "instance" else (f"do profile {selected!r}", f"`n8n-agent project credentials set --profile {selected} --host URL --api-key-stdin`")
-    origin = _HOST_ORIGINS.get(host_source or "", "outra fonte").replace("<profile>", selected)
-    return (f"A chave {label} no store pessoal está vinculada ao host salvo nesse registro, mas o host efetivo vem de {origin} e é outro: "
+def credentials_cli(root: Path) -> str:
+    """Prefixo das dicas: em `project credentials` o --root vem antes do subcomando."""
+    return f"n8n-agent project credentials --root {shlex.quote(str(Path(root).resolve()))}"
+
+
+def _origin(host_source: str | None, selected: str) -> str:
+    return _HOST_ORIGINS.get(host_source or "", "outra fonte").replace("<profile>", selected)
+
+
+def _record_fix(record: tuple[str, ...], selected: str, root: Path) -> tuple[str, str]:
+    """(rótulo, comando) do registro do store; --no-link altera a instância sem reapontar o profile deste repositório."""
+    if record[0] == "instance":
+        return f"da instância {record[1]!r}", f"`{credentials_cli(root)} set --instance {shlex.quote(record[1])} --host URL --api-key-stdin --no-link` (vale para todos os repositórios vinculados)"
+    return f"do profile {selected!r}", f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`"
+
+
+def _binding_message(record: tuple[str, ...], selected: str, host_source: str | None, root: Path) -> str:
+    label, fix = _record_fix(record, selected, root)
+    return (f"A chave {label} no store pessoal está vinculada ao host salvo nesse registro, mas o host efetivo vem de {_origin(host_source, selected)} e é outro: "
             f"a chave não é enviada a outro host. Remova o host divergente ou, se a troca é intencional, atualize o registro com {fix}. Nenhuma requisição foi feita.")
+
+
+def _key_bound(key: Any, host: Any, records: tuple[Any, ...]) -> bool:
+    """Algum registro pessoal guarda esta mesma chave junto deste host."""
+    return any(_first(data, KEY_FIELDS) == key and same_host(_first(data, HOST_FIELDS), host) for data in records)
+
+
+def _env_key_message(name: str, selected: str, host_source: str | None, root: Path) -> str:
+    drop = "remova N8N_API_KEY do ambiente" if name == "N8N_API_KEY" else f"remova apiKeyEnv ({name}) do profile no config"
+    return (f"A chave do ambiente ({name}) só é enviada ao host do ambiente (N8N_HOST/N8N_API_URL) ou a um host que um registro pessoal vincula a ela "
+            f"(a mesma chave salva com o host no store pessoal ou no n8n-agent.local.json, ou apiKeyEnv junto do host no n8n-agent.local.json), "
+            f"mas o host efetivo vem de {_origin(host_source, selected)}: a chave não é enviada. Defina também N8N_HOST com o host desta chave, "
+            f"{drop} para usar a chave salva do profile, ou salve a chave junto do host com "
+            f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
+
+
+def _local_key_message(selected: str, host_source: str | None, root: Path) -> str:
+    problem = f"o host efetivo vem de {_origin(host_source, selected)} e é outro" if host_source else "o arquivo não define o host e nenhum registro do store pessoal guarda esta chave com o host efetivo"
+    return (f"A chave do n8n-agent.local.json (profile {selected!r}) só é enviada ao host do mesmo arquivo, mas {problem}: a chave não é enviada. "
+            f"Defina profiles.{selected}.host no n8n-agent.local.json com o host desta chave (e remova o divergente), ou mova a chave para o store pessoal com "
+            f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
 
 
 def resolve_project_credentials(root: Path, *, profile: str | None = None) -> dict[str, Any]:
     """Host, chave e segredos do profile, sem rede, sem executar comandos e sem gravar.
 
     Precedência por campo: ambiente → config do repositório (o local sobrepõe o versionado) → profile no store
-    pessoal → instância global (credentialRef). Segredos em config versionado bloqueiam o profile; a chave do
-    store só vale com o host do mesmo registro (registro legado sem host fica "pending" até o primeiro uso).
-    Bloqueado ou por comando, `api_key` vem None; abrir conexão é com connection_credentials.
+    pessoal → instância global (credentialRef). Segredos em config versionado bloqueiam o profile; o host efetivo
+    passa pela validação estrita. Vínculo da chave ao host: a do store só vale com o host do mesmo registro
+    (registro legado sem host fica "pending" até o primeiro uso); a do n8n-agent.local.json, com o host do mesmo
+    arquivo (sem host nele, com o host salvo junto da mesma chave no store); a do ambiente (N8N_API_KEY, apiKeyEnv),
+    com o host do ambiente ou com um host que um registro pessoal vincula a ela (a mesma chave salva com o host, ou
+    apiKeyEnv junto do host no n8n-agent.local.json). O host do config versionado nunca escolhe sozinho o destino de
+    uma chave. Bloqueado ou por comando, `api_key` vem None; abrir conexão é com connection_credentials.
+    blocked_reason: versioned_secret, invalid_host ou host_binding.
     """
     config = load_project_config(root)
     selected = active_profile(config, profile)
@@ -563,18 +663,37 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     host_source, host = next(((source, value) for source, value in (
         ("env", _env_value("N8N_HOST", "N8N_API_URL")), ("local_config", _first(local, HOST_FIELDS)), ("config", _first(versioned, HOST_FIELDS)),
         ("store", _first(stored, HOST_FIELDS)), ("instance", _first(instance, HOST_FIELDS))) if value), (None, None))
-    host = str(host).removesuffix("/api/v1").rstrip("/") if host else None
+    host = str(host).strip().removesuffix("/api/v1").rstrip("/") if host else None
 
     leaked = profile_secret_fields(versioned)
     blocked = (f"O config versionado {Path(config['_configFile']).name} guarda segredo do profile {selected!r} ({', '.join(leaked)}), que nunca é usado. "
-               f"Mova-o para o store pessoal com {MIGRATE_HINT} ou salve a chave com `n8n-agent project credentials set --profile {selected} --api-key-stdin` "
-               "e remova o campo do arquivo; se ele já foi publicado no Git, gere outra chave no n8n. Nenhuma requisição foi feita.") if leaked else None
+               f"Mova chave e segredos para o store pessoal com {MIGRATE_HINT} ou salve a chave com `{credentials_cli(root)} set --profile {shlex.quote(selected)} --api-key-stdin` "
+               "e remova o campo do arquivo (num host, deixe só esquema://servidor[:porta]/caminho); se ele já foi publicado no Git, gere outra chave (ou senha) no serviço. "
+               "Nenhuma requisição foi feita.") if leaked else None
+    reason = "versioned_secret" if leaked else None
+    if host and host_identity(host) is None:  # nunca tenta outro host no lugar do recusado
+        blocked = blocked or f"O host efetivo vem de {_origin(host_source, selected)} e foi recusado. {INVALID_HOST} Corrija o host nessa fonte. Nenhuma requisição foi feita."
+        reason, host = reason or "invalid_host", None
     key_env = _first(merged, ("apiKeyEnv", "api_key_env"))
-    key_source, key, command, record, binding = None, None, None, None, None
+    key_source, key, command, record, binding, unbound = None, None, None, None, None, None
     if (env_key := _env_value("N8N_API_KEY", str(key_env) if key_env else None)):
-        key_source, key = "env", env_key  # explícita do processo: sem vínculo
+        key_source, key = "env", env_key
+        # Explícita do processo: segue com o host do ambiente ou com um host que um registro pessoal vincula a esta chave
+        # (o mesmo valor salvo junto do host, ou apiKeyEnv com o host no n8n-agent.local.json).
+        name = "N8N_API_KEY" if os.environ.get("N8N_API_KEY") else str(key_env)
+        if host and host_source != "env":
+            if _key_bound(env_key, host, (local, stored, instance)) or (_first(local, ("apiKeyEnv", "api_key_env")) == name and same_host(_first(local, HOST_FIELDS), host)):
+                binding = "bound"
+            else:
+                unbound = _env_key_message(name, selected, host_source, root)
     elif _first(local, KEY_FIELDS):
         key_source, key = "local_config", _first(local, KEY_FIELDS)
+        # Presa ao host do mesmo arquivo; sem host nele, só ao host salvo junto da mesma chave no store pessoal.
+        local_host = _first(local, HOST_FIELDS)
+        if host and (same_host(local_host, host) if local_host else _key_bound(key, host, (stored, instance))):
+            binding = "bound"
+        elif host:
+            unbound = _local_key_message(selected, host_source if local_host else None, root)
     elif _first(versioned, KEY_FIELDS):
         key_source = "versioned_config"  # bloqueada acima
     else:
@@ -586,11 +705,16 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
                 bound = _first(data, HOST_FIELDS)
                 if not bound:
                     binding = "pending" if host else None
-                elif host and host_identity(bound) != host_identity(host):
-                    blocked = blocked or _binding_message(location, selected, host_source)
-                else:
+                elif host_identity(bound) is None:
+                    label, fix = _record_fix(location, selected, root)
+                    unbound = f"O host salvo no registro {label} no store pessoal foi recusado e a chave desse registro não é enviada. {INVALID_HOST} Corrija-o com {fix}. Nenhuma requisição foi feita."
+                elif same_host(bound, host):
                     binding = "bound"
+                elif host:
+                    unbound = _binding_message(location, selected, host_source, root)
                 break
+    if unbound and not blocked:
+        blocked, reason = unbound, "host_binding"
 
     secrets: dict[str, str] = {}
     commands: set[str] = set()
@@ -616,8 +740,8 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
         "host_source": host_source,
         "host_binding": binding,
         "blocked": blocked,
-        # Motivo estável para quem precisa reagir ao bloqueio (setup, migrate): segredo versionado ou chave de outro host.
-        "blocked_reason": ("versioned_secret" if leaked else "host_binding") if blocked else None,
+        # Motivo estável para quem precisa reagir ao bloqueio (setup, migrate): segredo versionado, host recusado ou chave de outro host.
+        "blocked_reason": reason if blocked else None,
         "key_record": record,
         "key_command": command,
         "secrets": secrets,
@@ -648,8 +772,10 @@ def _store_record(store: dict[str, Any], record: tuple[str, ...]) -> dict[str, A
     return data if isinstance(data, dict) and data else None
 
 
-def _bind_legacy_host(record: tuple[str, ...], host: str, selected: str) -> None:
-    """Vínculo no primeiro uso (TOFU): grava o host efetivo no mesmo registro; store ocupado → segue sem vincular."""
+def _bind_legacy_host(record: tuple[str, ...], host: str, selected: str, root: Path) -> None:
+    """Vínculo no primeiro uso (TOFU): grava o host efetivo, validado, no mesmo registro; store ocupado → segue sem vincular."""
+    if host_identity(host) is None:
+        raise CredentialSecurityError("Host recusado para o vínculo da chave. " + INVALID_HOST + " Nenhuma requisição foi feita.")
     try:
         with secret_store_lock(timeout=0):
             store = load_secret_store()
@@ -657,8 +783,8 @@ def _bind_legacy_host(record: tuple[str, ...], host: str, selected: str) -> None
             if data is None or _record_key(data)[0] is None:
                 return
             bound = _first(data, HOST_FIELDS)
-            if bound and host_identity(bound) != host_identity(host):
-                raise CredentialSecurityError(_binding_message(record, selected, None))
+            if bound and not same_host(bound, host):
+                raise CredentialSecurityError(_binding_message(record, selected, None, root))
             if not bound:
                 data["host"] = host
                 save_secret_store(store)
@@ -676,7 +802,7 @@ def connection_credentials(root: Path, *, profile: str | None = None) -> dict[st
         raise CredentialSecurityError(str(resolved["blocked"]))
     record = resolved.get("key_record")
     if record and resolved.get("host_binding") == "pending":
-        _bind_legacy_host(tuple(record), str(resolved["host"]), str(resolved.get("profile")))
+        _bind_legacy_host(tuple(record), str(resolved["host"]), str(resolved.get("profile")), root)
     key = resolved.get("api_key")
     if not key and resolved.get("api_key_source") == "command":
         key = run_secret_command(resolved.get("key_command") or [], label="API key REST")
@@ -688,7 +814,8 @@ def redact(value: Any) -> Any:
         redacted: dict[str, Any] = {}
         for key, item in value.items():
             lowered = str(key).lower().replace("-", "_")
-            if any(hint in lowered for hint in SECRET_FIELD_HINTS):
+            # Host com usuário/senha, query ou fragmento (gravado por versões antigas) também é segredo.
+            if any(hint in lowered for hint in SECRET_FIELD_HINTS) or (key in HOST_FIELDS and isinstance(item, str) and _host_secret(item)):
                 redacted[key] = "<redacted>"
             else:
                 redacted[key] = redact(item)

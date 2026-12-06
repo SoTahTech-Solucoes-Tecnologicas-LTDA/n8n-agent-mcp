@@ -10,13 +10,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import time
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
-from common.project_config import active_profile, load_project_config, load_secret_store, require_project_root
+from common.project_config import active_profile, credentials_cli, host_identity, load_project_config, load_secret_store, require_project_root, same_host
 from common.project_mode import assert_cloud_allowed
 from common.secret_refs import SecretCommandError, run_secret_command, secret_command
 
@@ -32,6 +33,8 @@ class NativeMCPError(RuntimeError):
 def safe_url(value: str | None) -> str | None:
     if not value:
         return None
+    if any(char == "\\" or char.isspace() or not char.isprintable() for char in str(value).strip()):
+        return "<invalid-url>"  # parsers divergem nessa forma: mostrar um host seria enganoso
     try:
         parsed = urlsplit(value)
         host = parsed.hostname or ""
@@ -50,6 +53,7 @@ class NativeConnection:
     profile: str
     namespace: str
     token_command: list[str] | None = field(default=None, repr=False)  # referência por comando, executada só ao conectar
+    blocked: str | None = None  # token salvo cuja URL efetiva não é a do mesmo registro: nunca é enviado
 
 
 def _secret(value: Any) -> str | None:
@@ -64,7 +68,9 @@ def _secret(value: Any) -> str | None:
 def native_connection(root: Path, profile: str | None = None) -> NativeConnection:
     """Resolve only personal secrets/env, never keys/tokens in versioned config.
 
-    Token por comando ({"command": [...]}) não é executado aqui: o namespace usa o comando, não o valor.
+    Token por comando ({"command": [...]}) não é executado aqui: o namespace usa o comando, não o valor. Como a chave
+    REST, o token salvo (profile ou instância) só vai à nativeMcpUrl do mesmo registro: N8N_MCP_URL ou URL de outro
+    registro diferente deixam a conexão em `blocked`. N8N_MCP_TOKEN é escolha explícita do processo.
     """
     root = require_project_root(Path(root), operation="native MCP")
     try:
@@ -75,21 +81,32 @@ def native_connection(root: Path, profile: str | None = None) -> NativeConnectio
         profile_config = config.get("profiles", {}).get(selected, {})
         ref = profile_config.get("credentialRef") or profile_config.get("credential_ref") or stored.get("credentialRef") or stored.get("credential_ref")
         instance = store.get("instances", {}).get(str(ref), {}) if ref else {}
-        secrets = {**instance.get("secrets", {}), **stored.get("secrets", {})}
+        records = {"profile": dict(stored.get("secrets", {})), "instance": dict(instance.get("secrets", {}))}
     except (ValueError, OSError, TypeError, AttributeError):
         raise NativeMCPError("invalid_configuration", "Configuração pessoal de profiles/segredos inválida; conteúdo omitido por segurança.") from None
+    secrets = {**records["instance"], **records["profile"]}
     url = os.environ.get("N8N_MCP_URL") or _secret(secrets.get("nativeMcpUrl"))
     token_ref = secrets.get("nativeMcpToken")
     command = None if os.environ.get("N8N_MCP_TOKEN") else secret_command(token_ref.get("command") if isinstance(token_ref, dict) else None)
     token = os.environ.get("N8N_MCP_TOKEN") or (None if command else _secret(token_ref))
+    blocked = None
+    if (token or command) and not os.environ.get("N8N_MCP_TOKEN"):
+        owner = "profile" if "nativeMcpToken" in records["profile"] else "instance"
+        bound = _secret(records[owner].get("nativeMcpUrl"))
+        if not same_host(bound, url):
+            label, target = (f"da instância {ref!r}", f"--instance {shlex.quote(str(ref))} --no-link") if owner == "instance" else (f"do profile {selected!r}", f"--profile {shlex.quote(selected)}")
+            origin = "N8N_MCP_URL do ambiente" if os.environ.get("N8N_MCP_URL") else "nativeMcpUrl de outro registro do store pessoal"
+            blocked = (f"O token do MCP nativo {label} no store pessoal só é enviado à nativeMcpUrl do mesmo registro, mas "
+                       + (f"a URL efetiva vem de {origin} e é outra" if bound else "esse registro não tem nativeMcpUrl")
+                       + f": o token não é enviado. Remova a URL divergente ou salve URL e token juntos com `{credentials_cli(root)} set {target} "
+                       "--secret nativeMcpUrl=URL --native-token-command \"...\"`. Nenhuma requisição foi feita.")
     namespace = hashlib.sha256(json.dumps([str(root.resolve()), selected, url, token if not command else {"command": command}]).encode()).hexdigest()
-    return NativeConnection(url, token, selected, namespace, command)
+    return NativeConnection(url, token, selected, namespace, command, blocked)
 
 
 class NativeMCPClient:
     def __init__(self, url: str, token: str | None, *, timeout: float = 30, session: Any = None, total_timeout: float | None = None):
-        parsed = urlsplit(url)
-        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        if host_identity(url) is None:  # mesma validação estrita do host REST (sem credenciais, query, fragmento, barra invertida ou espaços)
             raise NativeMCPError("invalid_configuration", "URL MCP deve ser HTTP(S), sem credenciais, query ou fragmento; copie Server URL em Connect.")
         if timeout <= 0:
             raise ValueError("timeout deve ser positivo")
@@ -108,6 +125,8 @@ class NativeMCPClient:
         require_project_root(root, operation="native MCP")
         assert_cloud_allowed(root, allow_cloud=allow_cloud, operation="native MCP")
         connection = native_connection(root, profile)
+        if connection.blocked:  # antes de executar o comando de segredo e de qualquer rede
+            raise NativeMCPError("host_binding", connection.blocked)
         if not connection.url:
             raise NativeMCPError("not_configured", "MCP nativo opcional sem URL; use N8N_MCP_URL ou segredo nativeMcpUrl do profile.")
         token = connection.token

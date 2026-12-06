@@ -54,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     set_cmd.add_argument("--native-token-command", help="Comando que imprime o token do MCP nativo (segredo nativeMcpToken); " + COMMAND_HELP)
     set_cmd.add_argument("--credential-ref", help="Vincula o profile a uma instância global existente; remove host/chave/comando próprios do profile.")
     set_cmd.add_argument("--instance", help="Salva host/API key em instances.<nome> e aponta o profile para essa instância, removendo a conexão direta do profile.")
+    set_cmd.add_argument("--no-link", action="store_true", help="Com --instance: altera só a instância global (vale para todos os repositórios vinculados), sem vincular nem alterar o profile deste repositório.")
     set_cmd.add_argument(
         "--secret",
         action="append",
@@ -106,6 +107,10 @@ def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit(str(exc)) from None
     if not any([args.host, api_key, command, secrets, args.credential_ref, args.instance]):
         raise SystemExit("Nada para salvar. Informe --host, --api-key-stdin/--api-key-command, --secret, --native-token-command, --credential-ref ou --instance.")
+    if args.no_link and (args.credential_ref or not args.instance):
+        raise SystemExit("--no-link só vale com --instance NOME: atualiza a instância global sem vincular nem alterar o profile deste repositório.")
+    if args.no_link and not (args.host or api_key or command or secrets):
+        raise SystemExit("--no-link altera só a instância: informe --host, --api-key-stdin/--api-key-command, --secret ou --native-token-command.")
     outcome: dict[str, Any] = {}
     try:
         path = set_project_credentials(
@@ -118,12 +123,15 @@ def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
             instance=args.instance,
             api_key_command=command,
             outcome=outcome,
+            link=not args.no_link,
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    resolved = resolve_project_credentials(root, profile=profile)
-    payload = {"store": path, "project_id": config.get("id"), "profile": profile, **connection_status(resolved)}
-    if args.credential_ref or args.instance:
+    if args.no_link:  # o profile deste repositório não muda: mostra só a instância
+        payload = {"store": path, "project_id": config.get("id"), "instance": args.instance, "linked": False, **_instance_status(load_secret_store()["instances"].get(args.instance))}
+    else:
+        payload = {"store": path, "project_id": config.get("id"), "profile": profile, **connection_status(resolve_project_credentials(root, profile=profile))}
+    if (args.credential_ref or args.instance) and not args.no_link:
         payload["direct_connection_replaced"] = outcome["direct_connection_replaced"]
     commands = [command, secrets["nativeMcpToken"]["command"] if args.native_token_command else None]
     if any(argv and shutil.which(argv[0]) is None for argv in commands):
@@ -219,6 +227,11 @@ def render_text(payload: dict[str, Any]) -> str:
     if payload.get("store"):
         lines.append(f"store: {display_path(payload['store'])}")
     lines.append(f"project_id: {payload['project_id']}")
+    if payload.get("linked") is False:
+        lines.append(f"instance: {payload['instance']} (profile deste repositório não alterado)")
+        lines.append(f"credentials: {_status_text(payload)}")
+        lines.extend(payload.get("warnings", []))
+        return "\n".join(lines)
     if "profile" in payload:
         lines.append(f"profile: {payload['profile']}")
         if payload.get("credential_ref"):

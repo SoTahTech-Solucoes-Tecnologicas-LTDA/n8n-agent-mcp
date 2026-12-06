@@ -18,7 +18,7 @@ N8N_AGENT_PROFILE=staging n8n-agent cloud status --scope
 ## Credenciais fora do repo
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set --profile prod --host https://n8n.example.com --api-key-stdin
+printf '%s' "$CHAVE_PROD" | n8n-agent project credentials set --profile prod --host https://n8n.example.com --api-key-stdin
 n8n-agent project credentials list
 n8n-agent project credentials test --profile prod
 ```
@@ -38,7 +38,7 @@ Cada instância n8n pode ser salva uma única vez no store pessoal e servir a qu
 Para evitar duplicar API key quando vários projetos usam a mesma instância:
 
 ```bash
-printf "$N8N_API_KEY" | n8n-agent project credentials set \
+printf '%s' "$CHAVE_PROD" | n8n-agent project credentials set \
   --profile prod \
   --instance acme-prod \
   --host https://n8n.acme.example \
@@ -52,6 +52,15 @@ n8n-agent project credentials set --profile prod --credential-ref acme-prod
 ```
 
 `credentialRef` salvo no credentials store local não expõe segredo no repo. `--credential-ref` e `--instance` trocam a conexão direta do profile pela instância: host, chave e comando próprios do profile no store saem (a saída informa `direct_connection_replaced`), e os segredos extras ficam. Assim uma rotação da instância chega a este repositório. `--credential-ref` de instância inexistente é recusado. `project credentials list --instances` lista as instâncias sem valores.
+
+Para alterar só a instância (por exemplo, girar a chave ou vincular o host de uma instância legada) sem vincular nem alterar o profile do repositório atual, use `--no-link`:
+
+```bash
+printf '%s' "$NOVA_CHAVE" | n8n-agent project credentials --root /caminho/do/repo set \
+  --instance acme-prod --host https://n8n.acme.example --api-key-stdin --no-link
+```
+
+A mudança vale para todos os repositórios vinculados à instância. Em `project credentials`, o `--root` vem antes do subcomando.
 
 ### Escolha no setup
 
@@ -70,7 +79,7 @@ n8n-agent project setup --non-interactive --connected --profile prod \
 
 No assistente, a pergunta **Conexão** mostra as instâncias salvas apenas com nome e host, nunca chaves. Responda com o nome de uma instância existente, com um nome novo (o setup pede host e a chave com entrada oculta) ou `direta`, para host e chave somente deste repositório. A ferramenta MCP `project_setup` aceita `instance`; para criar uma instância por ela, o host vem de `host` e a chave de `N8N_API_KEY`.
 
-- O setup nunca altera uma instância existente. Host ou chave informados (opção ou ambiente) diferentes dos dela geram erro, sem gravar credenciais. Opção e ambiente também precisam concordar entre si, porque o ambiente prevaleceria em tempo de execução. Para atualizar a instância conscientemente, use `project credentials set --instance NOME --host URL --api-key-stdin`: a mudança vale para todos os repositórios vinculados e também vincula o profile atual.
+- O setup nunca altera uma instância existente. Host ou chave informados (opção ou ambiente) diferentes dos dela geram erro, sem gravar credenciais. Opção e ambiente também precisam concordar entre si, porque o ambiente prevaleceria em tempo de execução. Para atualizar a instância conscientemente, use `project credentials set --instance NOME --host URL --api-key-stdin`: a mudança vale para todos os repositórios vinculados e também vincula o profile atual. Com `--no-link`, só a instância muda.
 - O host salvo na instância precisa estar na forma base (por exemplo, sem `/settings/api`). A execução usa o valor salvo como está, então o setup recusa uma instância cujo host apontaria para outra URL e indica como corrigi-la. A mesma regra vale para hosts do config do repositório e do store.
 - Uma instância inexistente só é criada com host e chave desta execução. Sem eles, o setup para com erro acionável. `direta` é nome reservado.
 - O vínculo é o `credentialRef` do profile no store pessoal, nunca em arquivo versionado. Host e chave próprios do profile no store prevalecem sobre a instância. Por isso, ao vincular, o setup os remove quando são iguais aos da instância, e uma rotação feita na instância passa a valer neste repositório. Se forem diferentes, o setup recusa: use outro profile. `project credentials set --credential-ref` também os remove, como escolha explícita do usuário. Stores gravados por versões anteriores podem ter os dois; nesse caso a conexão direta continua valendo.
@@ -94,11 +103,17 @@ Os comandos `cloud`, `project credentials test`, `doctor --online` e as ferramen
 | `credentialRef` | config do repositório → store pessoal |
 | segredos extras | profile no store pessoal → config do repositório → instância global |
 
-O ambiente explícito sempre prevalece, inclusive sobre a instância vinculada. Os campos continuam independentes, mas uma chave do store pessoal só é usada com o host salvo no mesmo registro: o profile, ou a instância quando a chave vem dela. Esse é o vínculo da chave ao host. Se o host efetivo for outro na forma normalizada, a conexão é recusada antes de qualquer requisição, com uma mensagem que indica a fonte do host divergente. Isso vale para host vindo do ambiente, do config do repositório ou do host próprio do profile sobre a chave da instância. Por exemplo, um `credentialRef` com `host` no `n8n-agent.json` não envia a chave da instância global a outro servidor. Um registro legado, com chave e sem host, é vinculado ao host efetivo no primeiro uso. Chave do ambiente (`N8N_API_KEY`, `apiKeyEnv`) ou de `n8n-agent.local.json` não passa por vínculo: só `N8N_API_KEY` no ambiente com o host da instância continua funcionando.
+O ambiente explícito prevalece como fonte, inclusive sobre a instância vinculada, mas cada chave só segue para um host que a vincula. Esse é o vínculo da chave ao host:
 
-Nos comandos `cloud`, `--host` e `--api-key` só valem juntos e, então, substituem todas as fontes da tabela. Um deles sozinho é recusado: valor da linha de comando nunca se combina com valor salvo. Segredo em config versionado (`api_key`, `apiKey`, `N8N_API_KEY`, `api_key_command` ou valor literal em `secrets`) nunca é usado. O profile fica bloqueado até a migração com `n8n-agent project migrate --apply --include-personal-store` ou `project credentials set --api-key-stdin`. `n8n-agent.local.json` continua aceito, com aviso do doctor. `project credentials list` mostra o `credentialRef` efetivo, a origem da chave (`api_key_source`), o vínculo (`host_binding`) e o motivo de um bloqueio. URL e token do MCP nativo seguem `N8N_MCP_URL`/`N8N_MCP_TOKEN` → profile no store pessoal → instância global. O token também aceita referência por comando (`--native-token-command`). Detalhes em [Segurança de chaves e credenciais](SEGURANCA_CREDENCIAIS.md).
+- Chave do store pessoal: só com o host salvo no mesmo registro, o profile ou a instância quando a chave vem dela. Um registro legado, com chave e sem host, é vinculado ao host efetivo no primeiro uso.
+- Chave do `n8n-agent.local.json`: só com o host do mesmo arquivo; sem host nele, só com o host salvo junto da mesma chave no store pessoal.
+- Chave do ambiente (`N8N_API_KEY` ou a variável de `apiKeyEnv`): com o host do ambiente (`N8N_HOST`/`N8N_API_URL`) ou com um host que um registro pessoal vincula a ela (a mesma chave salva junto do host no store ou no `n8n-agent.local.json`, ou `apiKeyEnv` junto do host no `n8n-agent.local.json`). Por isso, `N8N_API_KEY` no ambiente com o host da instância ou do `n8n-agent.json` é recusado, a menos que a mesma chave esteja salva com esse host; defina também `N8N_HOST`. Nos exemplos, a chave vem de uma variável qualquer do shell, não de um `N8N_API_KEY` exportado.
 
-Revise mudanças de `host`, `credentialRef` e `apiKeyEnv` em `n8n-agent.json` como revisaria uma credencial. Um host divergente é recusado, mas `apiKeyEnv` escolhe qual variável do seu ambiente é enviada.
+Fora disso, a conexão é recusada antes de qualquer requisição, com uma mensagem que indica a fonte do host e o comando de correção. Por exemplo, um `credentialRef` com `host` no `n8n-agent.json` não envia a chave da instância global a outro servidor, e um host do `n8n-agent.json` nunca escolhe sozinho o destino de uma chave. Todo host passa pela validação estrita (sem usuário, senha, query, fragmento, barra invertida, espaços ou caracteres de controle), em qualquer fonte.
+
+Nos comandos `cloud`, `--host` e `--api-key` só valem juntos e, então, substituem todas as fontes da tabela. Um deles sozinho é recusado: valor da linha de comando nunca se combina com valor salvo. Segredo em config versionado (`api_key`, `apiKey`, `N8N_API_KEY`, `api_key_command`, valor literal em `secrets` ou host com usuário, senha ou token) nunca é usado. O profile fica bloqueado até a migração com `n8n-agent project migrate --apply --include-personal-store` ou `project credentials set --api-key-stdin`. `n8n-agent.local.json` continua aceito, com aviso do doctor. `project credentials list` mostra o `credentialRef` efetivo, a origem da chave (`api_key_source`), o vínculo (`host_binding`) e o motivo de um bloqueio. URL e token do MCP nativo seguem `N8N_MCP_URL`/`N8N_MCP_TOKEN` → profile no store pessoal → instância global, e o token salvo só vai para a `nativeMcpUrl` do mesmo registro (com `N8N_MCP_TOKEN` no ambiente, vale a URL efetiva). O token também aceita referência por comando (`--native-token-command`). Detalhes em [Segurança de chaves e credenciais](SEGURANCA_CREDENCIAIS.md).
+
+Revise mudanças de `host`, `credentialRef` e `apiKeyEnv` em `n8n-agent.json` como revisaria uma credencial. Um host divergente é recusado; `apiKeyEnv` escolhe qual variável do seu ambiente vira a chave, que só segue para os hosts acima.
 
 ### No setup
 
@@ -117,7 +132,7 @@ Com uma instância escolhida, host e chave informados só servem para conferir u
 | Local | Conteúdo |
 |---|---|
 | `n8n-agent.json` (versionado) | nome, `workflowsDir`, `activeProfile` e dados públicos dos profiles: seletores remotos, `host` opcional e, se a equipe quiser, `credentialRef`, que é um nome e não um segredo. Segredo aqui bloqueia o profile. |
-| `n8n-agent.local.json` (ignorado pelo Git) | ajustes pessoais do repositório que sobrepõem o config versionado; chave aqui é aceita, com aviso do doctor |
+| `n8n-agent.local.json` (ignorado pelo Git) | ajustes pessoais do repositório que sobrepõem o config versionado; chave aqui é aceita, com aviso do doctor, e só vale com o host do mesmo arquivo |
 | `~/.config/n8n-agent/credentials.json` (fora do repo, permissão 0600) | instâncias globais (host, chave ou comando de segredo e segredos extras) e, por repositório e profile, host e chave ou comando próprios, segredos e `credentialRef` |
 | `.n8n-agent/state/` (ignorado pelo Git) | journal do setup (escolhas públicas, nome da instância e fingerprint da conexão) e estado de sync |
 | `$XDG_CACHE_HOME/n8n-agent/` (fora do repo) | caches de capacidades e do catálogo de nodes |

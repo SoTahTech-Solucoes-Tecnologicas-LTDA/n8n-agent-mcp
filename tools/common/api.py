@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from common.project_config import connection_url
 from common.runtime import get_n8n_credentials
 
 try:
@@ -58,6 +59,9 @@ class N8nClient:
     timeout: int = 30
     verbose: bool = False
 
+    def __post_init__(self) -> None:
+        connection_url(self.host)  # host fora da validação estrita: CredentialSecurityError antes de qualquer rede
+
     @classmethod
     def from_env(cls, *, root: Any = None, profile: str | None = None, timeout: int = 30, verbose: bool = False) -> "N8nClient":
         # A selected profile is authoritative: never fall through to another profile/n8nac.
@@ -80,7 +84,8 @@ class N8nClient:
 
     @property
     def base_url(self) -> str:
-        host = self.host.rstrip("/")
+        # Montada dos componentes validados, nunca da string recebida: o destino é o servidor que o vínculo comparou.
+        host = connection_url(self.host)
         return host if host.endswith("/api/v1") else f"{host}/api/v1"
 
     def _url(self, endpoint: str) -> str:

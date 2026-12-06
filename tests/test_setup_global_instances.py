@@ -179,10 +179,10 @@ def test_runtime_explicit_environment_overrides_linked_instance(sandbox, fleet, 
     assert (resolved["host"], resolved["api_key"], resolved["credential_ref"]) == ("https://env.test", "synthetic-env-key", "acme")
     client = N8nClient.from_env(root=sandbox)
     assert (client.host, client.api_key) == ("https://env.test", "synthetic-env-key")
-    # Cada campo é resolvido separadamente: só a chave vem do ambiente, o host continua o da instância.
+    # Sem mistura: a chave do ambiente não segue para o host da instância, que não guarda essa chave.
     monkeypatch.delenv("N8N_HOST")
     resolved = resolve_project_credentials(sandbox)
-    assert (resolved["host"], resolved["api_key"]) == (ACME[0], "synthetic-env-key")
+    assert (resolved["host"], resolved["api_key"], resolved["blocked_reason"]) == (ACME[0], None, "host_binding")
 
 
 @pytest.mark.parametrize(("interface", "divergent"), [

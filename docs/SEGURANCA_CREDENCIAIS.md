@@ -1,16 +1,17 @@
 # Segurança de chaves e credenciais
 
-Este guia cobre dois pedidos: chaves nunca vão para o GitHub, e agentes não leem chaves sem permissão do usuário. A primeira garantia é da própria ferramenta. A segunda depende também do cliente (Claude Code, Codex, Gemini CLI, Copilot CLI) e do gerenciador de segredos. A seção [Modelo de ameaça](#modelo-de-ameaça) separa o que é garantido do que não é.
+Este guia cobre dois pedidos: chaves nunca vão para o GitHub, e agentes não leem chaves sem permissão do usuário. Para o primeiro, a ferramenta nunca grava segredo em arquivo do repositório, nunca usa segredo de arquivo versionado e avisa quando o `n8n-agent.local.json` não está no `.gitignore`; o que entra num commit continua sendo decidido pelo Git. O segundo depende também do cliente (Claude Code, Codex, Gemini CLI, Copilot CLI) e do gerenciador de segredos. A seção [Modelo de ameaça](#modelo-de-ameaça) separa o que é garantido do que não é.
 
 ## Resumo
 
 | Proteção | Como funciona |
 | --- | --- |
 | Nada de segredo do Git | Chave ou segredo em config versionado (`n8n-agent.json`, `n8n-agent.config.json`, `.n8n-agent.json`) nunca é usado. O profile fica bloqueado até a migração. |
-| Chave presa ao host | A chave salva no store pessoal só é enviada ao host salvo no mesmo registro. Host diferente vindo do ambiente, do config do repositório ou da linha de comando é recusado antes de qualquer requisição. |
+| Chave presa ao host | Uma chave só é enviada a um host que a vincula: a do store pessoal, ao host do mesmo registro; a do `n8n-agent.local.json`, ao host do mesmo arquivo; a do ambiente, ao host do ambiente ou a um host que um registro pessoal vincula a ela. O host do config versionado nunca escolhe sozinho o destino de uma chave. Qualquer outro host é recusado antes de qualquer requisição. |
+| Host validado | Host com usuário, senha, query, fragmento, barra invertida, espaço ou caractere de controle é recusado na gravação e na conexão. A URL da requisição é montada a partir do esquema, servidor, porta e caminho validados. |
 | `--host` e `--api-key` | Nos comandos `cloud`, só valem juntos. Um deles sozinho é recusado. |
 | Chave por comando | `project credentials set --api-key-command "op read ..."`: o store guarda o comando, não a chave. O gerenciador pede aprovação quando uma conexão precisa da chave. |
-| Proteção no cliente | `project register --client claude --protect-secrets` nega ao agente a leitura do store pessoal e dos arquivos locais. |
+| Proteção no cliente | `project register --client claude --protect-secrets` nega ao agente, pela ferramenta Read e pelos comandos Bash que o Claude Code reconhece, a leitura do store pessoal e dos arquivos locais. Para negar também scripts arbitrários, é preciso o sandbox estrito (`--strict-sandbox`). |
 | Diagnóstico | `n8n-agent doctor` mostra a seção `secret_exposure`, sem valores. |
 
 ## Onde cada segredo pode ficar
@@ -18,25 +19,29 @@ Este guia cobre dois pedidos: chaves nunca vão para o GitHub, e agentes não le
 | Local | Aceito? | Observação |
 | --- | --- | --- |
 | `n8n-agent.json`, `n8n-agent.config.json`, `.n8n-agent.json` (versionados) | Não. O profile fica bloqueado. | Use `n8n-agent project migrate --apply --include-personal-store` ou `project credentials set --api-key-stdin` e remova o campo. Se o arquivo já foi publicado, gere outra chave no n8n. |
-| `n8n-agent.local.json` (ignorado pelo Git) | Sim, com aviso do doctor. | Fica na pasta do repositório, ao alcance de qualquer agente que trabalhe nela. |
+| `n8n-agent.local.json` (ignorado pelo Git) | Sim, com aviso do doctor, e só com o host no mesmo arquivo. | Fica na pasta do repositório, ao alcance de qualquer agente que trabalhe nela. Sem host no arquivo, a chave só vale com o host salvo junto da mesma chave no store pessoal. |
 | Store pessoal `~/.config/n8n-agent/credentials.json`, chave em texto | Sim, com recomendação do doctor. | Arquivo 0600 fora do repositório. Qualquer processo do mesmo usuário consegue lê-lo. |
-| Store pessoal, referência por comando | Recomendado. | O store não contém a chave. |
-| `N8N_API_KEY` ou a variável de `apiKeyEnv` | Sim. | Escolha explícita do processo, sem vínculo a host. |
+| Store pessoal, referência por comando | Recomendado. | O store não contém a chave. Backups antigos do store podem conter: veja [Referência por comando](#referência-por-comando). |
+| `N8N_API_KEY` ou a variável de `apiKeyEnv` | Sim, com o host do ambiente ou com um host que um registro pessoal vincula a ela. | Veja [Vínculo da chave ao host](#vínculo-da-chave-ao-host). |
 
-Em config de repositório, contam como segredo `api_key`, `apiKey`, `N8N_API_KEY`, `api_key_command` e os valores de `secrets`. Referências a variáveis de ambiente não contam: `{"env": "NOME"}` ou o nome da variável em maiúsculas. No config versionado elas só são lidas do ambiente; o texto nunca vira valor. Comandos de segredo só são aceitos no store pessoal e nunca são executados a partir de arquivos do repositório.
+Em config de repositório, contam como segredo `api_key`, `apiKey`, `N8N_API_KEY`, `api_key_command`, os valores de `secrets` e um `host` com usuário, senha, query ou fragmento, tanto nos profiles quanto no nível raiz do arquivo. Referências a variáveis de ambiente não contam: `{"env": "NOME"}` ou o nome da variável em maiúsculas. No config versionado elas só são lidas do ambiente; o texto nunca vira valor. Comandos de segredo só são aceitos no store pessoal e nunca são executados a partir de arquivos do repositório. `project config show`, `project profile list` e a ferramenta MCP `project_config_read` mostram esse host como `<redacted>`.
 
-Os gravadores do n8n-agent não colocam segredo em arquivos do repositório. `project config init --host` e `project profile set-active --host` recusam URL com usuário, senha, query ou fragmento. O journal do setup guarda só escolhas públicas e um fingerprint.
+Os gravadores do n8n-agent não colocam segredo em arquivos do repositório. `project config init --host`, `project profile set-active --host` e `project credentials set --host` recusam host fora da validação estrita (usuário, senha, query, fragmento, barra invertida, espaços ou caracteres de controle). `project credentials set` também recusa gravar quando o store pessoal fica dentro do repositório (por exemplo, `HOME` ou `XDG_CONFIG_HOME` apontando para a pasta do projeto). O journal do setup guarda só escolhas públicas e um fingerprint.
 
 ## Vínculo da chave ao host
 
 O host salvo no mesmo registro do store pessoal é o host da chave daquele registro. Um registro pode ser o profile do repositório (`projects.<id>.profiles.<profile>`) ou uma instância global (`instances.<nome>`).
 
 - Se o host efetivo for diferente do host do registro na forma normalizada, a conexão é recusada sem rede. O host efetivo pode vir de `N8N_HOST`/`N8N_API_URL`, de `profiles.<p>.host` no `n8n-agent.json` ou no `n8n-agent.local.json`, ou do host próprio do profile quando a chave é da instância. A forma normalizada ignora maiúsculas, barra final, porta padrão, `/api/v1` e `/settings/api`. Isso impede, por exemplo, que um PR com `credentialRef` e `host` no `n8n-agent.json` envie a chave de uma instância global para outro servidor.
-- Um registro legado, com chave e sem host, é vinculado no primeiro uso (TOFU): a primeira conexão grava o host efetivo no próprio registro. Se o store estiver ocupado por outra execução, a conexão segue sem vincular e o vínculo fica para a próxima. `project credentials list` mostra `host_binding: pending` enquanto isso, e o `doctor` recomenda o vínculo explícito (`store_unbound_key`). Antes do primeiro uso, confira o host ou vincule explicitamente com `project credentials set --host URL --api-key-stdin`. Numa instância global legada, o primeiro repositório que a usar define o host para todos os vinculados: vincule-a com `--instance NOME --host URL --api-key-stdin`.
+- Antes da comparação, o host efetivo passa pela validação estrita. Uma forma como `https://outro.example\@legitimo.example`, que um parser lê como `legitimo.example` e o cliente HTTP conecta em `outro.example`, é recusada em qualquer fonte (ambiente, configs do repositório, store).
+- Um registro legado, com chave e sem host, é vinculado no primeiro uso (TOFU): a primeira conexão grava o host efetivo no próprio registro. Se o store estiver ocupado por outra execução, a conexão segue sem vincular e o vínculo fica para a próxima. `project credentials list` mostra `host_binding: pending` enquanto isso, e o `doctor` recomenda o vínculo explícito (`store_unbound_key`). Antes do primeiro uso, confira o host ou vincule explicitamente com `n8n-agent project credentials --root <repo> set --profile P --host URL`, que mantém a chave ou o comando salvos. Numa instância global legada, o primeiro repositório que a usar define o host para todos os vinculados: vincule-a com `--instance NOME --host URL --no-link`.
 - Para trocar o host de um registro que já tem chave, informe a chave na mesma chamada (`--api-key-stdin` ou `--api-key-command`). Assim a chave não migra de host sem confirmação.
-- `N8N_API_KEY`, a variável de `apiKeyEnv` e o par `--host` + `--api-key` são explícitos do processo e não passam por vínculo.
+- A chave do `n8n-agent.local.json` só vale com o host do mesmo arquivo (`profiles.<p>.host`). Sem host nele, só vale com o host salvo junto da mesma chave no store pessoal (é o que o setup grava). Host do ambiente diferente do host do arquivo é recusado.
+- A chave do ambiente (`N8N_API_KEY` ou a variável de `apiKeyEnv`) segue com o host do ambiente (`N8N_HOST`/`N8N_API_URL`) ou com um host que um registro pessoal vincula a ela: a mesma chave salva junto do host no store pessoal ou no `n8n-agent.local.json`, ou `apiKeyEnv` junto do host no `n8n-agent.local.json`. Assim, um `N8N_API_KEY` exportado no shell para outra instância não vai para o host deste repositório, e o host do `n8n-agent.json` sozinho nunca recebe a chave do ambiente. Para usar a chave do ambiente com o host do repositório, defina também `N8N_HOST`.
+- O par `--host` + `--api-key` da linha de comando é explícito da execução e não passa por vínculo; o host passa pela validação estrita.
+- O token do MCP nativo salvo (profile ou instância) só vai para a `nativeMcpUrl` do mesmo registro. `N8N_MCP_URL` diferente, ou a URL de outro registro, é recusada antes de executar o comando de segredo, a menos que `N8N_MCP_TOKEN` também venha do ambiente.
 
-Atenção: `apiKeyEnv` e `host` no config versionado escolhem qual variável do seu ambiente é enviada e para onde. Revise mudanças nesses campos como revisaria uma credencial.
+Atenção: `apiKeyEnv` no config versionado escolhe qual variável do seu ambiente vira a chave. Ela só segue para os hosts descritos acima, mas revise mudanças em `apiKeyEnv`, `host` e `credentialRef` como revisaria uma credencial.
 
 ## Referência por comando
 
@@ -63,26 +68,29 @@ n8n-agent project credentials set --profile prod --native-token-command "op read
 Contrato da execução:
 
 - Sem shell. Pipes, `$VAR` e `~` não são expandidos: use caminho absoluto ou um executável do PATH. O comando roda no diretório pessoal, nunca na pasta do repositório, e com stdin vazio. Ele não lê o canal do MCP.
-- A execução só acontece quando uma conexão precisa da chave: comandos `cloud`, `project credentials test`, `doctor --online`/`--native` e ferramentas MCP cloud. `project credentials list`, `project profile list`, `project config show --with-secrets-status` e o `doctor` offline mostram `api_key_source: command` sem executar nada.
+- A execução só acontece quando uma conexão precisa da chave: comandos `cloud`, `project credentials test`, `project setup` conectado, `doctor --online`/`--native` e ferramentas MCP cloud. `project credentials list`, `project profile list`, `project config show --with-secrets-status` e o `doctor` offline mostram `api_key_source: command` sem executar nada.
 - Vale a primeira linha do stdout. O prazo padrão é 120 s, para dar tempo à aprovação; mude com `N8N_AGENT_SECRET_COMMAND_TIMEOUT`.
 - Código de saída diferente de zero, prazo esgotado, executável ausente ou saída vazia geram erro acionável. A saída e o stderr do comando nunca aparecem em mensagens, logs ou arquivos.
 - A chave obtida fica só na memória do processo que abriu a conexão. Nunca é gravada em disco.
 - Salvar uma chave em texto remove o comando do registro, e salvar um comando remove a chave em texto.
 
-Limite atual: `project setup` usa chave em texto (opção, ambiente ou store) e grava a chave usada no store. Um profile ou instância configurado só com comando ainda não serve ao setup.
+`project setup` não tem opção de comando e não cria a referência: crie-a antes com `project credentials set --api-key-command` (profile) ou `--instance NOME --api-key-command` (instância). O setup conectado usa a referência já salva para abrir a conexão e não grava a chave obtida.
+
+Backups do store pessoal (por exemplo, os que `project migrate --include-personal-store` cria em `~/.config/n8n-agent/backups/`) guardam o store como estava. Depois de trocar chaves em texto por referência por comando, confira que a conexão funciona e apague os backups antigos. O `doctor` aponta backups com chave em texto (`store_backup_plaintext_key`).
 
 ## Modelo de ameaça
 
 ### O que a ferramenta garante
 
-1. Segredo em config versionado nunca é usado, e o doctor o aponta como erro.
-2. A chave do store só é enviada ao host do próprio registro. Uma mudança de host em arquivo do repositório ou no ambiente não redireciona a chave salva.
+1. Segredo em config versionado nunca é usado, e o doctor o aponta como erro, inclusive no nível raiz do arquivo e num host com usuário, senha ou token.
+2. Uma chave só é enviada a um host que a vincula (o do mesmo registro do store, o do mesmo `n8n-agent.local.json`, o do ambiente para a chave do ambiente, ou o salvo junto da mesma chave). Uma mudança de host em arquivo do repositório ou no ambiente não redireciona a chave salva, e um host forjado é recusado antes da rede.
 3. Valor da linha de comando nunca é combinado com valor salvo.
 4. Com referência por comando, o store não contém a chave. O comando roda sem shell e sua saída nunca é ecoada.
-5. `--protect-secrets` grava as regras do Claude Code com merge idempotente e preserva o resto da configuração.
+5. `--protect-secrets` grava as regras do Claude Code com merge idempotente, cobre o caminho do store e o destino real quando ele é link simbólico, e preserva o resto da configuração.
 
 ### O que ela não garante
 
+- A ferramenta não impede um `git add` do `n8n-agent.local.json`: quem o mantém fora do commit é o `.gitignore` (o `project init` grava a entrada e o doctor avisa quando ela falta).
 - Um processo do mesmo usuário com shell irrestrito consegue ler qualquer arquivo desse usuário, inclusive o store 0600. Agentes de IA rodam como o seu usuário.
 - As regras de deny do Claude Code cobrem a ferramenta Read e os comandos Bash que ele reconhece (`cat`, `head`, `tail`, `sed`, `tee`, redirecionamentos). Não cobrem `python -c "open(...)"`, `grep -r` a partir do diretório pai e outros scripts. Para esses casos é preciso o sandbox estrito.
 - O sandbox do Claude Code funciona no macOS (Seatbelt), no Linux e no WSL2 (bubblewrap). No Windows nativo, os comandos rodam sem sandbox.
@@ -136,6 +144,8 @@ Com o store no local padrão, o resultado é:
 ```
 
 - Nas regras de permissão, `~/` é relativo ao HOME, `//` é absoluto e `/caminho` é relativo à origem do settings, não à raiz do disco. Com `XDG_CONFIG_HOME` fora do HOME, o store aparece como `//caminho/absoluto/**`. No sandbox, o caminho absoluto usa uma barra só.
+- Se o diretório do store for um link simbólico (por exemplo, `~/.config/n8n-agent` apontando para um cofre em outro disco), as regras cobrem o caminho do link e o destino real, porque o destino também pode ser lido diretamente. O `doctor` exige as duas formas.
+- No escopo de projeto, regras com caminho absoluto pessoal (store fora do HOME ou destino real de link) vão para `.claude/settings.local.json`, que é pessoal, e não para o `.claude/settings.json` versionável. O `.gitignore` do `project init` já ignora `*.local.json`. Para valer em todos os projetos, prefira `--scope user`.
 - `//**/` cobre qualquer pasta, inclusive quando o Claude Code é iniciado numa subpasta do projeto.
 - Regras de deny de projeto valem sem trust da pasta e se acumulam entre escopos. Um `allow` de outro escopo não desfaz um deny.
 - No macOS e no Linux, a partir do Claude Code 2.1.268, regras de deny também se aplicam ao destino real de links simbólicos.
@@ -198,7 +208,7 @@ Fontes, lidas em 05/12/2026: [local sandboxing](https://docs.github.com/en/copil
 ## Projetos existentes
 
 1. Rode `n8n-agent doctor --root <repo>` e leia `secret_exposure` e `connection`.
-2. Segredo em config versionado: `n8n-agent project migrate --apply --include-personal-store`, ou `project credentials set --profile P --api-key-stdin` e remoção do campo. Se o arquivo já foi publicado, gere outra chave.
-3. `connection.status: blocked` por host divergente: remova o host divergente ou atualize o registro com `project credentials set --host URL --api-key-stdin` (ou `--instance NOME`).
-4. Chave legada sem host: o primeiro uso vincula o host efetivo. Para escolher o host, rode `project credentials set --host URL --api-key-stdin`.
-5. Troque chaves em texto por referência de comando e aplique `--protect-secrets` no Claude Code.
+2. Segredo em config versionado: `n8n-agent project migrate --apply --include-personal-store`, ou `project credentials set --profile P --api-key-stdin` e remoção do campo. Num host com usuário, senha ou token, deixe só `esquema://servidor[:porta]/caminho`. Se o arquivo já foi publicado, gere outra chave (ou senha).
+3. `connection.status: blocked`: a ação mostra o comando exato. Por host divergente, remova o host divergente ou atualize o registro com `n8n-agent project credentials --root <repo> set --profile P --host URL --api-key-stdin` (numa instância, `--instance NOME ... --no-link`, que não reaponta o profile deste repositório). Por chave do ambiente ou do `n8n-agent.local.json` sem host que a vincule, defina `N8N_HOST`, ponha o host no mesmo `n8n-agent.local.json` ou salve a chave com o host no store.
+4. Chave legada sem host (em texto ou por comando): o primeiro uso vincula o host efetivo. Para escolher o host, rode `n8n-agent project credentials --root <repo> set --profile P --host URL`, que mantém a chave ou o comando.
+5. Troque chaves em texto por referência de comando, apague os backups antigos do store e aplique `--protect-secrets` no Claude Code.

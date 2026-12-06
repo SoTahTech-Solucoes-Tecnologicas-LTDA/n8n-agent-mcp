@@ -84,9 +84,9 @@ def claude_settings_path(scope: str, root: Path, home: Path) -> Path:
 
 def _claude_path(path: Path, home: Path, *, permission: bool) -> str:
     """Caminho no formato do Claude Code: "~/..." sob HOME; senão absoluto ("//..." em permissões, "/..." no sandbox)."""
-    for base, target in ((home, path), (home.resolve(), path.resolve())):
+    for base in dict.fromkeys((home, home.resolve())):
         try:
-            return "~/" + target.relative_to(base).as_posix()
+            return "~/" + path.relative_to(base).as_posix()
         except ValueError:
             continue
     posix = path.as_posix()
@@ -95,12 +95,23 @@ def _claude_path(path: Path, home: Path, *, permission: bool) -> str:
     return "/" + posix if permission else posix
 
 
-def protection_rules(home: Path) -> dict[str, list[str]]:
-    """Regras do Claude Code que negam ao agente o store pessoal, n8n-agent.local.json e .n8n-agent/state/."""
-    store = secret_store_path().parent
-    patterns = (_claude_path(store, home, permission=True) + "/**", *PROTECTED_PATTERNS)
-    return {"deny": [f"{tool}({pattern})" for pattern in patterns for tool in ("Read", "Edit")],
-            "denyRead": [_claude_path(store, home, permission=False)]}
+def protection_rules(home: Path, *, personal: bool | None = None) -> dict[str, list[str]]:
+    """Regras do Claude Code que negam ao agente o store pessoal, n8n-agent.local.json e .n8n-agent/state/.
+
+    O diretório do store entra pelo caminho usado e, se for link simbólico (ou estiver sob um), também pelo destino
+    real. personal=True só as regras com caminho absoluto pessoal (fora do HOME), personal=False só as portáveis
+    ("~/..." e "//**/..."), que podem ir para um arquivo versionado; None, todas.
+    """
+    store = Path(os.path.abspath(secret_store_path().parent))
+    rules: dict[str, list[str]] = {"deny": [], "denyRead": []}
+    for path in dict.fromkeys((store, store.resolve())):
+        pattern = _claude_path(path, home, permission=True)
+        if (personal is None or personal != pattern.startswith("~/")) and f"Read({pattern}/**)" not in rules["deny"]:
+            rules["deny"] += [f"Read({pattern}/**)", f"Edit({pattern}/**)"]
+            rules["denyRead"].append(_claude_path(path, home, permission=False))
+    if not personal:
+        rules["deny"] += [f"{tool}({pattern})" for pattern in PROTECTED_PATTERNS for tool in ("Read", "Edit")]
+    return rules
 
 
 def _protected_settings(raw: str, rules: dict[str, list[str]], strict: bool) -> str:
@@ -212,10 +223,20 @@ def plan_registration(client: str, scope: str, root: str | Path, *, home: str | 
             servers[NAME] = server
             text = tomlkit.dumps(document) if client == "codex" else json.dumps(document, ensure_ascii=False, indent=2) + "\n"
         entry(config_path, text, conflict)
+    personal_rules = protection_rules(home_path, personal=True) if protect_secrets and scope == "project" else {"deny": []}
     if protect_secrets:
         settings = claude_settings_path(scope, root, home_path)
-        entry(settings, _protected_settings(settings.read_text(encoding="utf-8") if settings.exists() else "", protection_rules(home_path), strict_sandbox))
+        # No projeto, o settings.json é versionável: caminho absoluto pessoal do store vai para o settings.local.json.
+        shared = protection_rules(home_path, personal=False if scope == "project" else None)
+        entry(settings, _protected_settings(settings.read_text(encoding="utf-8") if settings.exists() else "", shared, strict_sandbox))
+        if personal_rules["deny"]:
+            local = root / ".claude" / "settings.local.json"
+            entry(local, _protected_settings(local.read_text(encoding="utf-8") if local.exists() else "", personal_rules, False))
     warnings = []
+    if personal_rules["deny"]:
+        warnings.append("Claude Code: o store pessoal fica fora do HOME (ou é link simbólico para fora dele); as regras com o caminho absoluto vão para "
+                        ".claude/settings.local.json, que é pessoal e não deve ser versionado (o .gitignore do project init ignora *.local.json). "
+                        "Para valer em todos os projetos, use --scope user.")
     if client == "copilot" and scope == "project" and (root / ".mcp.json").exists():
         warnings.append("Copilot CLI: .mcp.json tem precedência sobre .github/mcp.json; confira /mcp e resolva a sobreposição explicitamente.")
     if protect_secrets and not strict_sandbox:
@@ -280,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--replace", action="store_true", help="Substitui somente a entrada n8n-agent/skill após revisão.")
-    parser.add_argument("--protect-secrets", action="store_true", help="Claude Code: nega ao agente leitura/edição do store pessoal, de n8n-agent.local.json e de .n8n-agent/state/ (permissions.deny e sandbox.filesystem.denyRead), com merge seguro em .claude/settings.json ou ~/.claude/settings.json.")
+    parser.add_argument("--protect-secrets", action="store_true", help="Claude Code: nega ao agente leitura/edição do store pessoal (caminho usado e destino real de link simbólico), de n8n-agent.local.json e de .n8n-agent/state/ (permissions.deny e sandbox.filesystem.denyRead), com merge seguro em .claude/settings.json (caminho absoluto pessoal em .claude/settings.local.json) ou ~/.claude/settings.json.")
     parser.add_argument("--strict-sandbox", action="store_true", help="Com --protect-secrets: liga o sandbox, falha se indisponível e proíbe comandos fora dele.")
     return parser
 

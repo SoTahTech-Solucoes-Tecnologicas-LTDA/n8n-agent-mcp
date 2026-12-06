@@ -26,6 +26,7 @@ from common.project_config import (
     load_secret_store,
     public_host,
     resolve_project_credentials,
+    shown_host,
 )
 from common.runtime import display_path, resolve_root
 
@@ -78,7 +79,7 @@ def _list_payload(args: argparse.Namespace) -> dict[str, Any]:
                 "profile": name,
                 "active": name == current,
                 "in_config": isinstance(profile_data, dict) and name in (config.get("profiles") or {}),
-                "host": profile_data.get("host") if isinstance(profile_data, dict) else None,
+                "host": shown_host(profile_data.get("host")) if isinstance(profile_data, dict) else None,  # nunca usuário/senha/token de URL
                 **credential_status(credentials),
             }
         )

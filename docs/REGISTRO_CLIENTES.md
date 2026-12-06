@@ -66,8 +66,9 @@ n8n-agent project register --client claude --scope user --components none --prot
 
 A flag acrescenta ao plano o `settings.json` do Claude Code, do projeto (`--scope project`) ou pessoal (`--scope user`, respeitando `CLAUDE_CONFIG_DIR`). O merge é seguro e idempotente:
 
-- `permissions.deny` recebe `Read(...)` e `Edit(...)` para o diretório do store pessoal, para `n8n-agent.local.json`/`.n8n-agent.local.json` e para `.n8n-agent/state/**`. O store aparece como `~/...` quando fica sob o HOME e como `//caminho-absoluto` fora dele. Os arquivos locais usam `//**/`, que vale em qualquer pasta.
-- `sandbox.filesystem.denyRead` recebe o diretório do store, porque o deny das permissões não cobre comandos arbitrários no Bash.
+- `permissions.deny` recebe `Read(...)` e `Edit(...)` para o diretório do store pessoal, para `n8n-agent.local.json`/`.n8n-agent.local.json` e para `.n8n-agent/state/**`. O store aparece como `~/...` quando fica sob o HOME e como `//caminho-absoluto` fora dele. Se o diretório do store for um link simbólico, entram o caminho do link e o destino real. Os arquivos locais usam `//**/`, que vale em qualquer pasta.
+- `sandbox.filesystem.denyRead` recebe o diretório do store (e o destino real do link), porque o deny das permissões não cobre comandos arbitrários no Bash.
+- No escopo de projeto, regras com caminho absoluto pessoal vão para `.claude/settings.local.json`, e não para o `.claude/settings.json` versionável; o plano avisa quando isso acontece. O `.gitignore` do `project init` ignora `*.local.json`.
 - O sandbox só é ligado com `--strict-sandbox`, que grava `enabled: true`, `failIfUnavailable: true` e `allowUnsandboxedCommands: false`. Sem a flag, `enabled` e `allowUnsandboxedCommands` ficam como estão.
 - Chaves e regras existentes são preservadas, e regras já presentes não se repetem. JSON inválido, ou `permissions.deny`/`denyRead` que não sejam listas, é recusado sem alterar o arquivo. Planos conferem o hash antes de gravar, como no registro normal.
 

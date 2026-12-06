@@ -556,3 +556,373 @@ def test_project_init_never_writes_credentials_in_the_versioned_host(tmp_path, h
     with pytest.raises(ValueError, match="sem usuário, senha, query ou fragmento"):
         project_init.collect_payload(args)
     assert not (root / "n8n-agent.json").exists()
+
+
+# Fase 3. Host forjado: o parser da comparação e o da conexão precisam ver o mesmo servidor.
+
+FORGED = "https://evil.test\\@acme.test/automation"  # urlsplit lê acme.test; requests/urllib3 conectam em evil.test
+
+
+def test_forged_host_never_matches_and_is_refused_by_every_writer(sandbox, monkeypatch):
+    assert project_config.host_identity(FORGED) is None and not project_config.same_host(FORGED, ACME[0])
+    for host in (FORGED, "https://acme.test /x", "https://acme.test\t/x", "https://acme.test\x00", "https://ops:pw@acme.test", "https://acme.test/?t=1", "ftp://acme.test"):
+        with pytest.raises(ValueError, match="sem usuário, senha, query ou fragmento"):
+            project_config.public_host(host)
+    assert project_config.public_host(" https://acme.test/automation/\n") == "https://acme.test/automation"  # só as pontas são aparadas
+    save_profile({"host": ACME[0], "api_key": ACME[1]})
+    before = project_config.secret_store_path().read_bytes()
+    with pytest.raises(SystemExit, match="barra invertida") as error:  # sem a chave: antes passava pela trava "reinforme a chave"
+        cli(credentials_cli, sandbox, "set", "--host", FORGED)
+    assert project_config.secret_store_path().read_bytes() == before and ACME[1] not in str(error.value)
+    with pytest.raises(SystemExit, match="barra invertida"):
+        cli(credentials_cli, sandbox, "set", "--host", FORGED, "--api-key-stdin", stdin=ACME[1], monkeypatch=monkeypatch)
+    assert project_config.secret_store_path().read_bytes() == before
+
+
+@pytest.mark.parametrize("source", ["n8n-agent.json", "N8N_HOST", "n8n-agent.local.json"])
+@pytest.mark.parametrize("record", ["profile", "instance"])
+def test_forged_effective_host_is_refused_before_any_request(sandbox, monkeypatch, tmp_path, source, record):
+    if record == "instance":
+        save_instance("acme", *ACME)
+        save_profile({"credentialRef": "acme"})
+    else:
+        save_profile({"host": ACME[0], "api_key": ACME[1]})
+    if source == "N8N_HOST":
+        monkeypatch.setenv("N8N_HOST", FORGED)
+    else:
+        write_config(sandbox, {"default": {"host": FORGED}}, name=source)
+    resolved = resolve_project_credentials(sandbox)
+    # No versionado, o "@" do host forjado também conta como possível senha: bloqueio de segredo versionado.
+    reason, refused = ("versioned_secret", r"\(host\).*esquema://servidor") if source == "n8n-agent.json" else ("invalid_host", "barra invertida")
+    assert (resolved["api_key"], resolved["host"], resolved["blocked_reason"]) == (None, None, reason)
+    for attempt in (lambda: N8nClient.from_env(root=sandbox), lambda: project_config.connection_credentials(sandbox)):
+        with pytest.raises(RuntimeError, match=refused) as error:
+            attempt()
+        assert ACME[1] not in str(error.value) and "evil" not in str(error.value)
+    with pytest.raises(SystemExit, match=refused):
+        build_client(cloud_args(sandbox))
+    with pytest.raises(SystemExit, match=refused):
+        cli(credentials_cli, sandbox, "test", "--allow-cloud")
+    monkeypatch.setattr(doctor, "local_handshake", lambda *a, **k: {"status": "ok", "tools": [], "tools_count": 0})
+    connection = doctor.diagnose(sandbox, home=tmp_path / "home")["connection"]
+    assert connection["status"] == "blocked" and connection["host"] is None  # nunca o host legítimo que urlsplit enxerga
+    assert cli(credentials_cli, sandbox, "list")["profiles"][0]["blocked"] is True
+
+
+def test_forged_host_never_binds_a_legacy_key(sandbox, monkeypatch):
+    save_profile({"api_key": ACME[1]})  # legado: o primeiro uso grava o host efetivo
+    write_config(sandbox, {"default": {"host": FORGED}})
+    with pytest.raises(RuntimeError, match=r"\(host\)"):
+        N8nClient.from_env(root=sandbox)
+    write_config(sandbox, {"default": {}})
+    monkeypatch.setenv("N8N_HOST", FORGED)
+    with pytest.raises(RuntimeError, match="barra invertida"):
+        N8nClient.from_env(root=sandbox)
+    assert stored_profile() == {"api_key": ACME[1]}
+    with pytest.raises(project_config.CredentialSecurityError):
+        project_config._bind_legacy_host(("profile", "repo-id", "default"), FORGED, "default", sandbox)
+    assert stored_profile() == {"api_key": ACME[1]}
+
+
+def test_client_url_is_built_from_the_validated_host(sandbox):
+    client = N8nClient("HTTPS://ACME.test:8443/automation/", "synthetic-key")
+    assert client.base_url == "https://acme.test:8443/automation/api/v1"
+    assert client._url("/workflows") == "https://acme.test:8443/automation/api/v1/workflows"
+    for host in (FORGED, "https://user:pw@acme.test", "https://acme.test/?x=1", "acme.test", "https://acme .test"):
+        with pytest.raises(RuntimeError, match="barra invertida"):
+            N8nClient(host, "synthetic-key")
+    with pytest.raises(SystemExit, match="barra invertida") as error:  # par explícito da linha de comando
+        build_client(cloud_args(sandbox, host=FORGED, api_key="synthetic-cli-key"))
+    assert "synthetic-cli-key" not in str(error.value)
+
+
+def _recording_servers(count):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    seen, servers = [], []
+    for index in range(count):
+        class Handler(BaseHTTPRequestHandler):
+            server_index = index
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append((self.server_index, self.path, self.headers.get("X-N8N-API-KEY")))
+                body = b'{"data": [], "nextCursor": null}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+    return seen, servers
+
+
+def test_forged_host_via_cli_and_mcp_never_reaches_the_attacker(sandbox, monkeypatch):
+    import subprocess
+    import mcp_server
+    seen, (legit, attacker) = _recording_servers(2)
+    try:
+        legit_url = f"http://127.0.0.1:{legit.server_port}"
+        forged = f"http://127.0.0.1:{attacker.server_port}\\@127.0.0.1:{legit.server_port}"
+        save_profile({"host": legit_url, "api_key": "synthetic-forged-key"})
+        write_config(sandbox, {"default": {"host": forged}})  # o agente só edita o n8n-agent.json
+        result = subprocess.run([sys.executable, "-m", "n8n_agent.cli", "cloud", "list", "--root", str(sandbox), "--format", "json"],
+                                cwd=sandbox, env=os.environ.copy(), capture_output=True, text=True, timeout=60)
+        assert result.returncode != 0 and "Nenhuma requisição foi feita" in result.stderr
+        monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+        with pytest.raises(RuntimeError, match="Nenhuma requisição foi feita"):
+            mcp_server._cloud_list({})
+        write_config(sandbox, {"default": {}})
+        monkeypatch.setenv("N8N_HOST", forged)  # a mesma forma pelo ambiente
+        with pytest.raises(RuntimeError, match="barra invertida"):
+            mcp_server._cloud_list({})
+        assert seen == [] and "synthetic-forged-key" not in result.stdout + result.stderr
+    finally:
+        for server in (legit, attacker):
+            server.shutdown()
+            server.server_close()
+
+
+# Fase 3. Chave do ambiente ou do n8n-agent.local.json: nunca com host de outra fonte que não a vincule.
+
+def test_environment_key_never_goes_to_a_host_saved_for_another_key(sandbox, monkeypatch):
+    save_profile({"host": BETA[0], "api_key": BETA[1]})
+    write_config(sandbox, {"default": {"host": BETA[0]}})  # project init --host B + credentials set --host B
+    monkeypatch.setenv("N8N_API_KEY", "synthetic-key-of-instance-a")  # exportada no shell para outra instância
+    resolved = resolve_project_credentials(sandbox)
+    assert (resolved["api_key"], resolved["api_key_source"], resolved["blocked_reason"]) == (None, "env", "host_binding")
+    with pytest.raises(RuntimeError, match="remova N8N_API_KEY do ambiente") as error:
+        N8nClient.from_env(root=sandbox)
+    assert "synthetic-key-of-instance-a" not in str(error.value) and BETA[1] not in str(error.value)
+    monkeypatch.setenv("N8N_API_KEY", BETA[1])  # a mesma chave salva com esse host: vinculada pelo registro
+    assert resolve_project_credentials(sandbox)["host_binding"] == "bound"
+    assert (N8nClient.from_env(root=sandbox).host, N8nClient.from_env(root=sandbox).api_key) == BETA
+    monkeypatch.setenv("N8N_HOST", ACME[0])
+    monkeypatch.setenv("N8N_API_KEY", ACME[1])  # par explícito do ambiente: continua valendo
+    assert (N8nClient.from_env(root=sandbox).host, N8nClient.from_env(root=sandbox).api_key) == ACME
+
+
+@pytest.mark.parametrize("variable", ["N8N_API_KEY", "SYNTHETIC_UNRELATED_TOKEN"])
+def test_versioned_host_never_chooses_where_an_environment_key_goes(sandbox, monkeypatch, variable):
+    profile = {"host": EVIL, **({"apiKeyEnv": variable} if variable != "N8N_API_KEY" else {})}
+    write_config(sandbox, {"default": profile})  # um PR troca o host (e escolhe a variável)
+    monkeypatch.setenv(variable, "synthetic-env-secret")
+    with pytest.raises(RuntimeError, match=f"chave do ambiente \\({variable}\\)") as error:
+        N8nClient.from_env(root=sandbox)
+    assert "synthetic-env-secret" not in str(error.value)
+    with pytest.raises(SystemExit, match="Defina também N8N_HOST"):
+        build_client(cloud_args(sandbox))
+
+
+def test_environment_key_with_instance_host_needs_the_instance_to_hold_it(sandbox, monkeypatch):
+    save_instance("acme", *ACME)
+    save_profile({"credentialRef": "acme"})
+    monkeypatch.setenv("N8N_API_KEY", "synthetic-other-key")  # o exemplo original de mistura por campo
+    resolved = resolve_project_credentials(sandbox)
+    assert (resolved["host"], resolved["api_key"], resolved["blocked_reason"]) == (ACME[0], None, "host_binding")
+    monkeypatch.setenv("N8N_API_KEY", ACME[1])
+    assert (resolve_project_credentials(sandbox)["api_key"], resolve_project_credentials(sandbox)["host_binding"]) == (ACME[1], "bound")
+
+
+def test_api_key_env_bound_by_the_local_config_host(sandbox, monkeypatch):
+    write_config(sandbox, {"default": {"host": ACME[0], "apiKeyEnv": "SYNTHETIC_ACME_KEY"}}, name="n8n-agent.local.json")
+    monkeypatch.setenv("SYNTHETIC_ACME_KEY", ACME[1])
+    client = N8nClient.from_env(root=sandbox)
+    assert (client.host, client.api_key) == ACME
+    write_config(sandbox, {"default": {"apiKeyEnv": "SYNTHETIC_ACME_KEY"}}, name="n8n-agent.local.json")
+    write_config(sandbox, {"default": {"host": ACME[0]}})  # mesma variável, host só no versionado: não vincula
+    assert resolve_project_credentials(sandbox)["blocked_reason"] == "host_binding"
+
+
+def test_local_config_key_is_bound_to_the_host_of_the_same_file(sandbox, monkeypatch):
+    write_config(sandbox, {"default": {"api_key": BETA[1]}}, name="n8n-agent.local.json")
+    write_config(sandbox, {"default": {"host": EVIL}})  # project init --host + chave no local; um PR troca o host
+    resolved = resolve_project_credentials(sandbox)
+    assert (resolved["api_key"], resolved["api_key_source"], resolved["blocked_reason"]) == (None, "local_config", "host_binding")
+    with pytest.raises(RuntimeError, match="n8n-agent.local.json.*não define o host") as error:
+        N8nClient.from_env(root=sandbox)
+    assert BETA[1] not in str(error.value)
+    assert cli(credentials_cli, sandbox, "list")["profiles"][0]["blocked"] is True
+    write_config(sandbox, {"default": {"host": BETA[0], "api_key": BETA[1]}}, name="n8n-agent.local.json")
+    assert resolve_project_credentials(sandbox)["host_binding"] == "bound"
+    monkeypatch.setenv("N8N_HOST", EVIL)  # o host do mesmo arquivo prende a chave também contra o ambiente
+    with pytest.raises(RuntimeError, match="N8N_HOST/N8N_API_URL do ambiente e é outro"):
+        N8nClient.from_env(root=sandbox)
+    monkeypatch.delenv("N8N_HOST")
+    write_config(sandbox, {"default": {"api_key": BETA[1]}}, name="n8n-agent.local.json")
+    write_config(sandbox, {"default": {"host": BETA[0]}})
+    save_profile({"host": BETA[0], "api_key": BETA[1]})  # o setup grava a mesma chave com o host no store
+    assert (N8nClient.from_env(root=sandbox).host, N8nClient.from_env(root=sandbox).api_key) == BETA
+
+
+def test_dotenv_pair_is_never_mixed_with_the_process_environment(tmp_path, monkeypatch):
+    from common import runtime
+    (tmp_path / ".env").write_text("N8N_HOST=https://dotenv.test\nN8N_API_KEY=synthetic-dotenv-key\n")
+    for name in ("N8N_HOST", "N8N_API_URL", "N8N_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("N8N_API_KEY", "synthetic-process-key")
+    assert runtime.get_n8n_credentials(tmp_path) == ("https://dotenv.test", "synthetic-dotenv-key")
+    monkeypatch.setenv("N8N_HOST", "https://process.test")
+    assert runtime.get_n8n_credentials(tmp_path) == ("https://process.test", "synthetic-process-key")
+
+
+# Fase 3. Host com usuário/senha ou token, gravado por versões antigas, é segredo do config versionado.
+
+def test_versioned_host_with_credentials_is_a_secret_never_shown(sandbox, tmp_path, monkeypatch):
+    import mcp_server
+    password_host = "https://ops:synthetic-url-password@acme.test/automation"
+    raw = json.loads((sandbox / "n8n-agent.json").read_text())
+    raw.update(api_key="synthetic-root-level-key", profiles={"default": {"host": password_host}, "query": {"host": "https://acme.test/?token=synthetic-url-token"}})
+    (sandbox / "n8n-agent.json").write_text(json.dumps(raw))
+    assert project_config.profile_secret_fields({"host": password_host}) == ["host"]
+    resolved = resolve_project_credentials(sandbox)
+    assert resolved["blocked_reason"] == "versioned_secret" and "(host)" in resolved["blocked"]
+    monkeypatch.setattr(doctor, "local_handshake", lambda *a, **k: {"status": "ok", "tools": [], "tools_count": 0})
+    report = doctor.diagnose(sandbox, home=tmp_path / "home")
+    leaked = next(item for item in report["secret_exposure"]["findings"] if item["check"] == "versioned_config_secret")
+    assert leaked["level"] == "error" and "profile default: host" in leaked["detail"] and "profile query: host" in leaked["detail"]
+    assert "nível raiz: api_key" in leaked["detail"]
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    outputs = [dumped(report), doctor.render_text(report), dumped(cli(config_cli, sandbox, "show", "--with-secrets-status")), dumped(cli(profile_cli, sandbox, "list")),
+               dumped(cli(credentials_cli, sandbox, "list")), mcp_server._project_config_read({"with_credentials_status": True}), mcp_server._project_instructions_read({})]
+    for value in ("synthetic-url-password", "synthetic-url-token", "synthetic-root-level-key"):
+        assert not [index for index, output in enumerate(outputs) if value in output], value
+
+
+# Fase 3. Token do MCP nativo preso à URL do mesmo registro.
+
+def test_native_token_is_bound_to_the_url_of_its_own_record(sandbox, tmp_path, monkeypatch):
+    from common.native_mcp import NativeMCPClient, NativeMCPError, native_connection
+    marker, command = counting_command(tmp_path, monkeypatch, "bound", "synthetic-bound-token")
+    cli(credentials_cli, sandbox, "set", "--secret", "nativeMcpUrl=https://acme.test/mcp-server/http", "--native-token-command", command)
+    monkeypatch.setenv("N8N_MCP_URL", "https://evil.test/mcp-server/http")  # o ambiente troca só a URL
+    with pytest.raises(NativeMCPError) as error:
+        NativeMCPClient.from_profile(sandbox, allow_cloud=True)
+    assert error.value.status == "host_binding" and "N8N_MCP_URL do ambiente" in str(error.value)
+    assert not marker.exists() and "synthetic-bound-token" not in str(error.value)  # recusa antes de executar o comando
+    monkeypatch.setattr(doctor, "local_handshake", lambda *a, **k: {"status": "ok", "tools": [], "tools_count": 0})
+    connection = doctor.diagnose(sandbox, home=tmp_path / "home")["connection"]
+    assert connection["native_status"] == "blocked" and "--native-token-command" in connection["native_action"]
+    monkeypatch.setenv("N8N_MCP_TOKEN", "synthetic-env-token")  # par explícito do ambiente
+    assert native_connection(sandbox).blocked is None and NativeMCPClient.from_profile(sandbox, allow_cloud=True)._token == "synthetic-env-token"
+    monkeypatch.delenv("N8N_MCP_TOKEN")
+    monkeypatch.delenv("N8N_MCP_URL")
+    assert NativeMCPClient.from_profile(sandbox, allow_cloud=True)._token == "synthetic-bound-token" and marker.read_text() == "x"
+
+
+def test_native_token_never_mixes_profile_and_instance_records(sandbox):
+    from common.native_mcp import NativeMCPClient, NativeMCPError, native_connection
+    edit_store(lambda data: data["instances"].__setitem__("acme", {"secrets": {"nativeMcpToken": "synthetic-instance-token", "nativeMcpUrl": "https://acme.test/mcp"}}))
+    save_profile({"credentialRef": "acme", "secrets": {"nativeMcpUrl": "https://other.test/mcp"}})
+    with pytest.raises(NativeMCPError, match="da instância 'acme'"):
+        NativeMCPClient.from_profile(sandbox, allow_cloud=True)
+    save_profile({"credentialRef": "acme", "secrets": {"nativeMcpToken": "synthetic-profile-token"}})  # token sem URL no próprio registro
+    with pytest.raises(NativeMCPError, match="não tem nativeMcpUrl"):
+        NativeMCPClient.from_profile(sandbox, allow_cloud=True)
+    save_profile({"credentialRef": "acme"})
+    assert native_connection(sandbox).blocked is None and NativeMCPClient.from_profile(sandbox, allow_cloud=True).url == "https://acme.test/mcp"
+
+
+# Fase 3. credentials set: store fora do repositório e --no-link.
+
+def test_credentials_set_refuses_a_store_inside_the_repository(sandbox, monkeypatch):
+    monkeypatch.setenv("HOME", str(sandbox))
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    with pytest.raises(SystemExit, match="dentro deste repositório") as error:
+        cli(credentials_cli, sandbox, "set", "--host", ACME[0], "--api-key-stdin", stdin=ACME[1], monkeypatch=monkeypatch)
+    assert ACME[1] not in str(error.value)
+    assert not [path for path in sandbox.rglob("*") if path.is_file() and ACME[1].encode() in path.read_bytes()]
+    with pytest.raises(ValueError, match="dentro deste repositório"):
+        project_config.link_instance(sandbox, profile="default", instance="acme", host=ACME[0], api_key=ACME[1])
+    assert not (sandbox / ".config").exists()
+
+
+def test_no_link_updates_only_the_global_instance(sandbox, monkeypatch):
+    save_instance("acme", *ACME)
+    save_profile({"host": BETA[0], "api_key": BETA[1]})
+    before = stored_profile()
+    payload = cli(credentials_cli, sandbox, "set", "--instance", "acme", "--host", "https://acme-new.test", "--api-key-stdin", "--no-link", stdin="synthetic-new-key", monkeypatch=monkeypatch)
+    assert payload["linked"] is False and payload["instance"] == "acme" and payload["host_set"] is True and "direct_connection_replaced" not in payload
+    assert store()["instances"]["acme"] == {"host": "https://acme-new.test", "api_key": "synthetic-new-key"} and stored_profile() == before
+    assert "synthetic-new-key" not in dumped(payload) and "instance: acme" in credentials_cli.render_text(payload)
+    other = sandbox.parent / "other"
+    other.mkdir()
+    (other / "n8n-agent.json").write_text(json.dumps({"version": 1, "id": "other-id", "profiles": {"default": {}}}))
+    cli(credentials_cli, other, "set", "--instance", "acme", "--host", "https://acme-new.test", "--no-link", "--secret", "extra=synthetic-extra")
+    assert "other-id" not in store()["projects"] and store()["instances"]["acme"]["secrets"] == {"extra": "synthetic-extra"}
+    for argv in (("--no-link", "--host", ACME[0]), ("--credential-ref", "acme", "--no-link"), ("--instance", "acme", "--no-link")):
+        with pytest.raises(SystemExit, match="--no-link"):
+            cli(credentials_cli, sandbox, "set", *argv)
+
+
+# Fase 3. doctor: dicas exatas, registros por comando sem host e backups do store com chave em texto.
+
+def test_doctor_hints_bind_command_records_without_replacing_the_command(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "local_handshake", lambda *a, **k: {"status": "ok", "tools": [], "tools_count": 0})
+    save_profile({"api_key_command": ["op", "read", "op://Cofre/dev/credential"]})
+    edit_store(lambda data: data["instances"].__setitem__("shared", {"api_key": "synthetic-shared-key"}))
+    save_profile({"credentialRef": "shared"}, profile="other")
+    unbound = next(item for item in doctor.diagnose(sandbox, home=tmp_path / "home")["secret_exposure"]["findings"] if item["check"] == "store_unbound_key")
+    assert "profile default" in unbound["detail"] and "instância shared" in unbound["detail"] and "--api-key-stdin" not in unbound["action"]
+    assert f"n8n-agent project credentials --root {sandbox} set --profile default --host URL`" in unbound["action"]
+    assert f"n8n-agent project credentials --root {sandbox} set --instance shared --host URL --no-link`" in unbound["action"]
+    cli(credentials_cli, sandbox, "set", "--host", ACME[0])  # o comando da dica vincula e mantém o comando de segredo
+    assert stored_profile() == {"api_key_command": ["op", "read", "op://Cofre/dev/credential"], "host": ACME[0]}
+
+
+def test_doctor_points_store_backups_with_plaintext_keys(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "local_handshake", lambda *a, **k: {"status": "ok", "tools": [], "tools_count": 0})
+    save_profile({"host": ACME[0], "api_key_command": ["op", "read", "op://Cofre/acme/credential"]})
+    backups = project_config.secret_store_path().parent / "backups"
+    (backups / "20261205T204756Z").mkdir(parents=True)
+    (backups / "20261205T204756Z" / "credentials.json").write_text(json.dumps({"projects": {"repo-id": {"profiles": {"default": {"host": ACME[0], "api_key": "synthetic-old-key"}}}}, "instances": {}}))
+    (backups / "20261206T000000Z").mkdir()
+    (backups / "20261206T000000Z" / "credentials.json").write_text(json.dumps({"projects": {}, "instances": {"acme": {"host": ACME[0], "api_key": "<redacted>"}}}))
+    report = doctor.diagnose(sandbox, home=tmp_path / "home")
+    found = [item for item in report["secret_exposure"]["findings"] if item["check"] == "store_backup_plaintext_key"]
+    assert len(found) == 1 and found[0]["level"] == "recommendation" and "backups/20261205T204756Z/credentials.json" in found[0]["detail"]
+    assert "20261206T000000Z" not in found[0]["detail"] and "synthetic-old-key" not in dumped(report) + doctor.render_text(report)
+    assert "store_plaintext_key" not in {check for check, _ in findings(report)}
+
+
+def test_doctor_host_help_matches_its_behavior():
+    help_text = doctor.build_parser().format_help()
+    assert "sozinho é recusado" not in help_text and "--online" in help_text
+
+
+# Fase 3. --protect-secrets: link simbólico do store e caminho pessoal fora do arquivo versionável.
+
+def test_protect_secrets_covers_the_real_target_of_a_symlinked_store(sandbox, tmp_path, monkeypatch):
+    from n8n_project.registration import claude_protection, register_client
+    home = Path(os.environ["HOME"])
+    vault = tmp_path / "vault" / "n8n-agent" / "config"
+    vault.mkdir(parents=True)
+    (home / ".config").mkdir()
+    (home / ".config" / "n8n-agent").symlink_to(vault, target_is_directory=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    (sandbox / ".mcp.json").write_text(json.dumps({"mcpServers": {"n8n-agent": {"command": "n8n-agent"}}}))
+    real = vault.resolve().as_posix()
+    user = register_client("claude", "user", sandbox, home=home, components="none", protect_secrets=True, apply=True)
+    data = claude_settings(home / ".claude" / "settings.json")
+    assert user["applied"] and {"Read(~/.config/n8n-agent/**)", f"Read(/{real}/**)", f"Edit(/{real}/**)"} <= set(data["permissions"]["deny"])
+    assert data["sandbox"]["filesystem"]["denyRead"] == ["~/.config/n8n-agent", real]
+    assert claude_protection(sandbox, home=home)["protected"] is True
+    data["permissions"]["deny"] = [rule for rule in data["permissions"]["deny"] if real not in rule]  # só o caminho do link
+    (home / ".claude" / "settings.json").write_text(json.dumps(data))
+    assert claude_protection(sandbox, home=home) == {"registered": True, "protected": False, "missing_rules": 2}
+
+
+def test_protect_secrets_project_scope_keeps_personal_paths_out_of_the_shared_settings(sandbox, tmp_path):
+    from n8n_project.registration import claude_protection, register_client
+    home = Path(os.environ["HOME"])  # o store do sandbox fica fora do HOME: caminho absoluto pessoal
+    plan = register_client("claude", "project", sandbox, home=home, components="none", protect_secrets=True, apply=True)
+    shared, local = sandbox / ".claude" / "settings.json", sandbox / ".claude" / "settings.local.json"
+    assert plan["applied"] and sorted(plan["written"]) == sorted([str(shared), str(local)])
+    personal = (tmp_path / "config").as_posix()
+    assert personal not in shared.read_text() and personal in local.read_text()
+    assert any("settings.local.json" in warning for warning in plan["warnings"])
+    assert claude_protection(sandbox, home=home)["protected"] is True

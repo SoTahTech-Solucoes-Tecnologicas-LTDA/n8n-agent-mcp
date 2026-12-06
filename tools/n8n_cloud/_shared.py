@@ -10,7 +10,7 @@ from common.api import N8nApiError, N8nClient
 from common.workflow_model import publication_status
 from common.pagination import collect_pages
 from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope, scope_status_payload
-from common.project_config import ProjectRootError, ensure_inside_root, require_project_root
+from common.project_config import ProjectRootError, credentials_cli, ensure_inside_root, require_project_root
 from common.project_mode import assert_cloud_allowed
 from common.sync_state import workflow_file_by_remote_id
 from common.remote_scope import add_remote_args, fetch_selected_workflows
@@ -36,16 +36,19 @@ def build_client(args: Any) -> N8nClient:
     )
     host, api_key = getattr(args, "host", None), getattr(args, "api_key", None)
     if host and api_key:  # par explícito desta execução: substitui todas as fontes, sem vínculo
-        return N8nClient(
-            host=host,
-            api_key=api_key,
-            timeout=getattr(args, "timeout", 30),
-            verbose=getattr(args, "verbose", False),
-        )
+        try:  # host fora da validação estrita é recusado antes de qualquer rede
+            return N8nClient(
+                host=host,
+                api_key=api_key,
+                timeout=getattr(args, "timeout", 30),
+                verbose=getattr(args, "verbose", False),
+            )
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from None
     if host or api_key:
         # Nunca combina valor da linha de comando com chave/host salvos: a chave salva só vale com o host do próprio registro.
         raise SystemExit("--host e --api-key só valem juntos (par explícito desta execução). Informe os dois, use N8N_HOST e N8N_API_KEY "
-                         "no ambiente, ou troque o host salvo com `n8n-agent project credentials set --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
+                         f"no ambiente, ou troque o host salvo com `{credentials_cli(root)} set --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
     try:
         return N8nClient.from_env(
             root=root,

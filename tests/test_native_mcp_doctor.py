@@ -192,7 +192,15 @@ def test_native_secrets_and_namespaces_are_profile_and_root_isolated(project, mo
 
 
 def test_doctor_offline_real_handshake_and_no_secrets(project, tmp_path, monkeypatch):
-    set_project_credentials(project, profile="a", host="https://user:password@example.test/?api_key=secret", api_key="REST-TOKEN", secrets={"nativeMcpUrl":"https://example.test/mcp", "nativeMcpToken":"NATIVE-TOKEN"})
+    from common.project_config import load_secret_store, save_secret_store, secret_store_lock
+    legacy_host = "https://user:password@example.test/?api_key=secret"
+    with pytest.raises(ValueError, match="sem usuário, senha"):  # o gravador recusa host com credenciais
+        set_project_credentials(project, profile="a", host=legacy_host, api_key="REST-TOKEN")
+    set_project_credentials(project, profile="a", api_key="REST-TOKEN", secrets={"nativeMcpUrl":"https://example.test/mcp", "nativeMcpToken":"NATIVE-TOKEN"})
+    with secret_store_lock():  # registro como uma versão antiga o gravava
+        store = load_secret_store()
+        store["projects"]["consumer-id"]["profiles"]["a"]["host"] = legacy_host
+        save_secret_store(store)
     monkeypatch.setattr(doctor, "build_client", lambda *_: pytest.fail("offline must not build online client"))
     monkeypatch.setattr(NativeMCPClient, "from_profile", lambda *_a, **_kw: pytest.fail("offline must not connect native"))
     data = doctor.diagnose(project, home=tmp_path / "home")
@@ -238,6 +246,16 @@ def test_direct_url_metadata_removes_userinfo_query_fragment(monkeypatch):
     result = doctor._distribution('n8n-agent-mcp')
     assert result['origin']=='https://example.test/repo.zip'
     assert 'synthetic-private-token' not in json.dumps(result)
+
+
+def test_safe_url_never_shows_the_host_of_a_forged_url():
+    from common.native_mcp import safe_url
+    for forged in ("https://evil.test\\@acme.test/mcp-server/http", "https://acme.test /mcp", "https://acme.test\x1b[2J/mcp"):
+        assert safe_url(forged) == "<invalid-url>"  # um parser leria acme.test; o cliente HTTP, outro servidor
+        with pytest.raises(NativeMCPError) as error:
+            NativeMCPClient(forged, "synthetic-native-secret")
+        assert error.value.status == "invalid_configuration"
+    assert safe_url("https://login:synthetic-password@acme.test/mcp?token=x") == "https://acme.test/mcp"
 
 
 def test_doctor_cli_mcp_parity_without_online(project, tmp_path):

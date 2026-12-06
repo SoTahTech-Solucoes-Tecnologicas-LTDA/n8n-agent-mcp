@@ -6,6 +6,7 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,8 +16,8 @@ from typing import Any
 from common.capabilities import discover_capabilities
 from common.cli import add_common_output_args, emit_result
 from common.native_mcp import NativeMCPClient, NativeMCPError, compare_identity, native_connection, safe_url, structured_result, rest_personal_project_evidence, compare_personal_project_access
-from common.project_config import (CONFIG_FILENAMES, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, api_key_present, config_secret_fields, find_project_config,
-                                   load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path)
+from common.project_config import (CONFIG_FILENAMES, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, api_key_present, config_secret_fields, credentials_cli,
+                                   find_project_config, load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path)
 from common.project_mode import assert_cloud_allowed, is_local_only
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -25,19 +26,46 @@ from n8n_project.registration import CLIENTS, asset_root, claude_protection, reg
 LOCAL_IGNORES = {"n8n-agent.local.json", "/n8n-agent.local.json", "**/n8n-agent.local.json", "*.local.json", "/*.local.json", "**/*.local.json"}
 
 
+def _plaintext_key(record: Any) -> bool:
+    """Registro do store com chave em texto; marcadores como "<redacted>" não contam."""
+    return isinstance(record, dict) and any(isinstance(value := record.get(name), str) and value and not (value.startswith("<") and value.endswith(">")) for name in KEY_FIELDS)
+
+
+def _plaintext_backups(directory: Path) -> list[str]:
+    """Backups do store pessoal (backups/ ao lado dele) com chave em texto: só caminhos, nunca valores."""
+    found = []
+    try:
+        paths = sorted(directory.glob("**/*.json")) if directory.is_dir() else []
+    except OSError:
+        return found
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            records = [*(data.get("instances") or {}).values(),
+                       *(profile for project in (data.get("projects") or {}).values() if isinstance(project, dict) for profile in (project.get("profiles") or {}).values())]
+        except (OSError, ValueError, AttributeError):
+            continue
+        if any(_plaintext_key(record) for record in records):
+            found.append(path.relative_to(directory.parent).as_posix())
+    return found
+
+
 def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = None) -> dict[str, Any]:
     """Onde segredos podem vazar (Git, permissões, agentes), só com nomes de arquivos, profiles e campos; nunca valores."""
     findings: list[dict[str, Any]] = []
     def add(level: str, check: str, detail: str, action: str) -> None:
         findings.append({"level": level, "check": check, "detail": detail, "action": action})
+    cli = credentials_cli(root)
     for names, level, check, action in (
-        (CONFIG_FILENAMES, "error", "versioned_config_secret", "Segredos de config versionado nunca são usados: mova-os com `n8n-agent project migrate --apply --include-personal-store` (ou `project credentials set --api-key-stdin`), remova-os do arquivo e gere outra chave se ele já foi publicado."),
-        (LOCAL_CONFIG_FILENAMES, "warning", "local_config_secret", "Aceito, mas fica na pasta do repositório, ao alcance dos agentes: prefira o store pessoal com `project credentials set --api-key-command`."),
+        (CONFIG_FILENAMES, "error", "versioned_config_secret", f"Segredos de config versionado nunca são usados: mova chave e segredos com `n8n-agent project migrate --apply --include-personal-store --root {shlex.quote(str(root))}` "
+         f"(ou `{cli} set --profile P --host URL --api-key-stdin`) e remova-os do arquivo; num host, deixe só esquema://servidor[:porta]/caminho. Se o arquivo já foi publicado, gere outra chave (ou senha)."),
+        (LOCAL_CONFIG_FILENAMES, "warning", "local_config_secret", "Aceita só com o host no mesmo arquivo, mas fica na pasta do repositório, ao alcance dos agentes: prefira o store pessoal com "
+         f"`{cli} set --profile P --host URL --api-key-command \"op read op://Cofre/item/credential\"`."),
     ):
         for name in names:
             fields = config_secret_fields(root / name)
             if fields:
-                add(level, check, f"{name}: " + "; ".join(f"profile {profile}: {', '.join(items)}" for profile, items in sorted(fields.items())), action)
+                add(level, check, f"{name}: " + "; ".join(f"{f'profile {profile}' if profile else 'nível raiz'}: {', '.join(items)}" for profile, items in sorted(fields.items())), action)
     store = secret_store_path()
     if store.resolve().is_relative_to(root):
         add("error", "store_inside_repository", "O store pessoal fica dentro do repositório.", "Ajuste XDG_CONFIG_HOME para fora do repositório e mova o credentials.json.")
@@ -45,22 +73,33 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
         loose = [f"{label} {oct(mode)}" for label, mode, mask in (("credentials.json", store.stat().st_mode & 0o777, 0o077), ("diretório", store.parent.stat().st_mode & 0o777, 0o022)) if mode & mask]
         if loose:
             add("error", "store_permissions", "Store pessoal acessível a grupo/outros: " + ", ".join(loose) + ".", f"chmod 600 {store} && chmod 700 {store.parent}")
+    def fix(kind: str, name: str, option: str) -> str:  # comando exato por registro; --no-link não reaponta o profile deste repositório
+        return f"`{cli} set --instance {shlex.quote(name)} {option} --no-link`" if kind == "instância" else f"`{cli} set --profile {shlex.quote(name)} {option}`"
     try:
         data = load_secret_store()
         project = data["projects"].get(str(config.get("id")))
         stored = project.get("profiles") if isinstance(project, dict) and isinstance(project.get("profiles"), dict) else {}
         refs = {str(item.get("credentialRef")) for item in stored.values() if isinstance(item, dict) and item.get("credentialRef")}
         refs |= {str(item.get("credentialRef")) for item in (config.get("profiles") or {}).values() if isinstance(item, dict) and item.get("credentialRef")}
-        records = [(f"profile {name}", item) for name, item in sorted(stored.items())] + [(f"instância {name}", data["instances"].get(name)) for name in sorted(refs)]
-        keyed = [(label, item) for label, item in records if isinstance(item, dict) and (item.get(KEY_COMMAND) or any(item.get(key) for key in KEY_FIELDS))]
-        plain = [label for label, item in keyed if not item.get(KEY_COMMAND)]
+        records = [("profile", str(name), item) for name, item in sorted(stored.items())] + [("instância", name, data["instances"].get(name)) for name in sorted(refs)]
+        keyed = [(kind, name, item) for kind, name, item in records if isinstance(item, dict) and (item.get(KEY_COMMAND) or any(item.get(key) for key in KEY_FIELDS))]
+        plain = [(kind, name) for kind, name, item in keyed if not item.get(KEY_COMMAND)]
         if plain:
-            add("recommendation", "store_plaintext_key", "Chave em texto no store pessoal: " + ", ".join(plain) + ".", "Para exigir aprovação a cada uso, guarde só a referência: `n8n-agent project credentials set --profile P --host URL --api-key-command \"op read op://Cofre/item/credential\"` (ou --instance NOME).")
-        unbound = [label for label, item in keyed if not (item.get("host") or item.get("N8N_HOST"))]
+            add("recommendation", "store_plaintext_key", "Chave em texto no store pessoal: " + ", ".join(f"{kind} {name}" for kind, name in plain) + ".",
+                "Para exigir aprovação a cada uso, guarde só a referência por comando: " + "; ".join(fix(kind, name, "--api-key-command \"op read op://Cofre/item/credential\"") for kind, name in plain)
+                + ". Backups antigos do store continuam com a chave em texto: apague-os depois da troca.")
+        unbound = [(kind, name) for kind, name, item in keyed if not (item.get("host") or item.get("N8N_HOST"))]
         if unbound:
-            add("recommendation", "store_unbound_key", "Chave sem host no mesmo registro (legado): " + ", ".join(unbound) + "; o primeiro uso a vincula ao host efetivo daquele momento.", "Vincule explicitamente com `n8n-agent project credentials set --profile P --host URL --api-key-stdin` (ou --instance NOME, que vale para todos os repositórios vinculados).")
+            add("recommendation", "store_unbound_key", "Chave (em texto ou por comando) sem host no mesmo registro (legado): " + ", ".join(f"{kind} {name}" for kind, name in unbound)
+                + "; o primeiro uso a vincula ao host efetivo daquele momento.",
+                "Vincule explicitamente ao host certo; a chave ou o comando salvos continuam: " + "; ".join(fix(kind, name, "--host URL") for kind, name in unbound) + ".")
     except (OSError, ValueError, AttributeError, TypeError):
         pass  # store ilegível já aparece em connection.invalid_configuration
+    backups = _plaintext_backups(store.parent / "backups")
+    if backups:
+        add("recommendation", "store_backup_plaintext_key", f"Backups do store pessoal com chave em texto: {', '.join(backups)} (em {store.parent}).",
+            "Os backups guardam as chaves como estavam, inclusive depois da troca por referência por comando. Confira que o store atual funciona "
+            f"(`{cli} test`) e apague essas pastas de backup.")
     claude = claude_protection(root, home=home)
     if claude["registered"] and not claude["protected"]:
         add("warning", "claude_unprotected", f"n8n-agent registrado no Claude Code sem {claude['missing_rules']} regra(s) de proteção do store pessoal e de arquivos locais.", "Revise e aplique `n8n-agent project register --client claude --components none --protect-secrets`, depois --apply.")
@@ -211,6 +250,7 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
                                 "credentialRef": credentials["credential_ref"], "api_key_present": api_key_present(credentials),
                                 "api_key_source": credentials.get("api_key_source"), "host_binding": credentials.get("host_binding"),
                                 "native_url": safe_url(connection.url), "native_token_present": bool(connection.token or connection.token_command),
+                                **({"native_status": "blocked", "native_action": connection.blocked} if connection.blocked else {}),
                                 **({"status": "blocked", "action": credentials["blocked"]} if credentials.get("blocked") else {})}
     except (ValueError, OSError, RuntimeError, TypeError, AttributeError):
         result["connection"] = {"status": "invalid_configuration", "action": "Corrija o credential store/profile pessoal; conteúdo omitido. Diagnóstico local continua disponível."}
@@ -296,6 +336,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Diagnóstico read-only de instalação/projeto. Offline por padrão; não instala nem configura instância.")
     add_common_output_args(parser, include_max_results=False)
     add_cloud_args(parser)
+    parser._option_string_actions["--host"].help = "Só com --online e junto com --api-key: conexão explícita desta execução; o diagnóstico offline não usa este valor."
+    parser._option_string_actions["--api-key"].help = "Só com --online e junto com --host; prefira o store pessoal."
     parser.set_defaults(timeout=10)
     parser.add_argument("--online", action="store_true", help="Consulta REST/discovery explicitamente.")
     parser.add_argument("--native", action="store_true", help="Handshake/listagem MCP nativo opcional, com token próprio.")
@@ -316,6 +358,8 @@ def render_text(payload: dict[str, Any]) -> str:
         lines.append(f"local MCP: {payload['local_mcp']['status']}; tools={payload['local_mcp'].get('tools_count', '?')}")
     if payload.get("connection", {}).get("status") == "blocked":
         lines.append(f"conexão bloqueada: {payload['connection']['action']}")
+    if payload.get("connection", {}).get("native_status") == "blocked":
+        lines.append(f"MCP nativo bloqueado: {payload['connection']['native_action']}")
     if payload.get("secret_exposure"):
         lines.append(f"exposição de segredos: {payload['secret_exposure']['status']}")
         lines.extend(f"  [{item['level']}] {item['check']}: {item['detail']} → {item['action']}" for item in payload["secret_exposure"]["findings"])
