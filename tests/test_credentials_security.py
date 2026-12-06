@@ -266,14 +266,18 @@ def test_repository_writers_refuse_credentials_inside_host(tmp_path, command):
 
 # (b) Registro legado com chave e sem host: vínculo no primeiro uso (TOFU), sem falhar com o store ocupado.
 
-def test_legacy_key_without_host_binds_on_first_connection(sandbox):
+def test_legacy_key_without_host_is_bound_only_by_a_user_decision(sandbox):
     save_profile({"api_key": ACME[1]})  # como `credentials set --api-key-stdin` sem --host gravava
     write_config(sandbox, {"default": {"host": ACME[0]}})
-    resolve_project_credentials(sandbox)
-    assert "host" not in stored_profile()  # resolver/listar não grava
+    resolved = resolve_project_credentials(sandbox)
+    assert resolved["legacy_unbound"] and "project migrate" in resolved["blocked"] and "set --profile default --host URL" in resolved["blocked"]
+    # O host do config do repositório (que um agente pode editar) não vincula a chave como efeito de um comando cloud.
+    with pytest.raises(RuntimeError, match="ainda não tem host vinculado"):
+        N8nClient.from_env(root=sandbox)
+    assert stored_profile() == {"api_key": ACME[1]}
+    cli(credentials_cli, sandbox, "set", "--host", ACME[0])  # decisão do usuário: mantém a chave e vincula o host
     client = N8nClient.from_env(root=sandbox)
-    assert (client.host, client.api_key) == ACME
-    assert stored_profile() == {"api_key": ACME[1], "host": ACME[0]}
+    assert (client.host, client.api_key) == ACME and stored_profile() == {"api_key": ACME[1], "host": ACME[0]}
     write_config(sandbox, {"default": {"host": EVIL}})  # um PR troca o host depois do vínculo
     with pytest.raises(RuntimeError, match="vinculada"):
         N8nClient.from_env(root=sandbox)
@@ -293,13 +297,18 @@ def test_setup_writers_produce_records_bound_to_their_host(sandbox):
 
 def test_legacy_binding_is_skipped_when_store_lock_is_busy(sandbox):
     from test_setup_concurrency import held_by_another_process
-    save_profile({"api_key": ACME[1]})
-    write_config(sandbox, {"default": {"host": ACME[0]}})
+    # Vínculo no primeiro uso só a um host do store pessoal: aqui, o da instância que o profile referencia.
+    edit_store(lambda data: data["instances"].__setitem__("acme", {"host": ACME[0]}))
+    save_profile({"api_key": ACME[1], "credentialRef": "acme"})
+    write_config(sandbox, {"default": {}})
+    assert resolve_project_credentials(sandbox)["host_binding"] == "pending"
     path = project_config.secret_store_path()
     with held_by_another_process(path.with_name(path.name + ".lock")):
         client = N8nClient.from_env(root=sandbox)
     assert (client.host, client.api_key) == ACME
-    assert stored_profile() == {"api_key": ACME[1]}
+    assert stored_profile() == {"api_key": ACME[1], "credentialRef": "acme"}
+    N8nClient.from_env(root=sandbox)  # com o store livre, o vínculo é gravado
+    assert stored_profile()["host"] == ACME[0]
 
 
 def test_changing_host_of_a_record_with_key_requires_the_key_again(sandbox, monkeypatch):

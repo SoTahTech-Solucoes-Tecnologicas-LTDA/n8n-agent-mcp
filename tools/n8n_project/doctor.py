@@ -6,6 +6,7 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ from common.capabilities import discover_capabilities
 from common.cli import add_common_output_args, emit_result
 from common.native_mcp import NativeMCPClient, NativeMCPError, compare_identity, native_connection, safe_url, structured_result, rest_personal_project_evidence, compare_personal_project_access
 from common.project_config import (CONFIG_FILENAMES, KEY_COMMAND, KEY_FIELDS, LOCAL_CONFIG_FILENAMES, api_key_present, config_secret_fields, credentials_cli,
-                                   find_project_config, load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path)
+                                   find_project_config, load_project_config, load_secret_store, require_project_root, resolve_project_credentials, secret_store_path, tracked_by_git)
 from common.project_mode import assert_cloud_allowed, is_local_only
 from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
@@ -47,6 +48,15 @@ def _plaintext_backups(directory: Path) -> list[str]:
         if any(_plaintext_key(record) for record in records):
             found.append(path.relative_to(directory.parent).as_posix())
     return found
+
+
+def _env_file_key(path: Path) -> bool:
+    """O arquivo .env define N8N_API_KEY com valor (sem ler o valor para a saída)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() and not path.is_symlink() else ""
+    except OSError:
+        return False
+    return any(re.match(r"\s*(?:export\s+)?N8N_API_KEY\s*=\s*['\"]?[^\s'\"#]", line) for line in text.splitlines())
 
 
 def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = None) -> dict[str, Any]:
@@ -90,7 +100,7 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
         unbound = [(kind, name) for kind, name, item in keyed if not (item.get("host") or item.get("N8N_HOST"))]
         if unbound:
             add("recommendation", "store_unbound_key", "Chave (em texto ou por comando) sem host no mesmo registro (legado): " + ", ".join(f"{kind} {name}" for kind, name in unbound)
-                + "; o primeiro uso a vincula ao host efetivo daquele momento.",
+                + "; ela não é enviada até ser vinculada a um host por decisão sua (o host do config do repositório ou do ambiente não a vincula sozinho).",
                 "Vincule explicitamente ao host certo; a chave ou o comando salvos continuam: " + "; ".join(fix(kind, name, "--host URL") for kind, name in unbound) + ".")
     except (OSError, ValueError, AttributeError, TypeError):
         pass  # store ilegível já aparece em connection.invalid_configuration
@@ -107,6 +117,16 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
     if missing:
         add("warning", "gitignore_local_config", f"O Git não ignoraria {', '.join(missing)} neste repositório.",
             "Acrescente as entradas ao .gitignore ou rode `n8n-agent project migrate --apply`.")
+    tracked = [name for name in LOCAL_CONFIG_FILENAMES if (root / name).is_file() and tracked_by_git(root, root / name)]
+    if tracked:  # o .gitignore não tira do índice o que já está nele (git add -f ou commit anterior à regra)
+        add("error", "local_config_tracked", f"{', '.join(tracked)} rastreado pelo Git: versionado mesmo listado no .gitignore. A execução o trata como config versionado: "
+            "segredo nele nunca é usado e host/apiKeyEnv dele não vinculam chave.",
+            f"Tire do índice com `git rm --cached -- {' '.join(shlex.quote(name) for name in tracked)}` e faça commit. Se havia chave nele, ela segue no histórico do Git: gere outra no n8n.")
+    env_files = [name for name in (".env", "tools/.env") if _env_file_key(root / name)]
+    if env_files:  # só o nome da variável; o valor nunca é lido para a saída
+        add("warning", "env_file_api_key", f"N8N_API_KEY em texto em {', '.join(env_files)}: esta versão não lê o arquivo, que fica na pasta do repositório, ao alcance dos agentes.",
+            f"Mova a chave para o store pessoal com `n8n-agent project migrate --apply --include-personal-store --root {shlex.quote(str(root))}` "
+            f"(ou `{cli} set --profile P --host URL --api-key-command \"op read op://Cofre/item/credential\"`) e apague a linha do arquivo.")
     levels = {item["level"] for item in findings}
     return {"status": "error" if "error" in levels else "warning" if "warning" in levels else "ok", "findings": findings}
 

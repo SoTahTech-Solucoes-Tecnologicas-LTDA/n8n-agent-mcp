@@ -20,7 +20,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.cloud_scope import load_cloud_scope, write_cloud_scope
 from common.file_lock import FileLockError, atomic_write_text, exclusive_lock, require_support, root_lock
-from common.project_config import CredentialSecurityError, active_profile, connection_credentials, ensure_inside_root, find_project_config, link_instance, load_project_config, load_secret_store, resolve_project_credentials, secret_store_lock, secret_store_path, set_project_credentials
+from common.project_config import CredentialSecurityError, active_profile, connection_credentials, ensure_inside_root, find_project_config, link_instance, load_project_config, load_secret_store, resolve_project_credentials, same_host, secret_store_lock, secret_store_path, set_project_credentials, via_mcp
 from common.project_mode import is_local_only, write_mode
 from common.runtime import resolve_root
 from common.secret_refs import SecretCommandError, run_secret_command, secret_command
@@ -78,6 +78,7 @@ def _journal(root: Path, profile: str):
                 state = json.loads(path.read_text()) if path.exists() else {"version": 1, "profile": profile, "steps": {}}
                 if not isinstance(state.get("steps"), dict):
                     raise ValueError
+                state.setdefault("profile", profile)  # dicas de descarte apontam root e profile exatos
             except (ValueError, OSError, AttributeError):
                 raise SetupError("Journal inválido; inspecione .n8n-agent/state/setup antes de retomar.") from None
             yield path, state
@@ -143,6 +144,29 @@ def _explicit_connection(repo: dict[str, Any], options: dict[str, Any]) -> tuple
     if len(hosts) > 1 or len(keys) > 1:
         raise SetupError("Host/chave desta execução divergem entre opção e ambiente (N8N_HOST/N8N_API_URL/N8N_API_KEY ou apiKeyEnv); o ambiente prevaleceria em tempo de execução. Alinhe os valores ou remova as variáveis do ambiente. Nenhuma credencial foi gravada.")
     return next(iter(hosts), None), next(iter(keys), None)
+
+
+def _via_mcp(options: dict[str, Any]) -> bool:
+    """Execução pela ferramenta MCP: host e native_url vêm do agente e nunca contam como escolha do usuário."""
+    return bool(options.get("_via_mcp")) or via_mcp()
+
+
+def _env_host() -> bool:
+    return bool(os.environ.get("N8N_HOST") or os.environ.get("N8N_API_URL"))
+
+
+def _env_key_drop(repo: dict[str, Any]) -> tuple[str, str]:
+    """(nome da variável da chave do ambiente, como deixar de usá-la)."""
+    key_env = _field(repo, ("apiKeyEnv", "api_key_env"))
+    name = "N8N_API_KEY" if os.environ.get("N8N_API_KEY") or not key_env else str(key_env)
+    return name, ("remova N8N_API_KEY do ambiente" if name == "N8N_API_KEY" else f"remova apiKeyEnv ({name}) do profile no config")
+
+
+def _discard_command(path: Path, state: dict[str, Any], step: str) -> str:
+    """Comando de descarte com root e profile exatos (o journal fica em <root>/.n8n-agent/state/setup)."""
+    profile = state.get("profile")
+    target = f" --profile {shlex.quote(str(profile))}" if profile else ""
+    return f"`n8n-agent project setup --root {shlex.quote(str(path.parents[3]))}{target} --discard-uncertain {step}`"
 
 
 _UNREADABLE_STORE = "Store pessoal de credenciais ilegível; confira o JSON fora do repositório. Conteúdo omitido."
@@ -212,6 +236,11 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
     record = instances.get(name)
     if record is None and not (host and key):
         raise SetupError(f"Instância global {name!r} inexistente no store pessoal: para criá-la informe --host e a chave por --api-key-stdin ou N8N_API_KEY; ou escolha uma existente (n8n-agent project credentials list --instances). Nenhuma credencial foi gravada.")
+    if record is None and _via_mcp(options) and not _env_host():
+        # O argumento host vem do agente: a chave do ambiente do servidor não vai para um host que ele escolheu.
+        raise SetupError(f"Pelo MCP, a instância global {name!r} só é criada com host e chave do ambiente do servidor MCP (N8N_HOST/N8N_API_URL e N8N_API_KEY); "
+                         f"o argumento host vem do agente e não escolhe para onde vai a chave. Crie-a no terminal com `n8n-agent project credentials set --instance {shlex.quote(name)} "
+                         "--host URL --api-key-stdin --no-link` e retome. Nenhuma requisição foi feita e nada foi gravado.")
     if record is not None:
         raw_host, known_key = _field(record, _HOST_FIELDS), _field(record, _KEY_FIELDS)
         command = secret_command(record.get("api_key_command"))
@@ -228,11 +257,6 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
         if (host and host != known_host) or (key and key != known_key):
             raise SetupError(f"Host/chave informados (opção ou ambiente) divergem da instância global {name!r}, que pode servir a outros repositórios; o setup não a altera. Se os valores novos são os corretos, atualize-a conscientemente (afeta todos os repositórios vinculados) com n8n-agent project credentials set --instance {name} --host URL --api-key-stdin. Para outra conexão, remova N8N_HOST/N8N_API_KEY do ambiente ou escolha outra instância/profile. Nenhuma credencial foi gravada.")
         host, key = known_host, known_key
-        if command and obtain_key:  # só para abrir a conexão; o valor fica em memória e nunca é gravado
-            try:
-                key = run_secret_command(command, label=f"API key da instância {name}")
-            except SecretCommandError as exc:
-                raise SetupError(str(exc)) from None
     else:
         command = None
     if _field(repo, _REF_FIELDS) not in {None, name}:
@@ -241,8 +265,17 @@ def _instance_plan(root: Path, profile: str, options: dict[str, Any], explicit: 
         raise SetupError(f"O config do repositório define para este profile um host diferente da instância {name!r}, e ele prevalece em tempo de execução; ajuste o config ou use outro profile. Nenhuma credencial foi gravada.")
     if _field(repo, _KEY_FIELDS):
         raise SetupError(f"O config do repositório (n8n-agent.json/n8n-agent.local.json) define a chave deste profile, que prevalece sobre a instância {name!r}: uma rotação da instância não chegaria a este repositório. Remova a chave do config ou use outro profile. Nenhuma credencial foi gravada.")
-    if (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)) or _field(stored, _KEY_FIELDS) not in {None, key}:
-        raise SetupError(f"O profile já tem host/chave próprios no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nenhuma credencial foi gravada.")
+    own_command = secret_command(stored.get("api_key_command"))
+    if (_field(stored, _HOST_FIELDS) and not _same_host(_field(stored, _HOST_FIELDS), host)) or _field(stored, _KEY_FIELDS) not in {None, key} \
+            or (own_command and own_command != command):
+        # Comando de segredo próprio do profile é outra chave: vincular a instância o apagaria do store.
+        raise SetupError(f"O profile já tem host/chave próprios (ou comando de segredo próprio) no store pessoal, diferentes da instância {name!r}, e eles prevalecem sobre ela; use outro profile para esta conexão. Nenhuma credencial foi gravada.")
+    if command and obtain_key:
+        # Só depois de todas as recusas e só para abrir a conexão: o gerenciador não pede aprovação para um setup que seria recusado.
+        try:
+            key = run_secret_command(command, label=f"API key da instância {name}")
+        except SecretCommandError as exc:
+            raise SetupError(str(exc)) from None
     return {"instance": name, "host": host, "api_key": str(key) if key else None, "command": command, "created": record is None}
 
 
@@ -256,13 +289,30 @@ def _normalized(value: Any) -> str | None:
 def require_saved_host(options: dict[str, Any]) -> None:
     """Ferramenta MCP: o argumento host vem do agente, então só confirma um host já salvo para o profile (o que a
     execução resolve: N8N_HOST do servidor, config do repositório, store pessoal ou instância; ou o da instância
-    existente escolhida). Host novo só pela CLI do usuário: o agente não escolhe para onde vai a chave."""
-    if not options.get("host") or options.get("local_only") is True:
+    existente escolhida). Host novo só pela CLI do usuário: o agente não escolhe para onde vai a chave. native_url,
+    do mesmo modo, só confirma a URL do MCP nativo que a execução já usaria (N8N_MCP_URL ou nativeMcpUrl salva)."""
+    if not (options.get("host") or options.get("native_url")) or options.get("local_only") is True:
         return
     root = detect_root(options.get("root"))
     if is_local_only(root):
         return  # bloqueio local-only imposto: o setup não conecta nem grava credenciais
     profile = active_profile(load_project_config(root), options.get("profile"))
+    if options.get("native_url"):
+        from common.native_mcp import _secret
+        # A URL que a execução usaria (como native_connection): N8N_MCP_URL do servidor, senão a nativeMcpUrl salva do profile ou da instância.
+        repo, stored, instances = _connection_sources(root, profile)
+        ref = _field(repo, _REF_FIELDS) or _field(stored, _REF_FIELDS)
+        records = [(instances.get(ref) if ref else None) or {}, stored]
+        secrets = {name: value for record in records if isinstance(record, dict) and isinstance(record.get("secrets"), dict) for name, value in record["secrets"].items()}
+        saved = os.environ.get("N8N_MCP_URL") or _secret(secrets.get("nativeMcpUrl"))
+        if not (saved and same_host(saved, options["native_url"])):
+            raise SetupError(f"Pelo MCP, native_url só confirma a URL do MCP nativo já salva do profile {profile!r} (store pessoal ou N8N_MCP_URL do ambiente do servidor MCP): "
+                             "o agente não escolhe para onde vai o token do MCP nativo. Omita native_url para usar a salva; para outra URL, o usuário roda no terminal "
+                             f"`n8n-agent project setup --root {shlex.quote(str(root))} --profile {shlex.quote(profile)} --native --native-url URL --native-token-stdin` ou "
+                             f"`n8n-agent project credentials --root {shlex.quote(str(root))} set --profile {shlex.quote(profile)} --secret nativeMcpUrl=URL "
+                             '--native-token-command "COMANDO"`. Nenhuma requisição foi feita e nada foi gravado.')
+    if not options.get("host"):
+        return
     known = [_credentials(root, profile).get("host")]
     if options.get("instance"):
         known.append(_field(_connection_sources(root, profile)[2].get(_instance_name(options["instance"])), _HOST_FIELDS))
@@ -305,11 +355,18 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     execução. Ambiente e config do repositório prevalecem em tempo de execução, então não podem definir outro host ou
     outra chave.
     """
-    repo, _, _ = _connection_sources(root, profile)
+    repo, stored, _ = _connection_sources(root, profile)
     if credentials.get("blocked") and credentials.get("blocked_reason") != "host_binding":
         raise SetupError(str(credentials["blocked"]))  # a execução recusaria este profile (mensagem dela, já sem valores)
     host, key = _explicit_connection(repo, options)
     saved = not key
+    legacy = saved and credentials.get("legacy_unbound")  # chave salva sem host (formato anterior): vínculo só por decisão do usuário
+    # Chave do ambiente (N8N_API_KEY ou a variável de apiKeyEnv), não informada nesta execução: segue com o host do ambiente,
+    # com --host digitado no terminal ou com um host que um registro pessoal já vincula a ela; nunca com o host do config,
+    # do store ou da instância, nem com o argumento host do MCP (que vem do agente).
+    env_key = bool(key) and not options.get("api_key")
+    env_name, env_drop = _env_key_drop(repo)
+    user_host = bool(options.get("host")) and not _via_mcp(options)
     host = host or (normalize_host(str(credentials["host"])) if credentials.get("host") else None)
     key = key or credentials.get("api_key")
     # Chave salva por comando (gerenciador de segredos): a execução a obtém ao conectar; aqui ela nunca é gravada.
@@ -321,10 +378,35 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
         other_host = other_host or bool(saved and credentials.get("api_key_source") and typed and host and not _same_host(host, typed))
         host = typed
     label = "API key REST (oculta): "
+    if host and env_key and not _env_host() and not user_host and not (
+            credentials.get("api_key_source") == "env" and credentials.get("host_binding") == "bound" and credentials.get("host") and _same_host(str(credentials["host"]), host)):
+        if not interactive:
+            raise SetupError(f"A chave do ambiente ({env_name}) só segue com o host do ambiente (N8N_HOST/N8N_API_URL), com --host digitado no terminal ou com um host que um "
+                             "registro pessoal já vincula a ela, mas o host desta execução vem do config do repositório, do store pessoal ou da instância"
+                             + (" (pelo MCP, o argumento host só confirma o salvo e não conta como escolha)" if options.get("host") else "")
+                             + f": a chave não é enviada. Defina N8N_HOST com o host desta chave, informe --host no terminal, ou {env_drop} para usar a chave salva. "
+                             "Nenhuma requisição foi feita e nada foi gravado.")
+        if not _yes(prompt, f"A API key vem do ambiente ({env_name}). Enviá-la a {host} e salvá-la vinculada a esse host?"):
+            # Outra chave digitada aqui perderia para a do ambiente em tempo de execução.
+            raise SetupError(f"Setup interrompido por decisão sua: a chave do ambiente ({env_name}) prevaleceria sobre outra chave em tempo de execução. "
+                             f"Para usar outra chave, {env_drop} e execute de novo; para usar esta, defina N8N_HOST com o host dela. Nenhuma requisição foi feita e nada foi gravado.")
+        user_host = True  # confirmado por resposta do usuário no assistente
     if host:
         _explicit_connection(repo, {"host": host})  # o ambiente prevaleceria sobre o host respondido
         if _field(repo, _HOST_FIELDS) and not _same_host(_field(repo, _HOST_FIELDS), host):
             raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define para este profile outro host (ou o mesmo fora da forma base, como a URL da tela Settings/API), que prevalece em tempo de execução: a chave validada aqui seria enviada a ele. Ajuste ou remova o host do config, ou use outro profile. Nenhuma credencial foi gravada.")
+        if legacy:
+            # Host informado nesta execução no terminal (--host ou N8N_HOST) ou confirmado no assistente: mesmo efeito de
+            # `credentials set --host`. Pelo MCP, sem host explícito ou em instância compartilhada, recusa com o comando de vínculo.
+            record = tuple(credentials.get("key_record") or ())
+            explicit_host = bool(options.get("host") or _env_host()) and not _via_mcp(options)
+            if record[:1] == ("instance",) or not _same_host(str(credentials.get("host") or ""), host) or not (
+                    explicit_host or (interactive and _yes(prompt, f"A chave salva deste profile não tem host vinculado (formato anterior). Vinculá-la a {host}?"))):
+                raise SetupError(str(credentials["blocked"]))
+            set_project_credentials(root, profile=profile, host=host)
+            credentials = _credentials(root, profile)
+            key, other_host = credentials.get("api_key"), False
+            by_command = credentials.get("api_key_source") == "command"
         if other_host or (saved and (key or by_command) and not _runtime_host(credentials, host)):
             if not credentials.get("host") and (by_command or not interactive):
                 # Perguntar a chave aqui trocaria o comando por chave em texto no store: recusa com a dica de vínculo.
@@ -347,6 +429,11 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
     if not host or not key:
         raise SetupError("Conexão REST incompleta: informe --instance NOME (instância global), --host e --api-key-stdin, N8N_HOST/N8N_API_KEY ou configure o store pessoal.")
     _explicit_connection(repo, {"host": host, "api_key": key})  # chave do ambiente prevaleceria
+    if env_key and not user_host and ((_field(stored, _KEY_FIELDS) not in {None, str(key)}) or secret_command(stored.get("api_key_command"))):
+        # Trocar a conexão salva do profile pela do ambiente é decisão do usuário no terminal (--host), nunca efeito do ambiente ou do MCP.
+        raise SetupError(f"O store pessoal já guarda outra chave (ou um comando de segredo) para este profile, e a chave do ambiente ({env_name}) não a substitui sem decisão sua. "
+                         f"Para trocar a conexão salva por esta, informe --host no terminal (ou a nova chave por --api-key-stdin); para usar a salva, {env_drop}; "
+                         "para outra conexão, use outro profile. Nenhuma requisição foi feita e nada foi gravado.")
     if _field(repo, _KEY_FIELDS) not in {None, str(key)}:
         raise SetupError("O config do repositório (n8n-agent.json/n8n-agent.local.json) define outra chave para este profile, que prevalece em tempo de execução sobre a validada aqui. Remova a chave do config e guarde-a só no store pessoal, ou use outro profile. Nenhuma credencial foi gravada.")
     options["_key_by_command"] = by_command  # só em memória: a chave obtida por comando não vai para o store
@@ -521,7 +608,7 @@ def _resolve_uncertain(path: Path, state: dict[str, Any], step: str, result: dic
     if not same:
         pending.append(f"{step}: {given} não é o recurso {name!r} da criação incerta (mesmo nome{', projeto e pai' if step == 'create_folder' else ''} na listagem); "
                        f"vale só como seleção e a incerteza continua bloqueando novas criações desta etapa. Confira no n8n: se {name!r} existe, informe {option} "
-                       f"com esse nome; se não foi criado, descarte a incerteza com `n8n-agent project setup --discard-uncertain {step}` no terminal.")
+                       f"com esse nome; se não foi criado, descarte a incerteza com {_discard_command(path, state, step)} no terminal.")
         return
     _step(path, state, step, _RESOLVED, intent=previous.get("intent"), result=result, uncertain_status=previous.get("status"))
     pending.append(f"{step}: criação incerta de {name!r} resolvida por decisão sua com {given}, de mesmo nome; a mesma intenção passa a usar esse ID, sem POST.")
@@ -561,7 +648,7 @@ def _checkpoint_mutation(path: Path, state: dict[str, Any], step: str, intent: d
         existing = "--remote-project-id do projeto" if step == "create_project" else "--remote-folder-id da pasta (no mesmo projeto e pai)"
         raise SetupError(f"{step}: resultado anterior incerto para {(previous.get('intent') or {}).get('name')!r}. Verifique no n8n: se foi criado, informe {existing} "
                          "com esse nome (o ID resolve a incerteza por decisão sua e libera novas criações); se não foi, descarte a incerteza com "
-                         f"`n8n-agent project setup --discard-uncertain {step}` no terminal e retome. POST não será repetido.")
+                         f"{_discard_command(path, state, step)} no terminal e retome. POST não será repetido.")
     confirmed = _created(state, step, intent, strict=True)
     if confirmed is not None:
         return confirmed
@@ -578,7 +665,7 @@ def _checkpoint_mutation(path: Path, state: dict[str, Any], step: str, intent: d
     _step(path, state, step, "done" if result.get("written") and not result.get("partial") else "unknown", intent=intent, result=safe)
     if not result.get("written") or result.get("partial"):
         raise SetupError(f"{step}: resultado remoto incerto/parcial; verifique o recurso no n8n e retome com o ID dele (mesmo nome) ou, se ele não foi criado, "
-                         f"com `n8n-agent project setup --discard-uncertain {step}` no terminal; a criação não é repetida automaticamente.")
+                         f"com {_discard_command(path, state, step)} no terminal; a criação não é repetida automaticamente.")
     return safe
 
 
@@ -691,6 +778,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         public_choices = {key: options[key] for key in ("name", "workflows_dir", "local_only", "bootstrap", "clients", "remote_project_id", "remote_folder_id", "new_project", "new_folder", "parent_folder_id", "tags", "workflow_ids", "name_regex", "allow_all_scope", "indices", "examples", "native") if key in options and options[key] is not None}
         # Projeto das pastas restauradas quando esta execução troca o projeto; conferido após resolver o alias personal.
         origin = _origin(state, explicit)
+        resolving_project = _resolving_uncertain_project(state, explicit)  # conferido com a listagem: outro projeto é troca
         saved = _restored(state, explicit)
         options = {**saved, **options}
         try:
@@ -804,6 +892,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                             raise SetupError("Informe o nome do projeto após novo:; nenhuma mutação remota executada.")
                         choice = {"new_project": selected[5:].strip()} if selected.startswith("novo:") else {"remote_project_id": selected}
                         origin = _origin(state, {**explicit, **choice}) if selected != str(current) else None
+                        resolving_project = _resolving_uncertain_project(state, {**explicit, **choice}) if selected != str(current) else resolving_project
                         explicit.update(choice)
                         options = {**{key: value for key, value in options.items() if key not in _PROJECT_KEYS + _FOLDER_KEYS}, **_destination(state, explicit)}
                 # A seleção do profile só vale como fallback sem criação de projeto pendente.
@@ -840,8 +929,12 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         # ID informado nesta execução: só o projeto visível na listagem com o nome da intenção resolve a incerteza.
                         name = (uncertain_step.get("intent") or {}).get("name")
                         listed = next((item for item in projects.get("data", []) if str(item.get("id")) == chosen_project), {})
-                        _resolve_uncertain(journal_path, state, "create_project", {"project_id": chosen_project}, result["pending"],
-                                           same=bool(listed and name) and _norm(listed.get("name")) == _norm(name))
+                        same = bool(listed and name) and _norm(listed.get("name")) == _norm(name)
+                        _resolve_uncertain(journal_path, state, "create_project", {"project_id": chosen_project}, result["pending"], same=same)
+                        if not same and resolving_project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
+                            # Outro projeto, não o da criação incerta: a pasta planejada para o projeto novo não vai para ele.
+                            options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
+                            result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
                     if origin is not None and origin != project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
                         # Troca explícita (inclusive alias personal resolvido para outro ID): a pasta anterior não acompanha.
                         options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
@@ -933,7 +1026,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         raise SetupError("Criação de projeto/pasta não comprovada: confira nomes e capacidade POST /projects; nenhuma mutação enviada.") from None
                     if options.get("new_folder") and not options.get("remote_folder_id") and state["steps"].get("create_folder", {}).get("status") in _UNCERTAIN:
                         # Não aplicar o plano pela metade: a pasta seria bloqueada depois de o projeto já existir.
-                        raise SetupError("create_folder: há criação de pasta anterior com resultado incerto neste profile, e o POST de pasta não será repetido. Verifique no n8n e resolva-a antes: se a pasta existe, execute com --remote-project-id do projeto dela e --remote-folder-id da pasta de mesmo nome (o ID resolve a incerteza por decisão sua); se não foi criada, descarte-a com `n8n-agent project setup --discard-uncertain create_folder` no terminal. Depois repita o projeto novo, ou use outro profile. Nenhuma mutação enviada; o projeto não foi criado.")
+                        raise SetupError("create_folder: há criação de pasta anterior com resultado incerto neste profile, e o POST de pasta não será repetido. Verifique no n8n e resolva-a antes: se a pasta existe, execute com --remote-project-id do projeto dela e --remote-folder-id da pasta de mesmo nome (o ID resolve a incerteza por decisão sua); se não foi criada, descarte-a com " + _discard_command(journal_path, state, "create_folder") + " no terminal. Depois repita o projeto novo, ou use outro profile. Nenhuma mutação enviada; o projeto não foi criado.")
                     created = _checkpoint_mutation(journal_path, state, "create_project", {"name": options["new_project"]}, lambda: project_mutation(client, report, "create", name=options["new_project"], write=True))
                     project = created["project_id"]
                 if options.get("new_folder") and not options.get("remote_folder_id"):
@@ -1018,7 +1111,14 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     from common.native_mcp import NativeMCPClient
                     NativeMCPClient(native_url, native_token)  # URL validation only; no network.
                     _step(journal_path, state, "native_credentials", "intent")
-                    set_project_credentials(root, profile=profile, secrets={"nativeMcpUrl": native_url, **({"nativeMcpToken": native_token} if native_token else {})})
+                    # O token salvo fica preso à URL do registro: URL nova sem token novo nesta execução remove o antigo (OAuth no cliente ou token depois).
+                    native_outcome: dict[str, Any] = {}
+                    set_project_credentials(root, profile=profile, secrets={"nativeMcpUrl": native_url, **({"nativeMcpToken": native_token} if native_token else {})},
+                                            native_token_policy="drop", outcome=native_outcome)
+                    if native_outcome.get("native_token_removed"):
+                        result["pending"].append("O token do MCP nativo salvo pertencia a outra URL e saiu do profile: ele não é enviado à URL nova. Informe o token desta URL "
+                                                 f"com `n8n-agent project credentials --root {shlex.quote(str(root))} set --profile {shlex.quote(profile)} --native-token-command \"COMANDO\"` "
+                                                 "(ou --native-token-stdin no setup), ou conclua o OAuth no cliente oficial.")
                     _step(journal_path, state, "native_credentials", "done")
             # Reaproveita o cliente validado: a chave por comando não é pedida de novo ao gerenciador.
             result["doctor"] = diagnose(root, profile=profile, online=not local, native=native, allow_cloud=False, timeout=options.get("timeout", 15),

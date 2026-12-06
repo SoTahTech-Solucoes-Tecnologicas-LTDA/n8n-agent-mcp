@@ -16,6 +16,7 @@ uv run --project . n8n-agent mcp
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -31,7 +32,7 @@ PROJECT_ROOT = Path(os.environ.get("N8N_AGENT_ROOT") or Path.cwd()).resolve()
 TOOLS_ROOT = KIT_ROOT / "tools"
 PYTHON = sys.executable
 
-from common.project_config import credential_status, load_project_config, master_prompt_path, redact, require_project_root, resolve_project_credentials
+from common.project_config import VIA_MCP_ENV, credential_status, load_project_config, master_prompt_path, redact, require_project_root, resolve_project_credentials
 from common.project_mode import (
     MODE_ENV,
     clear_mode,
@@ -151,6 +152,7 @@ def _run_script(script: str, args: Json, extra: list[str]) -> str:
         command = [PYTHON, "-m", module, *extra]
     _append_common(args, command)
     env = os.environ.copy()
+    env[VIA_MCP_ENV] = "1"  # o comando sabe que veio do MCP: sem vínculo de chave no primeiro uso (só restringe)
     if _SESSION_LOCAL_ONLY:
         env[MODE_ENV] = "1"
     result = subprocess.run(
@@ -696,8 +698,10 @@ def _project_setup(args: Json) -> str:
                          "rode n8n-agent project setup no terminal. Nenhuma ação executada.")
     allowed = set(TOOLS["project_setup"].input_schema.get("properties", {}))
     options = {**{key: value for key, value in args.items() if key in allowed}, "root": str(PROJECT_ROOT)}  # só o schema chega ao motor
-    require_saved_host(options)  # o agente não escolhe o host para onde vai a chave: host só confirma o já salvo
-    result = run_setup(options, interactive=False, display=lambda _: None)
+    options["_via_mcp"] = True  # host e native_url vêm do agente: nunca contam como escolha do usuário
+    with _env_flag(VIA_MCP_ENV):
+        require_saved_host(options)  # o agente não escolhe o host (REST ou MCP nativo) para onde vai a chave: só confirma o já salvo
+        result = run_setup(options, interactive=False, display=lambda _: None)
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
@@ -1489,21 +1493,29 @@ def _error(message_id: Any, code: int, message: str, data: Any = None) -> Json:
     return {"jsonrpc": "2.0", "id": message_id, "error": error}
 
 
+@contextlib.contextmanager
+def _env_flag(name: str, enabled: bool = True):
+    """Variável "1" durante a chamada (despacho síncrono), restaurada depois."""
+    previous = os.environ.get(name)
+    if enabled:
+        os.environ[name] = "1"
+    try:
+        yield
+    finally:
+        if enabled:
+            if previous is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = previous
+
+
 def _invoke_tool(tool: ToolDef, arguments: Json) -> str:
     # Direct Python handlers need the same session guard as subprocess wrappers.
     # Dispatch is synchronous; restore the process environment after every call.
     enforce = _SESSION_LOCAL_ONLY and tool.name not in {"project_mode_set", "project_mode_read"}
-    previous = os.environ.get(MODE_ENV)
-    if enforce:
-        os.environ[MODE_ENV] = "1"
-    try:
+    # Handlers diretos também sabem que a chamada veio do MCP (VIA_MCP_ENV só restringe: sem vínculo de chave no primeiro uso).
+    with _env_flag(MODE_ENV, enforce), _env_flag(VIA_MCP_ENV):
         return tool.handler(arguments)
-    finally:
-        if enforce:
-            if previous is None:
-                os.environ.pop(MODE_ENV, None)
-            else:
-                os.environ[MODE_ENV] = previous
 
 
 def _handle(message: Json) -> Json | None:

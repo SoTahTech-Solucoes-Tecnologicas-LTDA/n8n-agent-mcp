@@ -276,6 +276,11 @@ def test_mcp_host_argument_only_confirms_a_saved_host(sandbox, fleet, monkeypatc
         with pytest.raises(ValueError, match="host já salvo"):
             mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], confirm)
         assert not fleet and store_bytes() == before
+    elif saved == "host-no-store":
+        # Host salvo sem a chave no mesmo registro: a chave do ambiente do servidor não vai para ele (a execução também a recusaria).
+        with pytest.raises(ValueError, match=r"chave do ambiente \(N8N_API_KEY\) só segue.*argumento host só confirma") as error:
+            mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], confirm)
+        assert ACME[1] not in str(error.value) and not fleet and store_bytes() == before
     else:  # o host salvo, em qualquer forma, só confirma
         assert json.loads(mcp_server._invoke_tool(mcp_server.TOOLS["project_setup"], confirm))["status"] == "prepared"
         assert used(fleet) == [ACME]

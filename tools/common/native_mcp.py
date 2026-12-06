@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
-from common.project_config import active_profile, credentials_cli, host_identity, load_project_config, load_secret_store, require_project_root, same_host
+from common.project_config import active_profile, connection_url, credentials_cli, host_identity, load_project_config, load_secret_store, require_project_root, same_host
 from common.project_mode import assert_cloud_allowed
 from common.secret_refs import SecretCommandError, run_secret_command, secret_command
 
@@ -110,7 +110,8 @@ class NativeMCPClient:
             raise NativeMCPError("invalid_configuration", "URL MCP deve ser HTTP(S), sem credenciais, query ou fragmento; copie Server URL em Connect.")
         if timeout <= 0:
             raise ValueError("timeout deve ser positivo")
-        self.url, self._token, self.timeout = url, token, timeout
+        # Destino montado das partes validadas, como no REST: o que same_host comparou é o que recebe o bearer (IDN, maiúsculas).
+        self.url, self._token, self.timeout = connection_url(url), token, timeout
         self.deadline = time.monotonic() + total_timeout if total_timeout is not None else None
         self._session = session or requests.Session()
         self._session_id: str | None = None

@@ -28,10 +28,12 @@ Cada handshake tem prazo. O conjunto de probes locais também tem orçamento: se
 | `store_permissions` | erro | `credentials.json` com permissão para grupo/outros, ou diretório do store gravável por eles (POSIX). |
 | `store_inside_repository` | erro | O store pessoal resolve para dentro do repositório. |
 | `store_plaintext_key` | recomendação | Profile deste repositório, ou instância usada por ele, com chave em texto em vez de `--api-key-command`. A ação traz o comando por registro (`--instance NOME ... --no-link` para instâncias). |
-| `store_unbound_key` | recomendação | Registro legado com chave (em texto ou por comando) e sem host: o primeiro uso o vincula ao host efetivo daquele momento. Numa instância global, esse host passa a valer para todos os repositórios vinculados. A ação é `--host URL`, que mantém a chave ou o comando salvos. |
+| `store_unbound_key` | recomendação | Registro legado com chave (em texto ou por comando) e sem host: a chave não é enviada até ser vinculada por decisão sua, porque o host do config do repositório ou do ambiente não a vincula sozinho. A ação é `--host URL` (ou `project migrate --apply --include-personal-store`, que usa o host do config), mantendo a chave ou o comando salvos. |
 | `store_backup_plaintext_key` | recomendação | Backup do store pessoal (pasta `backups/` ao lado do `credentials.json`) com chave em texto, inclusive depois da troca por referência por comando. A ação é conferir a conexão e apagar esses backups. |
 | `claude_unprotected` | aviso | n8n-agent registrado no Claude Code (skill ou MCP, projeto ou pessoal) sem todas as regras de `project register --client claude --protect-secrets`, somando `.claude/settings.json`, `.claude/settings.local.json` e o settings pessoal. Com o store em link simbólico, exige as regras do caminho do link e do destino real. |
 | `gitignore_local_config` | aviso | `.gitignore` sem `n8n-agent.local.json` (ou `*.local.json`). |
+| `local_config_tracked` | erro | `n8n-agent.local.json` rastreado pelo Git (`git add -f` ou commit anterior à regra do `.gitignore`). A execução o trata como config versionado: segredo nele nunca é usado, e host e `apiKeyEnv` dele não vinculam chave. A ação é `git rm --cached`, e uma chave que esteve nele precisa ser gerada de novo. |
+| `env_file_api_key` | aviso | `N8N_API_KEY` com valor em `.env` ou `tools/.env` do repositório. Esta versão não lê esses arquivos, que ficam ao alcance de agentes. A ação é mover a chave para o store (`project migrate --apply --include-personal-store`) e apagar a linha. Só o nome da variável aparece. |
 
 Detalhes e o modelo de ameaça estão em [Segurança de chaves e credenciais](SEGURANCA_CREDENCIAIS.md).
 

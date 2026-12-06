@@ -371,14 +371,33 @@ def test_manual_flow_key_only_record_keeps_working_with_saved_host(sandbox, flee
 
 
 @pytest.mark.parametrize("option", [{}, {"host": ACME[0] + "/settings/api"}], ids=["so-ambiente", "opcao-igual"])
-def test_legacy_key_without_host_accepts_environment_host_as_pending_binding(sandbox, fleet, monkeypatch, option):
-    # Projeto antigo: `credentials set --api-key-stdin` com o host só no ambiente; a execução vincula no primeiro uso.
+def test_legacy_key_without_host_is_bound_by_setup_only_with_the_host_of_this_execution(sandbox, fleet, monkeypatch, option):
+    # Projeto antigo: chave sem host no store. Só o N8N_HOST do ambiente (que pode ser de outra instância) não a vincula.
     set_project_credentials(sandbox, api_key=ACME[1])
     monkeypatch.setenv("N8N_HOST", ACME[0])
-    assert resolve_project_credentials(sandbox)["host_binding"] == "pending"
+    resolved = resolve_project_credentials(sandbox)
+    assert resolved["host_binding"] is None and resolved["legacy_unbound"] and resolved["blocked_reason"] == "host_binding"
+    assert "project migrate" in resolved["blocked"] and "set --profile default --host URL" in resolved["blocked"]
+    # Sem host no config do repositório, o host do ambiente (ou --host igual) é a decisão desta execução no terminal: o setup vincula.
     assert setup_with(sandbox, **option)["status"] == "prepared" and used(fleet) == [ACME]
     monkeypatch.delenv("N8N_HOST")
     assert linked(sandbox) == {"host": ACME[0], "api_key": ACME[1]} and resolve_project_credentials(sandbox)["host_binding"] == "bound"
+
+
+def test_legacy_key_without_host_is_bound_by_setup_to_the_repository_host_only_when_confirmed(sandbox, fleet, monkeypatch):
+    # Host só no config do repositório: o setup sem host explícito recusa; com N8N_HOST igual, ou no assistente com "sim", vincula.
+    sandbox.mkdir(parents=True)
+    (sandbox / "n8n-agent.json").write_text(json.dumps({"version": 1, "name": "repo", "workflowsDir": "n8n-workflows", "profiles": {"default": {"host": ACME[0]}}}))
+    set_project_credentials(sandbox, api_key=ACME[1])
+    before = store_bytes()
+    with pytest.raises(setup.SetupError, match="ainda não tem host vinculado.*project migrate"):
+        setup_with(sandbox)
+    assert not fleet and store_bytes() == before
+    answers = {"Conexão": "direta", "A chave salva deste profile não tem host vinculado": "sim"}
+    result = setup.run_setup({"root": sandbox, "local_only": False, "remote_project_id": "p1"}, interactive=True, display=lambda _: None,
+                             prompt=lambda label: next((value for key, value in answers.items() if label.startswith(key)), ""))
+    assert result["status"] == "prepared" and used(fleet) == [ACME]
+    assert linked(sandbox) == {"api_key": ACME[1], "host": ACME[0]} and resolve_project_credentials(sandbox)["host_binding"] == "bound"
 
 
 def test_key_without_any_saved_host_is_refused_with_binding_hint(sandbox, fleet):

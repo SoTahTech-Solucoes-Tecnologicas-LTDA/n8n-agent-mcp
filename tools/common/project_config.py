@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -324,14 +325,16 @@ def set_project_credentials(
     api_key_command: list[str] | None = None,
     outcome: dict[str, Any] | None = None,
     link: bool = True,
+    native_token_policy: str = "require",
 ) -> Path:
     """Grava no store pessoal, nunca no repositório, a conexão do profile ou da instância global.
 
     credential_ref/instance trocam a conexão direta do profile pela instância: host, chave e comando próprios
     saem (outcome["direct_connection_replaced"]), segredos extras ficam. link=False (só com instance) altera só a
     instância, sem tocar no profile deste repositório. A chave fica vinculada ao host do mesmo registro; trocar
-    esse host exige reinformar a chave. api_key_command guarda o comando, não a chave. O host passa pela
-    validação estrita, e um store dentro do repositório é recusado.
+    esse host exige reinformar a chave. O mesmo vale para o token do MCP nativo e a nativeMcpUrl do registro
+    (native_token_policy="drop" remove o token antigo em vez de recusar). api_key_command guarda o comando, não a
+    chave. O host passa pela validação estrita, e um store dentro do repositório é recusado.
     """
     if api_key and api_key_command:
         raise ValueError("Informe a chave (--api-key/--api-key-stdin) ou --api-key-command, não os dois.")
@@ -378,6 +381,15 @@ def set_project_credentials(
             else:
                 target[KEY_COMMAND] = list(api_key_command or [])
         if secrets:
+            current = target.get("secrets") if isinstance(target.get("secrets"), dict) else {}
+            if "nativeMcpUrl" in secrets and "nativeMcpToken" not in secrets and current.get("nativeMcpToken") and not same_host(current.get("nativeMcpUrl"), secrets["nativeMcpUrl"]):
+                # Como a chave REST, o token do MCP nativo fica preso à URL do mesmo registro.
+                if native_token_policy != "drop":
+                    raise ValueError("O token do MCP nativo salvo fica vinculado à nativeMcpUrl do mesmo registro: para trocar a URL, reinforme o token na mesma chamada "
+                                     "(--native-token-command \"COMANDO\" ou --secret nativeMcpToken=...). Nada foi gravado.")
+                current.pop("nativeMcpToken")
+                if outcome is not None:
+                    outcome["native_token_removed"] = True
             target.setdefault("secrets", {}).update(secrets)
         if outcome is not None:
             outcome["direct_connection_replaced"] = bool(removed)
@@ -627,6 +639,37 @@ def _env_key_message(name: str, selected: str, host_source: str | None, root: Pa
             f"`{credentials_cli(root)} set --profile {shlex.quote(selected)} --host URL --api-key-stdin`. Nenhuma requisição foi feita.")
 
 
+VIA_MCP_ENV = "N8N_AGENT_VIA_MCP"  # marcado pelo servidor MCP nas ferramentas que ele executa; só restringe
+
+
+def via_mcp() -> bool:
+    """Execução disparada por ferramenta MCP (o agente escolhe os argumentos sem aprovação por comando)."""
+    return os.environ.get(VIA_MCP_ENV) == "1"
+
+
+def tracked_by_git(root: Path, path: Any) -> bool:
+    """O arquivo está no índice do Git: versionado mesmo que o .gitignore o liste (git add -f ou commit anterior à regra)."""
+    if not path:
+        return False
+    from common.gitignore_check import git
+    target = Path(path)
+    result = git(target.parent, "ls-files", "--error-unmatch", "--", target.name)
+    return bool(result and result.returncode == 0)
+
+
+def _legacy_message(record: tuple[str, ...], selected: str, why: str, root: Path) -> str:
+    """Registro do store com chave e sem host (formato anterior): o vínculo no primeiro uso foi recusado."""
+    label, _ = _record_fix(record, selected, root)
+    target = f"--instance {shlex.quote(record[1])} --host URL --no-link" if record[0] == "instance" else f"--profile {shlex.quote(selected)} --host URL"
+    reason = ("o host efetivo vem do ambiente (N8N_HOST/N8N_API_URL) e não é o host do config do repositório, então pode ser de outra instância"
+              if why == "env" else "o host efetivo vem do config do repositório (ou do ambiente), que agentes podem alterar, e uma chave antiga só é vinculada a um host por decisão sua"
+              + (", nunca pelo host de um repositório (a instância serve a vários)" if record[0] == "instance" else ""))
+    migrate = "" if record[0] == "instance" else (f"`n8n-agent project migrate --root {shlex.quote(str(Path(root).resolve()))} --apply --include-personal-store` "
+                                                  "(usa o host do config do repositório), `n8n-agent project setup` com --host, ou ")
+    return (f"A chave {label} no store pessoal ainda não tem host vinculado (registro de versão anterior) e {reason}: a chave não é enviada. "
+            f"Vincule-a no terminal com {migrate}`{credentials_cli(root)} set {target}` (mantém a chave salva). Nenhuma requisição foi feita.")
+
+
 def _local_key_message(selected: str, host_source: str | None, root: Path) -> str:
     problem = f"o host efetivo vem de {_origin(host_source, selected)} e é outro" if host_source else "o arquivo não define o host e nenhum registro do store pessoal guarda esta chave com o host efetivo"
     return (f"A chave do n8n-agent.local.json (profile {selected!r}) só é enviada ao host do mesmo arquivo, mas {problem}: a chave não é enviada. "
@@ -638,9 +681,11 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     """Host, chave e segredos do profile, sem rede, sem executar comandos e sem gravar.
 
     Precedência por campo: ambiente → config do repositório (o local sobrepõe o versionado) → profile no store
-    pessoal → instância global (credentialRef). Segredos em config versionado bloqueiam o profile; o host efetivo
-    passa pela validação estrita. Vínculo da chave ao host: a do store só vale com o host do mesmo registro
-    (registro legado sem host fica "pending" até o primeiro uso); a do n8n-agent.local.json, com o host do mesmo
+    pessoal → instância global (credentialRef). Segredos em config versionado bloqueiam o profile (um
+    n8n-agent.local.json rastreado pelo Git conta como versionado); o host efetivo passa pela validação estrita.
+    Vínculo da chave ao host: a do store só vale com o host do mesmo registro (registro legado sem host fica
+    "pending" só com host do store pessoal; com host do repositório ou do ambiente é recusado, legacy_unbound,
+    até o usuário vinculá-lo); a do n8n-agent.local.json, com o host do mesmo
     arquivo (sem host nele, com o host salvo junto da mesma chave no store); a do ambiente (N8N_API_KEY, apiKeyEnv),
     com o host do ambiente ou com um host que um registro pessoal vincula a ela (a mesma chave salva com o host, ou
     apiKeyEnv junto do host no n8n-agent.local.json). O host do config versionado nunca escolhe sozinho o destino de
@@ -652,7 +697,13 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     profiles = config.get("profiles") if isinstance(config.get("profiles"), dict) else {}
     merged = profiles.get(selected) if isinstance(profiles.get(selected), dict) else {}
     versioned = _file_profile(config.get("_configFile"), selected)
-    local = _file_profile(config.get("_localConfigFile"), selected)
+    local_file = config.get("_localConfigFile")
+    local = _file_profile(local_file, selected)
+    # n8n-agent.local.json rastreado pelo Git é versionado: não é registro pessoal (não vincula chave a host) e segredo nele conta como publicado.
+    tracked_local = tracked_by_git(root, local_file)
+    local_leaked = profile_secret_fields(local) if tracked_local else []
+    if tracked_local:
+        versioned, local = _deep_merge(versioned, local), {}
     store = load_secret_store()
     project_id = str(config.get("id") or "")
     stored = _stored_profile(store, project_id, selected)
@@ -666,7 +717,9 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
     host = str(host).strip().removesuffix("/api/v1").rstrip("/") if host else None
 
     leaked = profile_secret_fields(versioned)
-    blocked = (f"O config versionado {Path(config['_configFile']).name} guarda segredo do profile {selected!r} ({', '.join(leaked)}), que nunca é usado. "
+    leak_file = (f"O {Path(local_file).name}, rastreado pelo Git (versionado mesmo listado no .gitignore; tire-o do índice com "
+                 f"`git rm --cached -- {shlex.quote(Path(local_file).name)}` e faça commit),") if local_leaked else f"O config versionado {Path(config.get('_configFile') or 'n8n-agent.json').name}"
+    blocked = (f"{leak_file} guarda segredo do profile {selected!r} ({', '.join(leaked)}), que nunca é usado. "
                f"Mova chave e segredos para o store pessoal com {MIGRATE_HINT} ou salve a chave com `{credentials_cli(root)} set --profile {shlex.quote(selected)} --api-key-stdin` "
                "e remova o campo do arquivo (num host, deixe só esquema://servidor[:porta]/caminho); se ele já foi publicado no Git, gere outra chave (ou senha) no serviço. "
                "Nenhuma requisição foi feita.") if leaked else None
@@ -675,7 +728,7 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
         blocked = blocked or f"O host efetivo vem de {_origin(host_source, selected)} e foi recusado. {INVALID_HOST} Corrija o host nessa fonte. Nenhuma requisição foi feita."
         reason, host = reason or "invalid_host", None
     key_env = _first(merged, ("apiKeyEnv", "api_key_env"))
-    key_source, key, command, record, binding, unbound = None, None, None, None, None, None
+    key_source, key, command, record, binding, unbound, legacy = None, None, None, None, None, None, False
     if (env_key := _env_value("N8N_API_KEY", str(key_env) if key_env else None)):
         key_source, key = "env", env_key
         # Explícita do processo: segue com o host do ambiente ou com um host que um registro pessoal vincula a esta chave
@@ -703,8 +756,18 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
                 key_source, record = ("command" if mode == "command" else kind), location
                 key, command = (None, value) if mode == "command" else (value, None)
                 bound = _first(data, HOST_FIELDS)
-                if not bound:
-                    binding = "pending" if host else None
+                if not bound and host:
+                    # Vínculo no primeiro uso (TOFU) só a um host do store pessoal. O do config do repositório (que agentes podem editar)
+                    # ou do ambiente (que pode ser de outra instância) só vincula por decisão do usuário: setup com o host, credentials set
+                    # --host ou project migrate --apply --include-personal-store; nunca como efeito de um comando cloud ou ferramenta MCP.
+                    if host_source in {"store", "instance"}:
+                        binding = "pending"
+                    else:
+                        repo_host = _first(local, HOST_FIELDS) or _first(versioned, HOST_FIELDS)
+                        why = "repo" if host_source != "env" or (repo_host and same_host(repo_host, host)) else "env"
+                        unbound, legacy = _legacy_message(location, selected, why, root), True
+                elif not bound:
+                    binding = None
                 elif host_identity(bound) is None:
                     label, fix = _record_fix(location, selected, root)
                     unbound = f"O host salvo no registro {label} no store pessoal foi recusado e a chave desse registro não é enviada. {INVALID_HOST} Corrija-o com {fix}. Nenhuma requisição foi feita."
@@ -743,6 +806,9 @@ def resolve_project_credentials(root: Path, *, profile: str | None = None) -> di
         # Motivo estável para quem precisa reagir ao bloqueio (setup, migrate): segredo versionado, host recusado ou chave de outro host.
         "blocked_reason": reason if blocked else None,
         "key_record": record,
+        # Registro de versão anterior (chave sem host) cujo vínculo no primeiro uso foi recusado; a mensagem diz como vinculá-lo.
+        "legacy_unbound": bool(legacy and blocked and reason == "host_binding"),
+        "local_config_tracked": tracked_local,
         "key_command": command,
         "secrets": secrets,
         "secret_commands": sorted(commands),
@@ -788,6 +854,9 @@ def _bind_legacy_host(record: tuple[str, ...], host: str, selected: str, root: P
             if not bound:
                 data["host"] = host
                 save_secret_store(store)
+                label, _ = _record_fix(record, selected, root)
+                sys.stderr.write(f"n8n-agent: a chave {label} no store pessoal (sem host, formato anterior) foi vinculada a {shown_host(host)} no primeiro uso; "
+                                 "a partir de agora ela só vai para esse host.\n")
     except FileLockError:
         return
 
