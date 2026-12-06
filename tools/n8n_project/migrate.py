@@ -40,7 +40,7 @@ from common.project_config import (CONFIG_FILENAMES, HOST_FIELDS, KEY_COMMAND, K
                                    load_project_config, load_secret_store, profile_secret_fields, project_fingerprint,
                                    resolve_project_credentials, save_secret_store, secret_store_lock, secret_store_path, workflows_dir)
 from common.runtime import resolve_root
-from common.sync_state import state_dir, state_path
+from common.sync_state import file_index, state_dir, state_path
 from n8n_examples._shared import SECRET_VALUE_RE, SENSITIVE_KEY_RE
 from n8n_nodes.catalog import SCHEMA_CACHE_FORMAT
 from n8n_project.init import GITIGNORE_DEFAULTS
@@ -57,8 +57,8 @@ REDACTED = "<redigido>"
 STATUSES = ("ok", "migrate", "manual", "blocked")
 SCAN_SKIP = frozenset({".git", ".n8n-agent", "node_modules", ".venv", "venv", "dist", "build"})
 IGNORE_ENTRIES = (".n8n-agent/state/", ".n8n-agent/tmp/", ".n8n-agent/mode.json", "n8n-agent.local.json", ".n8n-agent.local.json", ".env")
-TRACKED_LOCAL = (".n8n-agent/state", ".n8n-agent/tmp", ".n8n-agent/mode.json", "n8n-agent.local.json", ".n8n-agent.local.json", ".env")
 LEGACY_ENV_FILES = (".env", "tools/.env")  # lidos pela versão 227cd92 quando o profile não tinha host e chave
+TRACKED_LOCAL = (".n8n-agent/state", ".n8n-agent/tmp", ".n8n-agent/mode.json", "n8n-agent.local.json", ".n8n-agent.local.json", *LEGACY_ENV_FILES)
 N8NAC_CREDENTIALS = ".config/n8nac-nodejs/credentials.json"  # sob o HOME, como a versão 227cd92 lia
 # sha256 das SKILL.md empacotadas (anteriores e a atual): uma cópia idêntica é atualizada sem --replace. Toda mudança
 # na skill acrescenta aqui o hash novo (o teste test_packaged_skill_hash_is_registered_for_future_upgrades cobra).
@@ -70,6 +70,8 @@ KNOWN_SKILL_SHA256 = frozenset({
 LEGACY_MCP_ENTRY = {"command": "n8n-agent", "args": ["mcp"], "env": {"N8N_AGENT_ROOT": "."}}  # project init --with-mcp da 227cd92
 _KEY_FIELDS, _HOST_FIELDS = KEY_FIELDS, HOST_FIELDS
 _REF_FIELDS = ("credentialRef", "credential_ref")
+_ENV_REF_FIELDS = ("apiKeyEnv", "api_key_env")
+_SERVER_FIELDS = ("command", "args", "url", "httpUrl", "serverUrl")  # texto ou lista num deles: entrada de servidor MCP em config de cliente
 _SECRETS = "secrets."
 _KIND_LABELS = {"key": "chave", "secret": "segredo", "command": "comando do repositório", "url": "URL do MCP nativo", "other": "formato inesperado"}
 _ROTATE = "Se o arquivo já foi versionado, os valores continuam no histórico do Git: gere novas chaves no n8n e atualize-as com n8n-agent project credentials set."
@@ -136,6 +138,8 @@ class Project:
     failed: bool = False
     pending: bool = False  # alguma verificação anterior ao carimbo não está ok
     saved: set[Path] = field(default_factory=set)
+    copies: list[Path] = field(default_factory=list)  # outras pastas com o mesmo id: o registro do store é compartilhado com elas
+    flagged: set[str] = field(default_factory=set)  # profiles cujo vínculo chave/host store_pessoal_projeto já apontou
 
     def backup(self, path: Path, redact: Callable[[Path], str] | None = None) -> None:
         """Guarda o arquivo antes da primeira alteração nesta execução (o original); config do projeto sai sem segredos."""
@@ -277,13 +281,24 @@ def _store_redacted(store: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
+def _blank(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: _blank(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_blank(item) for item in value]
+    return REDACTED if isinstance(value, str) else value
+
+
 def _redact_client(value: Any, key: str = "") -> Any:
-    """Config de cliente: valores sob nomes sensíveis ou com cara de token (de outros servidores MCP) viram <redigido>."""
+    """Config de cliente: na entrada de outro servidor MCP só command e type ficam (args, env, headers e URLs levam senhas e tokens
+    em qualquer formato, como postgresql://usuário:senha@host); fora delas, nomes sensíveis e valores com cara de token viram <redigido>."""
     if key == NAME:
         return value  # entrada do próprio n8n-agent: sem segredos, preservada para desfazer
     if key and SENSITIVE_KEY_RE.search(key):
         return REDACTED
     if isinstance(value, dict):
+        if key and any(isinstance(value.get(name), (str, list)) for name in _SERVER_FIELDS):
+            return {name: item if name in ("command", "type") else _blank(item) for name, item in value.items()}
         return {name: _redact_client(item, str(name)) for name, item in value.items()}
     if isinstance(value, list):
         return [_redact_client(item) for item in value]
@@ -333,6 +348,26 @@ def _update_store(run: Run, mutate: Callable[[dict[str, Any]], None]) -> bool:
 
 def _inside_git(root: Path) -> bool:
     return git_toplevel(root) is not None
+
+
+def _store_copy(root: Path) -> list[Path]:
+    """Outra pasta que criou o registro deste id no store pessoal e ainda usa o mesmo id (cópia de template): registro compartilhado."""
+    try:
+        project_id = _effective_id(root)
+        recorded = _dict(_dict(load_secret_store().get("projects")).get(project_id)).get("root")
+        other = Path(recorded).resolve() if isinstance(recorded, str) and recorded else None
+        shared = other is not None and other != root and ".n8n-agent" not in other.parts and find_project_config(other) and _effective_id(other) == project_id
+        return [other] if shared else []
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def _shared_note(project: Project) -> str:
+    """Motivo de não gravar no registro do store de um id compartilhado: o vínculo da chave valeria para todas as cópias."""
+    copies = ", ".join(str(path) for path in project.copies[:3]) + (" e outras" if len(project.copies) > 3 else "")
+    return (f"o id {_effective_id(project.root)} também é usado por {copies}, e o registro dele no store pessoal é um só: nada é gravado nele até cada cópia "
+            "ter id único (troque o id no n8n-agent.json de uma delas e salve a chave dela com "
+            "`n8n-agent project credentials --root PASTA set --profile P --host URL --api-key-stdin`)")
 
 
 # --- verificações do projeto -------------------------------------------------------------------------------------
@@ -411,10 +446,14 @@ def _local_secret_notes(root: Path) -> list[str]:
 
 
 def _secret_plan(name: str, data: dict[str, Any], fields: list[str], merged: dict[str, Any], local: dict[str, Any], stored: dict[str, Any],
-                 instances: dict[str, Any], at: str) -> tuple[str | None, dict[str, Any] | None]:
-    """Plano de um profile (só valores literais de chave e segredo) ou o motivo, sem valores, que exige decisão manual."""
+                 instances: dict[str, Any], at: str, compare: bool) -> tuple[str | None, dict[str, Any] | None]:
+    """Plano de um profile (só valores literais de chave e segredo) ou o motivo, sem valores, que exige decisão manual.
+
+    Só o --apply da CLI (compare) compara valores com o store e o n8n-agent.local.json; a verificação, inclusive a ferramenta MCP,
+    responde igual para valor igual ou diferente: senão um palpite gravado no config viraria oráculo dos segredos salvos."""
     keys = {str(data[item]) for item in fields if item in _KEY_FIELDS}
     secrets = {item[len(_SECRETS):]: data["secrets"][item[len(_SECRETS):]] for item in fields if item.startswith(_SECRETS)}
+    notes = []
     if len(keys) > 1:
         return "api_key/apiKey/N8N_API_KEY com valores diferentes", None
     if keys and any(local.get(item) for item in _KEY_FIELDS):
@@ -422,14 +461,18 @@ def _secret_plan(name: str, data: dict[str, Any], fields: list[str], merged: dic
     for label, source in (("n8n-agent.local.json", local.get("secrets")), ("o store pessoal", stored.get("secrets"))):
         if source is not None and not isinstance(source, dict):
             return f"secrets em {label} fora do formato", None
-        if any(key in _dict(source) and source[key] != value for key, value in secrets.items()):
+        if compare and any(key in _dict(source) and source[key] != value for key, value in secrets.items()):
             return f"{label} já tem segredo de mesmo nome com outro valor", None
+        if not compare and any(key in _dict(source) for key in secrets):
+            notes.append(f"{label} já tem segredo com o mesmo nome: o --apply --include-personal-store compara os valores e só move se forem iguais")
     key, host = next(iter(keys), None), None
     if key:
         if stored.get(KEY_COMMAND):
             return "o store pessoal já guarda um comando para a chave deste profile: confirme que é a mesma chave e só então remova-a do arquivo (se for outra, gere uma nova no n8n)", None
-        if _field(stored, _KEY_FIELDS) not in (None, key):
+        if compare and _field(stored, _KEY_FIELDS) not in (None, key):
             return "o store pessoal já tem outra chave para este profile", None
+        if not compare and _field(stored, _KEY_FIELDS):
+            notes.append("o store pessoal já tem chave para este profile: o --apply --include-personal-store compara e só move se for a mesma")
         ref = _field(merged, _REF_FIELDS) or _field(stored, _REF_FIELDS)
         if ref and _keyed(instances.get(ref)):
             return (f"o profile usa a instância {ref!r} do store pessoal, e a chave do config passaria na frente da dela: remova a chave do arquivo "
@@ -443,7 +486,7 @@ def _secret_plan(name: str, data: dict[str, Any], fields: list[str], merged: dic
         stored_host = _field(stored, _HOST_FIELDS)
         if stored_host and (_normalized(stored_host) is None or host_identity(stored_host) != host_identity(host)):
             return "o host salvo no store pessoal difere do host efetivo do profile", None
-    return None, {"profile": name, "key": key, "host": host, "secrets": secrets, "fields": list(fields)}
+    return None, {"profile": name, "key": key, "host": host, "secrets": secrets, "fields": list(fields), "notes": notes}
 
 
 def _check_versioned_secrets(project: Project) -> Check:
@@ -470,6 +513,8 @@ def _check_versioned_secrets(project: Project) -> Check:
     plans = []
     if movable and run.store_inside_project():
         problems.append("store pessoal dentro de um projeto: ajuste XDG_CONFIG_HOME para uma pasta fora dos repositórios")
+    elif movable and project.copies:
+        problems.append(_shared_note(project))
     elif movable:
         config = load_project_config(root)
         local_path = find_local_config(root)
@@ -478,12 +523,13 @@ def _check_versioned_secrets(project: Project) -> Check:
         stored = _stored_profiles(store, _effective_id(root))
         for name, (data, fields) in sorted(movable.items()):
             reason, plan = _secret_plan(name, data, fields, _dict(_dict(config.get("profiles")).get(name)), _dict(local.get(name)),
-                                        _dict(stored.get(name)), _dict(store.get("instances")), _at(root))
+                                        _dict(stored.get(name)), _dict(store.get("instances")), _at(root), run.apply)
             if reason:
                 problems.append(f"profile {name}: {reason}")
             else:
                 plans.append(plan)
                 details += [f"profile {name}: a chave fica vinculada a {plan['host']}"] if plan["host"] else []
+                details += [f"profile {name}: {note}" for note in plan["notes"]]
     hints = []
     if removals:
         hints.append("--apply remove do arquivo os comandos e a URL do MCP nativo vindos do repositório, sem executá-los nem copiá-los para o store; "
@@ -554,8 +600,13 @@ def _clean_versioned_config(project: Project, path: Path, plans: list[dict[str, 
     return actions
 
 
+def _ignore_entries(root: Path) -> tuple[str, ...]:
+    """Entradas exigidas; tools/.env (lido pela versão 227cd92, com a chave) só quando existe."""
+    return IGNORE_ENTRIES + tuple(name for name in LEGACY_ENV_FILES if name not in IGNORE_ENTRIES and (root / name).is_file())
+
+
 def _check_gitignore(project: Project) -> Check:
-    status = ignore_status(project.root, IGNORE_ENTRIES)
+    status = ignore_status(project.root, _ignore_entries(project.root))
     missing = [entry for entry, state in status.items() if state == MISSING]
     overridden = [entry for entry, state in status.items() if state == OVERRIDDEN]
     if not missing and not overridden:
@@ -571,11 +622,11 @@ def _check_gitignore(project: Project) -> Check:
 
 def _append_ignores(project: Project) -> list[str]:
     path = project.root / ".gitignore"
-    missing = [entry for entry, state in ignore_status(project.root, IGNORE_ENTRIES).items() if state == MISSING]
+    missing = [entry for entry, state in ignore_status(project.root, _ignore_entries(project.root)).items() if state == MISSING]
     if not missing:
         return []
     if not path.exists():
-        atomic_write_text(path, GITIGNORE_DEFAULTS)
+        atomic_write_text(path, GITIGNORE_DEFAULTS)  # inclui tools/.env
         return [".gitignore criado com as entradas padrão do n8n-agent"]
     current = path.read_text(encoding="utf-8")
     project.backup(path)
@@ -679,6 +730,7 @@ def _check_state_identity(project: Project) -> Check:
     files = _state_files(root)
     names = {path.name for path, _ in files}
     counts: dict[str, int] = {}
+    shared: list[str] = []
     for path, data in files:
         profile = (data or {}).get("profile")
         if not isinstance(profile, str) or not profile:
@@ -692,13 +744,25 @@ def _check_state_identity(project: Project) -> Check:
                       if isinstance(record, dict) and (not (record.get("connection_identity") or identity) or not record.get("remote_hash")))
         if missing:
             counts[profile] = counts.get(profile, 0) + missing
+        # A 227cd92 gravava no mesmo arquivo workflows cujo nome vira o mesmo slug (acentos, mesmo nome em dois projetos).
+        for file, entries in sorted(file_index(root, data or {}).items()):
+            ids = sorted({wid for wid, _ in entries})
+            if len(ids) > 1:
+                shared.append(f"profile {profile}: {_rel(root, Path(file))} é o arquivo de {len(ids)} workflows ({', '.join(ids)}); o conteúdo é de um só deles")
+                counts.setdefault(profile, 0)
     if not counts:
         return Check("estado_sync_identidade", "ok", "Registros de sync com identidade de conexão e hash remoto.")
     commands = "; ".join(f"n8n-agent cloud sync rebaseline --write {_at(root)} --profile {shlex.quote(name)}" for name in sorted(counts))
+    total = sum(counts.values())
+    summary = (f"{total} registro(s) de sync sem identidade de conexão ou hash remoto (versão anterior): push recusa e status/diff tratam esses arquivos como sem base."
+               if total else "Registros de sync com identidade de conexão e hash remoto.")
     return Check("estado_sync_identidade", "manual",
-                 f"{sum(counts.values())} registro(s) de sync sem identidade de conexão ou hash remoto (versão anterior): push recusa e status/diff tratam esses arquivos como sem base.",
-                 [f"profile {name}: {count} registro(s)" for name, count in sorted(counts.items())],
-                 f"Rode {commands}. O rebaseline refaz a base a partir do remoto sem sobrescrever edições locais.")
+                 summary + (f" {len(shared)} arquivo(s) compartilhado(s) por mais de um workflow." if shared else ""),
+                 [f"profile {name}: {count} registro(s)" for name, count in sorted(counts.items()) if count] + shared,
+                 f"Rode {commands}. O rebaseline refaz a base a partir do remoto sem sobrescrever edições locais; ele conecta ao n8n, então resolva antes "
+                 "as pendências de credenciais (store_pessoal_projeto, credenciais_legadas, vinculo_chave_host)."
+                 + (" Arquivo compartilhado não ganha base: o rebaseline o marca como shared_file e mostra, para cada ID, o `n8n-agent cloud pull ID --path ARQUIVO--ID.json` "
+                    "que separa os workflows; confira com `n8n-agent local diff` qual conteúdo fica. Até lá, push e pull recusam esse arquivo sem --force." if shared else ""))
 
 
 def _registration_state(client: str, config_path: Path, skill_path: Path) -> tuple[bool, bool]:
@@ -815,6 +879,7 @@ def _apply_clients(project: Project, pending: list[tuple[str, str, bool, str]]) 
 
 def _check_project_store(project: Project) -> Check:
     root, run = project.root, project.run
+    project.flagged = set()
     if not secret_store_path().exists():
         return Check("store_pessoal_projeto", "ok", "Sem store pessoal nesta máquina.")
     if run.store_inside_project():
@@ -835,7 +900,7 @@ def _check_project_store(project: Project) -> Check:
         instance = instances.get(ref) if ref else None
         if ref and not isinstance(instance, dict):
             manual.append(f"profile {name}: credentialRef {ref!r} aponta para instância ausente do store pessoal; crie-a com "
-                          f"`n8n-agent project credentials set --instance {shlex.quote(ref)} --host URL --api-key-stdin --no-link` ou remova a referência")
+                          f"`n8n-agent project credentials {at} set --instance {shlex.quote(ref)} --host URL --api-key-stdin --no-link` ou remova a referência")
         instance = _dict(instance)
         files = (_dict(local.get(name)), _dict(versioned.get(name)))  # mesma precedência da execução: o local antes do versionado
         file_host = _field(files[0], _HOST_FIELDS) or _field(files[1], _HOST_FIELDS)
@@ -844,12 +909,16 @@ def _check_project_store(project: Project) -> Check:
             normalized = _normalized(stored[host_field])
             if normalized is None:
                 manual.append(f"profile {name}: host salvo no store pessoal inválido")
+                project.flagged.add(str(name))
             elif normalized != stored[host_field]:
                 fixes.append((str(name), host_field, stored[host_field], normalized))
                 details.append(f"profile {name}: host do store pessoal não normalizado (por exemplo, URL de Settings/API); passa a {normalized}")
         elif _keyed(stored):
+            project.flagged.add(str(name))  # chave sem host (recusada em tempo de execução): tratada aqui, não repete em vinculo_chave_host
             target = _normalized(file_host or _field(instance, _HOST_FIELDS))
-            if target:
+            if target and project.copies:  # vincular pela ordem da varredura mandaria a chave de uma cópia ao host de outra
+                manual.append(f"profile {name}: chave no store pessoal sem host; não é vinculada a {target} porque {_shared_note(project)}")
+            elif target:
                 fixes.append((str(name), "host", None, target))
                 details.append(f"profile {name}: chave no store pessoal sem host; será vinculada a {target} (host efetivo do profile)")
             else:
@@ -858,6 +927,7 @@ def _check_project_store(project: Project) -> Check:
         record = stored if _keyed(stored) else instance if _keyed(instance) else None
         bound = _field(record, _HOST_FIELDS)
         if bound and file_host and not any(_keyed(item) for item in files) and host_identity(bound) != host_identity(file_host):
+            project.flagged.add(str(name))
             if record is stored:
                 manual.append(f"profile {name}: a chave do store pessoal está vinculada a {_shown(bound)}, mas o config do repositório define {_shown(file_host)}, "
                               f"e esta versão recusa a conexão; se o host do config está certo, reinforme a chave com "
@@ -888,18 +958,19 @@ def _apply_project_store(project: Project, project_id: str, fixes: list[tuple[st
     return [f"host vinculado/normalizado em {len(fixes)} profile(s) do store pessoal"]
 
 
+def _env_file(path: Path) -> dict[str, str]:
+    """Variáveis de um .env, com o mesmo parser simples da versão 227cd92."""
+    values = {}
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
 def _dotenv(root: Path) -> tuple[str, dict[str, str]] | None:
-    """Primeiro .env que a versão 227cd92 lia (raiz, depois tools/.env), com o mesmo parser simples."""
-    for name in LEGACY_ENV_FILES:
-        path = root / name
-        if path.is_file():
-            values = {}
-            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                key, sep, value = line.strip().partition("=")
-                if sep and key and not key.startswith("#"):
-                    values[key.strip()] = value.strip().strip('"').strip("'")
-            return name, values
-    return None
+    """Primeiro .env que a versão 227cd92 lia (raiz, depois tools/.env)."""
+    return next(((name, _env_file(root / name)) for name in LEGACY_ENV_FILES if (root / name).is_file()), None)
 
 
 def _credentials_pair(value: Any) -> tuple[str, str] | None:
@@ -917,8 +988,10 @@ def _credentials_pair(value: Any) -> tuple[str, str] | None:
 
 
 def _check_legacy_credentials(project: Project) -> Check:
-    """A 227cd92 completava o profile sem host e chave com .env (ou tools/.env) e com o n8nac; esta versão só lê o profile."""
+    """A 227cd92 completava o profile sem host e chave com .env (ou tools/.env) e com o n8nac; esta versão só lê o profile. N8N_API_KEY
+    em texto num .env do projeto fica pendente (manual) enquanto estiver no arquivo, mesmo depois de copiada para o store."""
     root, run = project.root, project.run
+    at = _at(root)
     dotenv = _dotenv(root)
     env_host = _normalized((dotenv[1].get("N8N_HOST") or dotenv[1].get("N8N_API_URL")) if dotenv else None)
     pair = (dotenv[0], env_host, dotenv[1]["N8N_API_KEY"]) if dotenv and env_host and dotenv[1].get("N8N_API_KEY") else None
@@ -926,10 +999,15 @@ def _check_legacy_credentials(project: Project) -> Check:
         nac = None if pair else _credentials_pair(json.loads((Path.home() / N8NAC_CREDENTIALS).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         nac = None
+    exposed = [f"{name} guarda N8N_API_KEY em texto, legível por agentes e ferramentas com acesso à pasta, e esta versão não o lê: quando a chave estiver no store "
+               f"pessoal (confira com `n8n-agent project credentials {at} list`), apague N8N_API_KEY e N8N_HOST de {name}; se outra ferramenta precisa deles, "
+               "guarde-os fora da pasta do projeto" for name in LEGACY_ENV_FILES if (root / name).is_file() and _env_file(root / name).get("N8N_API_KEY")]
     if pair is None and nac is None:
-        return Check("credenciais_legadas", "ok", "Sem .env com N8N_HOST/N8N_API_KEY nem credenciais do n8nac (fontes que a versão 227cd92 também lia).")
+        if not exposed:
+            return Check("credenciais_legadas", "ok", "Sem .env com N8N_HOST/N8N_API_KEY nem credenciais do n8nac (fontes que a versão 227cd92 também lia).")
+        return Check("credenciais_legadas", "manual", "Chave da API do n8n em texto num .env do projeto.", exposed, "Apague a linha do arquivo; nada é alterado automaticamente.")
     config = load_project_config(root)
-    active, at = active_profile(config), _at(root)
+    active = active_profile(config)
     label, host = (pair[0], pair[1]) if pair else (f"~/{N8NAC_CREDENTIALS}", _normalized(nac[0]))
     details, manual, plans = [], [], []
     declared = {*_file_profiles(config.get("_configFile")), *_file_profiles(config.get("_localConfigFile"))}  # sem o "default" implícito
@@ -940,8 +1018,11 @@ def _check_legacy_credentials(project: Project) -> Check:
             continue
         if api_key_present(resolved):
             if pair and name == active and effective and host_identity(effective) != host_identity(pair[1]):
+                target = shlex.quote(pair[1])
                 manual.append(f"profile {name}: a versão anterior, sem --profile, usava N8N_HOST/N8N_API_KEY de {label} ({pair[1]}) antes do profile; esta usa só o profile "
-                              f"({_shown(effective)}). Confirme o host certo e remova N8N_HOST/N8N_API_KEY de {label}, ou salve-os no profile")
+                              f"({_shown(effective)}). Confirme o host certo: se for o do profile, nada muda; se for o de {label}, grave-o no profile com "
+                              f"`n8n-agent project profile {at} set-active {quoted} --host {target}` e salve a chave dele com "
+                              f"`n8n-agent project credentials {at} set --profile {quoted} --host {target} --api-key-stdin`")
             continue
         if host is None:
             manual.append(f"profile {name}: sem chave nesta versão; o host de {label} é inválido (conteúdo omitido)")
@@ -950,16 +1031,19 @@ def _check_legacy_credentials(project: Project) -> Check:
         command = f"`n8n-agent project credentials {at} set --profile {quoted} --host {shlex.quote(host)} --api-key-stdin`"
         if effective and host_identity(effective) != host_identity(host):
             manual.append(f"{prefix}, mas o host efetivo do profile é {_shown(effective)}: confirme qual vale e salve a chave dele com {command}")
+        elif pair and name == active and project.copies:
+            manual.append(f"{prefix}; não é copiada para o store pessoal porque {_shared_note(project)}")
         elif pair and name == active and not run.store_inside_project():
             plans.append((str(name), host, pair[2]))
             details.append(f"{prefix}; será copiada para o store pessoal, vinculada a esse host")
         else:
             manual.append(f"{prefix}; salve-a no store pessoal com {command}")
+    manual += exposed
     if not details and not manual:
         return Check("credenciais_legadas", "ok", f"Profiles com chave própria nesta versão; {label} não é mais lido.")
     hints = []
     if plans:
-        hints.append(_FLAG_HINT if not run.include_personal_store else f"--apply copia a chave para o store pessoal, vinculada ao host mostrado; {label} fica como está.")
+        hints.append(_FLAG_HINT if not run.include_personal_store else f"--apply copia a chave para o store pessoal, vinculada ao host mostrado; depois apague-a de {label}.")
     if manual:
         hints.append("Os demais itens exigem decisão sua: siga a orientação de cada um.")
     return Check("credenciais_legadas", "manual" if manual or not run.include_personal_store else "migrate",
@@ -967,23 +1051,104 @@ def _check_legacy_credentials(project: Project) -> Check:
                  (lambda: _import_legacy_keys(project, plans, label)) if plans and run.include_personal_store else None)
 
 
-def _import_legacy_keys(project: Project, plans: list[tuple[str, str, str]], label: str) -> list[str]:
+def _save_bound_keys(project: Project, plans: list[tuple[str, str, str]]) -> None:
+    """Grava (profile, host, chave) no registro deste projeto no store pessoal, com o host no mesmo registro (regra de vínculo);
+    recusa registro que, desde a verificação, ganhou chave, comando ou outro host."""
     project_id = _effective_id(project.root)
 
     def mutate(store: dict[str, Any]) -> None:
         record = store["projects"].setdefault(project_id, {})
         if not isinstance(record, dict) or not isinstance(record.setdefault("profiles", {}), dict):
-            raise _Conflict("registro do projeto no store pessoal fora do formato; nada foi copiado")
+            raise _Conflict("registro do projeto no store pessoal fora do formato; nada foi gravado")
         record.setdefault("root", project.root.as_posix())
         for name, host, key in plans:
             stored = record["profiles"].setdefault(name, {})
             bound = _field(stored, _HOST_FIELDS)
             if not isinstance(stored, dict) or _keyed(stored) or (bound and host_identity(bound) != host_identity(host)):
-                raise _Conflict("o store pessoal mudou durante a migração; nada foi copiado")
+                raise _Conflict("o store pessoal mudou durante a migração; nada foi gravado")
             stored.update({} if bound else {"host": host}, api_key=key)
 
     _update_store(project.run, mutate)
-    return [f"chave de {label} copiada para o store pessoal em {len(plans)} profile(s), vinculada ao host; apague N8N_API_KEY de {label} se nenhuma outra ferramenta o usa"]
+
+
+def _import_legacy_keys(project: Project, plans: list[tuple[str, str, str]], label: str) -> list[str]:
+    _save_bound_keys(project, plans)
+    return [f"chave de {label} copiada para o store pessoal em {len(plans)} profile(s), vinculada ao host; apague N8N_API_KEY de {label} "
+            "(credenciais_legadas fica manual enquanto ela estiver no arquivo)"]
+
+
+def _check_connections(project: Project) -> Check:
+    """Conexão que a versão anterior aceitava e esta recusa (resolve_project_credentials): chave do n8n-agent.local.json sem host no
+    mesmo arquivo, chave do ambiente (N8N_API_KEY, apiKeyEnv) com o host do config, host recusado. Segredo versionado e vínculos
+    do store já apontados por outras verificações não se repetem aqui."""
+    root, run, at = project.root, project.run, _at(project.root)
+    config = load_project_config(root)
+    local, merged = _file_profiles(config.get("_localConfigFile")), _dict(config.get("profiles"))
+    details, manual, plans = [], [], []
+    for name in sorted({*_file_profiles(config.get("_configFile")), *local, active_profile(config)} - project.flagged, key=str):
+        resolved = resolve_project_credentials(root, profile=name)
+        reason, source, origin, host = (resolved.get(item) for item in ("blocked_reason", "api_key_source", "host_source", "host"))
+        mine, quoted, variable = _dict(local.get(name)), shlex.quote(str(name)), _field(merged.get(name), _ENV_REF_FIELDS)
+        save = f"`n8n-agent project credentials {at} set --profile {quoted} --host {shlex.quote(str(host or 'URL'))} --api-key-stdin`"
+        # apiKeyEnv sem a variável nesta execução: quando ela existir, a chave só segue com o host do ambiente ou com apiKeyEnv e host no local.
+        unset_ref = (variable and not os.environ.get(variable) and not os.environ.get("N8N_API_KEY") and host and origin != "env"
+                     and resolved.get("host_binding") != "bound"
+                     and not (_field(mine, _ENV_REF_FIELDS) == variable and host_identity(_field(mine, _HOST_FIELDS)) == host_identity(host)))
+        if reason == "host_binding" and source == "local_config" and origin != "env":
+            prefix = f"profile {name}: a chave do n8n-agent.local.json não tem host no mesmo arquivo; a versão anterior a enviava a {_shown(host)}, e esta recusa a conexão"
+            keys = {mine[item] for item in _KEY_FIELDS if isinstance(mine.get(item), str) and mine[item]}
+            stored = _dict(_stored_profiles(load_secret_store(), _effective_id(root)).get(name))
+            bound = _field(stored, _HOST_FIELDS)
+            blocker = ("o store pessoal já tem chave ou comando para este profile, que vale quando a do arquivo sai: confira qual é a certa" if _keyed(stored)
+                       else "o host salvo no store pessoal para este profile é outro" if bound and host_identity(bound) != host_identity(host)
+                       else "o arquivo não tem exatamente uma chave em texto para o profile" if len(keys) != 1
+                       else _shared_note(project) if project.copies
+                       else "o store pessoal fica dentro de um projeto" if run.store_inside_project() else None)
+            if blocker:
+                manual.append(f"{prefix}. Defina profiles.{name}.host no n8n-agent.local.json com o host desta chave, ou mova-a para o store pessoal com {save} "
+                              f"e apague-a do arquivo ({blocker})")
+            else:
+                plans.append((str(name), str(host), next(iter(keys))))
+                details.append(f"{prefix}; será movida para o store pessoal, vinculada a esse host, e apagada do arquivo")
+        elif reason == "host_binding" and source == "env" and os.environ.get("N8N_API_KEY"):
+            manual.append(f"profile {name}: N8N_API_KEY está no ambiente desta execução sem N8N_HOST do mesmo servidor; esta versão só envia a chave do ambiente ao host "
+                          f"do ambiente e recusa a conexão com {_shown(host)}, em todos os projetos. Remova N8N_API_KEY do ambiente (shell, arquivo de inicialização "
+                          "do shell e configuração do cliente MCP) para usar a chave salva do profile, ou defina N8N_HOST junto")
+        elif (reason == "host_binding" and source == "env") or (reason is None and unset_ref):
+            when = "" if reason else f" ({variable} não está definida nesta execução; vale quando estiver)"
+            manual.append(f"profile {name}: a chave vem de apiKeyEnv ({variable}){when}; a versão anterior a enviava a {_shown(host)}, e esta só envia a chave do ambiente "
+                          f"ao host do ambiente ou a um host vinculado a ela. Grave o host junto do apiKeyEnv no n8n-agent.local.json "
+                          f"(profiles.{name}: host {_shown(host)} e apiKeyEnv {variable}), defina N8N_HOST, ou salve a chave no store pessoal com {save}")
+        elif reason and reason != "versioned_secret":  # segredo versionado: segredos_config_versionado
+            manual.append(f"profile {name}: esta versão recusa a conexão. " + str(resolved["blocked"]).removesuffix(" Nenhuma requisição foi feita."))
+    if not details and not manual:
+        return Check("vinculo_chave_host", "ok", "Conexões dos profiles aceitas pelo vínculo chave/host desta versão (as recusas ligadas ao store aparecem em store_pessoal_projeto).")
+    hints = []
+    if plans:
+        hints.append(_FLAG_HINT if not run.include_personal_store else "--apply move a chave do n8n-agent.local.json para o store pessoal, vinculada ao host mostrado, "
+                     "e a apaga do arquivo (o backup do arquivo sai sem ela).")
+    if manual:
+        hints.append("Os demais itens exigem decisão sua: siga a orientação de cada um; até lá, esta versão não conecta com esses profiles.")
+    return Check("vinculo_chave_host", "manual" if manual or not run.include_personal_store else "migrate",
+                 "Profile que a versão anterior conectava e esta recusa: a chave só vai ao host vinculado a ela.", details + manual, " ".join(hints),
+                 (lambda: _move_local_keys(project, plans)) if plans and run.include_personal_store else None)
+
+
+def _move_local_keys(project: Project, plans: list[tuple[str, str, str]]) -> list[str]:
+    path = find_local_config(project.root)
+    if path is None:
+        raise _Conflict("n8n-agent.local.json sumiu durante a migração; nada foi movido")
+    _save_bound_keys(project, plans)  # store antes do arquivo: uma falha no meio deixa a chave nos dois lugares, nunca em nenhum
+    current = _load(path)
+    profiles = _dict(current.get("profiles"))
+    for name, _, key in plans:
+        profile = profiles.get(name)
+        if not isinstance(profile, dict) or {str(profile[item]) for item in _KEY_FIELDS if profile.get(item)} != {key}:
+            raise _Conflict(f"{path.name} mudou durante a migração; a chave já está no store pessoal e nada foi apagado do arquivo. Rode de novo.")
+        _drop_fields(profile, list(_KEY_FIELDS))
+    project.backup(path)  # o original, sem os campos de segredo
+    atomic_write_text(path, _dump(current))
+    return [f"chave de {len(plans)} profile(s) movida de {path.name} para o store pessoal, vinculada ao host, e apagada do arquivo"]
 
 
 def _check_backups(project: Project) -> Check:
@@ -1114,7 +1279,7 @@ def _check_examples(project: Project) -> Check:
     if not flagged:
         return Check("exemplos_redacao", "ok", "Exemplos TOON sem valor sensível exposto em pares nome/valor.")
     return Check("exemplos_redacao", "manual", f"{len(flagged)} exemplo(s) TOON com valor de header/parâmetro sensível sem redação (gerados por versão anterior).",
-                 flagged[:20], "Remova esses arquivos e suas entradas no manifest.json e rode n8n-agent examples ingest --all para regenerá-los com a redação atual. " + _ROTATE)
+                 flagged[:20], f"Remova esses arquivos e suas entradas no manifest.json e rode n8n-agent examples ingest {_at(root)} --all para regenerá-los com a redação atual. " + _ROTATE)
 
 
 def _stamp_state(path: Path) -> tuple[str, dict[str, Any]]:
@@ -1182,7 +1347,7 @@ PROJECT_CHECKS: tuple[tuple[str, Callable[[Project], Check]], ...] = (
     ("id_projeto", _check_project_id), ("segredos_config_versionado", _check_versioned_secrets), ("gitignore", _check_gitignore),
     ("arquivos_rastreados", _check_tracked), ("estado_sync_nome_legado", _check_legacy_state), ("estado_sync_identidade", _check_state_identity),
     ("registro_clientes", _check_clients), ("store_pessoal_projeto", _check_project_store), ("credenciais_legadas", _check_legacy_credentials),
-    ("journal_setup", _check_journals), ("segredos_em_workflows", _check_workflow_secrets), ("exemplos_redacao", _check_examples),
+    ("vinculo_chave_host", _check_connections), ("journal_setup", _check_journals), ("segredos_em_workflows", _check_workflow_secrets), ("exemplos_redacao", _check_examples),
     ("backups_redacao", _check_backups), ("carimbo_formato", _check_stamp),
 )
 
@@ -1239,7 +1404,7 @@ def _check_store(run: Run) -> Check:
                     details.append(f"instância {name!r}: host não normalizado (por exemplo, URL de Settings/API); a correção vale para todos os repositórios vinculados a ela")
             elif _keyed(instance):
                 manual.append(f"instância {name!r}: chave sem host; o vínculo exige um host conhecido. Defina-o conscientemente (vale para todos os repositórios vinculados), "
-                              f"sem mexer no profile de nenhum repositório: `n8n-agent project credentials set --instance {shlex.quote(str(name))} --host URL --no-link`")
+                              f"sem mexer no profile de nenhum repositório, de qualquer pasta: `n8n-agent project credentials set --instance {shlex.quote(str(name))} --host URL --no-link`")
     if not details and not manual:
         return Check("store_pessoal", "ok", "Store pessoal com permissão 0600 e instâncias com host normalizado." if path.exists() else "Sem store pessoal nesta máquina.")
     automatic = bool(fixes or chmod or leaked)
@@ -1370,8 +1535,9 @@ def _evaluate(project: Project, *, apply: bool) -> list[Check]:
     return results
 
 
-def _project_result(root: Path, run: Run, duplicates: int) -> dict[str, Any]:
-    project = Project(root, run)
+def _project_result(root: Path, run: Run, duplicates: list[Path]) -> dict[str, Any]:
+    # Cópias da varredura com o mesmo id, ou a pasta que criou o registro do store e usa o mesmo id: nada é gravado nesse registro.
+    project = Project(root, run, copies=duplicates or _store_copy(root))
     checks = _evaluate(project, apply=False)
     blocked_for_apply = any(check.id in {"config", "carimbo_formato"} and check.status == "blocked" for check in checks)
     if run.apply and not blocked_for_apply and any(check.apply is not None for check in checks):
@@ -1384,10 +1550,11 @@ def _project_result(root: Path, run: Run, duplicates: int) -> dict[str, Any]:
         except OSError:  # p. ex. .n8n-agent sem permissão de escrita: só este projeto fica de fora
             checks.append(Check("lock", "blocked", "Não foi possível criar o lock em .n8n-agent/state/ (permissão ou disco); nada foi aplicado neste projeto.",
                                 hint="Confira as permissões da pasta .n8n-agent e rode de novo."))
-    if duplicates > 1:
-        checks.append(Check("id_duplicado", "manual", f"O id deste projeto se repete em {duplicates} projetos encontrados pela varredura.",
-                            hint="Projetos com o mesmo id compartilham credenciais no store pessoal e o vínculo do registro MCP. Defina um id único em cada cópia "
-                                 "(comum em projetos criados a partir de template) e salve as credenciais de novo com "
+    if duplicates:
+        checks.append(Check("id_duplicado", "manual", f"O id deste projeto se repete em {len(duplicates) + 1} projetos encontrados pela varredura.",
+                            hint="Projetos com o mesmo id compartilham credenciais no store pessoal e o vínculo do registro MCP; até cada cópia ter id único, "
+                                 "a migração não grava no registro compartilhado (vincular pela ordem da varredura mandaria a chave de uma cópia ao host de outra). "
+                                 "Defina um id único em cada cópia (comum em projetos criados a partir de template) e salve as credenciais de novo com "
                                  f"`n8n-agent project credentials {_at(root)} set --profile P --host URL --api-key-stdin`."))
     return {"root": str(root), "status": _worst(checks), "checks": [check.public() for check in checks], "applied": project.applied,
             "backup_dir": str(project.backup_dir) if project.backup_dir else None}
@@ -1405,28 +1572,37 @@ def _global_result(run: Run) -> dict[str, Any]:
             "store_backup": str(run.store_backup) if run.store_backup else None}
 
 
-def _duplicate_ids(roots: list[Path]) -> dict[Path, int]:
+def _duplicate_ids(roots: list[Path]) -> dict[Path, list[Path]]:
+    """Projeto → outros projetos da varredura com o mesmo id."""
     groups: dict[str, list[Path]] = {}
     for root in roots:
         try:
             groups.setdefault(_effective_id(root), []).append(root)
         except (OSError, ValueError, TypeError, AttributeError):  # config fora do formato: a verificação config o aponta
             continue
-    return {root: len(group) for group in groups.values() if len(group) > 1 for root in group}
+    return {root: [other for other in group if other != root] for group in groups.values() if len(group) > 1 for root in group}
+
+
+def _scan_tree(base: Path, max_depth: int) -> tuple[list[Path], list[Path]]:
+    """(projetos, pastas no limite de profundidade com subpastas não exploradas fora dos projetos encontrados)."""
+    base = Path(base).resolve()
+    found, cut = [], []
+    for current, dirs, files in os.walk(base):
+        path = Path(current)
+        if any(name in files for name in CONFIG_FILENAMES):
+            found.append(path)
+        dirs[:] = sorted(name for name in dirs if name not in SCAN_SKIP)
+        if len(path.relative_to(base).parts) >= max_depth:
+            if any(not name.startswith(".") for name in dirs) and not any(path.is_relative_to(root) for root in found):
+                cut.append(path)
+            dirs[:] = []
+    return found, cut
 
 
 def scan_projects(base: Path, *, max_depth: int = 4) -> list[Path]:
     """Pastas com config do n8n-agent até max_depth abaixo de base, sem seguir links nem entrar em pastas de dependências
     nem em .n8n-agent (estado e backups da migração, que guardam cópias do config)."""
-    base = Path(base).resolve()
-    found = []
-    for current, dirs, files in os.walk(base):
-        path = Path(current)
-        if any(name in files for name in CONFIG_FILENAMES):
-            found.append(path)
-        depth = len(path.relative_to(base).parts)
-        dirs[:] = [] if depth >= max_depth else sorted(name for name in dirs if name not in SCAN_SKIP)
-    return found
+    return _scan_tree(base, max_depth)[0]
 
 
 def detect_project_root(value: str | Path | None) -> Path:
@@ -1446,7 +1622,7 @@ def migrate_projects(roots: list[Path], *, apply: bool = False, include_personal
     roots = [Path(root).resolve() for root in roots]
     run = Run(apply=apply, include_personal_store=include_personal_store, roots=roots)
     duplicates = _duplicate_ids(roots)
-    projects = [_project_result(root, run, duplicates.get(root, 1)) for root in roots]
+    projects = [_project_result(root, run, duplicates.get(root, [])) for root in roots]
     global_result = _global_result(run)
     statuses = [project["status"] for project in projects] + [global_result["status"]]
     checks = [check["status"] for item in [*projects, global_result] for check in item["checks"]]
@@ -1478,15 +1654,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
+    cut: list[Path] = []
     if args.scan:
         depth = 4 if args.max_depth is None else args.max_depth
         base = resolve_root(args.scan)
         if depth < 0 or not base.is_dir():
             raise UsageError("--max-depth deve ser zero ou positivo." if depth < 0 else "Pasta de --scan inexistente; confira o caminho.")
-        roots = scan_projects(base, max_depth=depth)
+        roots, cut = _scan_tree(base, depth)
     else:
         roots = [detect_project_root(args.root)]
-    return migrate_projects(roots, apply=args.apply, include_personal_store=args.include_personal_store)
+    payload = migrate_projects(roots, apply=args.apply, include_personal_store=args.include_personal_store)
+    if cut:  # sem isso, um projeto mais fundo ficaria de fora em silêncio
+        payload["scan"] = {"max_depth": depth, "unexplored_total": len(cut), "unexplored": [str(path) for path in cut[:20]]}
+        payload["next_steps"].append(f"{len(cut)} pasta(s) no limite de profundidade {depth}, fora dos projetos encontrados, têm subpastas não exploradas "
+                                     f"(por exemplo, {', '.join(str(path) for path in cut[:3])}); projetos abaixo delas não foram verificados: "
+                                     f"repita com --max-depth {depth + 2} (ou maior) ou com --scan numa delas.")
+    return payload
 
 
 def _render_checks(checks: list[dict[str, Any]]) -> list[str]:

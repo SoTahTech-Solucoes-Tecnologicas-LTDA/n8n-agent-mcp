@@ -66,7 +66,9 @@ Depois de atualizar, confira os projetos que já existiam. A verificação não 
 n8n-agent project migrate --scan ~/repos
 ```
 
-A migração nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado, e os backups não guardam valores de segredos. Esta versão não lê mais `.env` nem as credenciais do n8nac: a verificação aponta os profiles que dependiam deles, e `--apply --include-personal-store` copia a chave do `.env` para o store pessoal, vinculada ao host. Veja [o que cada verificação faz](docs/MIGRACAO.md).
+A migração nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado. Os backups não guardam valores de segredos: o do config sai sem eles, e o de configs de clientes redige as entradas de outros servidores MCP. Esta versão não lê mais `.env` nem as credenciais do n8nac: a verificação aponta os profiles que dependiam deles, e `--apply --include-personal-store` copia a chave do `.env` para o store pessoal, vinculada ao host. A linha `N8N_API_KEY` continua pendente até você apagá-la do `.env`. A verificação também aponta o que esta versão recusa e a anterior aceitava, como a chave do `n8n-agent.local.json` sem host no mesmo arquivo. Veja [o que cada verificação faz](docs/MIGRACAO.md).
+
+Depois de atualizar, `N8N_API_KEY` exportado no shell sem `N8N_HOST` é recusado em todos os projetos, antes de qualquer requisição. Remova `N8N_API_KEY` do shell e da configuração do cliente MCP para usar a chave salva do profile, ou defina `N8N_HOST` junto. Veja [ambiente depois da atualização](docs/MIGRACAO.md#ambiente-depois-da-atualização).
 
 ## Criar Um Projeto n8n
 
@@ -119,13 +121,22 @@ Ele não inicializa Git. Revise os arquivos e rode `git init` manualmente quando
 
 ## Credenciais e Profiles
 
-Salve credenciais fora do repositório:
+Salve credenciais fora do repositório. A chave vem de uma variável do shell que não é exportada (um `N8N_API_KEY` exportado iria para todo processo e, sem `N8N_HOST`, é recusado):
 
 ```bash
-printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set \
+read -rs CHAVE_N8N   # entrada oculta
+printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set \
   --profile prod \
   --host https://n8n.sotahtech.com/ \
   --api-key-stdin
+unset CHAVE_N8N
+```
+
+Com um gerenciador de segredos, o store guarda só o comando, executado quando uma conexão precisa da chave. No setup, ele roda uma vez: o `doctor` do fim reaproveita a conexão, então o gerenciador pede uma única aprovação.
+
+```bash
+n8n-agent project credentials set --profile prod --host https://n8n.sotahtech.com/ \
+  --api-key-command "op read op://Cofre/n8n-prod/credential"
 ```
 
 Verifique status sem revelar valores:
@@ -159,11 +170,13 @@ N8N_AGENT_PROFILE=staging n8n-agent cloud status --scope
 Para reutilizar a mesma instância em vários projetos, use uma instância global local:
 
 ```bash
-printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set \
+read -rs CHAVE_N8N
+printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set \
   --profile prod \
   --instance acme-prod \
   --host https://n8n.acme.example \
   --api-key-stdin
+unset CHAVE_N8N
 
 n8n-agent project credentials set --profile prod --credential-ref acme-prod
 ```

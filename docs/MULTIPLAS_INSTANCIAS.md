@@ -68,9 +68,11 @@ A mudança vale para todos os repositórios vinculados à instância. Em `projec
 
 ```bash
 # Cria a instância, se ainda não existir, e vincula o profile deste repositório.
-printf '%s' "$N8N_API_KEY" | n8n-agent project setup --non-interactive --connected \
+read -rs CHAVE_N8N   # entrada oculta, variável não exportada
+printf '%s' "$CHAVE_N8N" | n8n-agent project setup --non-interactive --connected \
   --profile prod --instance acme-prod --host https://n8n.acme.example --api-key-stdin \
   --remote-project-id ID_REAL
+unset CHAVE_N8N
 
 # Em outro repositório: só vincula; host e chave vêm da instância.
 n8n-agent project setup --non-interactive --connected --profile prod \

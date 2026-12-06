@@ -19,6 +19,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.api import N8nApiError, N8nClient
 from common.file_lock import FileLockError
+from common.gitignore_check import git_toplevel
 from common.project_mode import assert_cloud_allowed
 from common.project_config import (
     CredentialSecurityError,
@@ -28,6 +29,7 @@ from common.project_config import (
     api_key_present,
     connection_credentials,
     credential_status,
+    find_project_config,
     load_project_config,
     load_secret_store,
     resolve_project_credentials,
@@ -91,6 +93,15 @@ def connection_status(resolved: dict[str, Any]) -> dict[str, Any]:
     return {"credential_ref": resolved.get("credential_ref"), **credential_status(resolved)}
 
 
+def _instance_root(root: Path) -> Path:
+    """Raiz para --no-link, que altera só a instância global e nenhum repositório. Fora de um projeto (por exemplo, no diretório
+    pessoal, de onde se roda `project migrate --scan ~/repos`) a pasta não é repositório: a recusa de store dentro do repositório
+    vale para o repositório Git que contém a pasta, se houver; sem ele, para nenhum (raiz inexistente ao lado do store, que nunca o contém)."""
+    if find_project_config(root) is not None:
+        return root
+    return git_toplevel(root) or secret_store_path().parent / "sem-repositorio"
+
+
 def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(args.root)
     config = load_project_config(root)
@@ -114,7 +125,7 @@ def _set_payload(args: argparse.Namespace) -> dict[str, Any]:
     outcome: dict[str, Any] = {}
     try:
         path = set_project_credentials(
-            root,
+            _instance_root(root) if args.no_link else root,
             profile=profile,
             host=args.host,
             api_key=api_key,

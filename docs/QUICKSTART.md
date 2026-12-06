@@ -9,7 +9,7 @@ n8n-agent --help
 
 Durante desenvolvimento, use `uv run --project . n8n-agent --help`. Para testar uma branch ou o wheel desta PR sem instalar globalmente, siga o roteiro em [validação](VALIDATION.md).
 
-Já tem projetos criados com uma versão anterior? Antes de sincronizar, confira-os com `n8n-agent project migrate --root PASTA` ou `--scan DIR`. A verificação não grava nada; [o que muda com `--apply`](MIGRACAO.md). Se a chave ficava no `.env` do projeto, ela deixa de ser lida: `--apply --include-personal-store` a copia para o store pessoal, vinculada ao host do mesmo `.env`.
+Já tem projetos criados com uma versão anterior? Antes de sincronizar, confira-os com `n8n-agent project migrate --root PASTA` ou `--scan DIR`. A verificação não grava nada; [o que muda com `--apply`](MIGRACAO.md). Se a chave ficava no `.env` do projeto, ela deixa de ser lida: `--apply --include-personal-store` a copia para o store pessoal, vinculada ao host do mesmo `.env`, e o item fica pendente até você apagar `N8N_API_KEY` do `.env`. Uma chave no `n8n-agent.local.json` sem host no mesmo arquivo também é recusada agora, e a mesma opção a move para o store vinculada ao host mostrado. Com `N8N_API_KEY` exportado no shell, remova-o ou defina `N8N_HOST` junto: sozinho, ele é recusado em todos os projetos ([ambiente depois da atualização](MIGRACAO.md#ambiente-depois-da-atualização)).
 
 ## 2. Preparar o projeto pelo assistente
 
@@ -34,7 +34,7 @@ Esse bloqueio persiste. Se decidir conectar depois, altere-o explicitamente com 
 
 ## 3. Conectar e revisar o plano sem perguntas
 
-Com host/chave já no ambiente pessoal ou store externo, em um projeto sem bloqueio local-only:
+Com a chave já no store pessoal (ou `N8N_HOST` e `N8N_API_KEY` juntos no ambiente), em um projeto sem bloqueio local-only:
 
 ```bash
 n8n-agent project setup --non-interactive --connected --profile dev \
@@ -82,7 +82,9 @@ Revise as diferenças e use os comandos explícitos de escrita apenas quando aut
 ```bash
 n8n-agent project init --name meu-projeto-n8n --profile dev \
   --host https://n8n.example.com --with-readme --with-mcp --with-context
-printf '%s' "$N8N_API_KEY" | n8n-agent project credentials set --profile dev --host https://n8n.example.com --api-key-stdin
+read -rs CHAVE_N8N   # entrada oculta; variável não exportada
+printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set --profile dev --host https://n8n.example.com --api-key-stdin
+unset CHAVE_N8N
 n8n-agent project scope init --tag "Projeto X"
 n8n-agent project register --client codex --scope project
 # Após revisar o plano:
