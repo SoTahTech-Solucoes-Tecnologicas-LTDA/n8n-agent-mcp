@@ -79,7 +79,7 @@ def snapshot(project,tmp_path):
              {'name':'sendBody','type':'boolean','default':False},
              {'name':'body','type':'string','required':True,'displayOptions':{'show':{'sendBody':[True]}}}]}]
     data={'format':'n8n-agent-node-catalog/v1','provenance':{'source':'authorized-test-fixture','capturedAt':datetime.now(timezone.utc).isoformat(),'instance':'https://fixture.test','serverVersion':'2.50.6-fixture'},'complete':False,'nodes':nodes}
-    path=tmp_path/'catalog.json';path.write_text(json.dumps(data));return path
+    path=project/'catalog.json';path.write_text(json.dumps(data));return path  # catalog_file fica confinado ao projeto
 
 
 class Native:
@@ -242,6 +242,15 @@ def test_snapshot_requires_provenance_and_reports_failed_package_and_staleness(p
         assert not result['applied'] and result['availability']=='failed_to_load'
     data.pop('provenance');snapshot.write_text(json.dumps(data))
     with pytest.raises(CatalogError,match='proveniência'):NodeCatalog(project,catalog_file=snapshot)
+
+
+def test_snapshot_read_errors_are_uniform_and_relative_to_the_current_directory(project,snapshot,monkeypatch):
+    (project/'flows'/'notes.txt').write_text('conteudo-privado-123')
+    for value,message in (('ausente.json','não encontrado ou ilegível'),('flows','não encontrado ou ilegível'),('flows/notes.txt','não é JSON')):
+        with pytest.raises(CatalogError,match=message) as error:NodeCatalog(project,catalog_file=str(project/value))
+        assert 'Errno' not in str(error.value) and 'conteudo-privado-123' not in str(error.value)
+    monkeypatch.chdir(project/'flows')
+    with NodeCatalog(project,catalog_file='../catalog.json') as cat:assert cat.search()['source']=='authorized_snapshot'
 
 
 def test_cli_mcp_equivalence_and_structural_tool_registration(project,snapshot):

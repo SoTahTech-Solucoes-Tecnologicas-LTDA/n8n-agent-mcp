@@ -23,7 +23,7 @@ def build_parser():
     add_common_output_args(parser,include_max_results=True)
     parser.add_argument('--workflow')
     parser.add_argument('--query')
-    parser.add_argument('--catalog-file')
+    parser.add_argument('--catalog-file',help='Snapshot autorizado (JSON) dentro do projeto, fora da área de segredos; relativo ao diretório atual.')
     parser.add_argument('--native',action='store_true')
     parser.add_argument('--profile')
     parser.add_argument('--allow-cloud',action='store_true')

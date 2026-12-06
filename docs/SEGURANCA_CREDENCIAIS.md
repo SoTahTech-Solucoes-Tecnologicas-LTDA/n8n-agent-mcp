@@ -12,7 +12,7 @@ Este guia cobre dois pedidos: chaves nunca vão para o GitHub, e agentes não le
 | Host validado | Host com usuário, senha, query, fragmento, barra invertida, espaço ou caractere de controle é recusado na gravação e na conexão. A URL da requisição é montada a partir do esquema, servidor, porta e caminho validados. |
 | `--host` e `--api-key` | Nos comandos `cloud`, só valem juntos. Um deles sozinho é recusado. |
 | Chave por comando | `project credentials set --api-key-command "op read ..."`: o store guarda o comando, não a chave. O gerenciador pede aprovação quando uma conexão precisa da chave. |
-| Proteção no cliente | `project register --client claude --protect-secrets` nega ao agente, pela ferramenta Read e pelos comandos Bash que o Claude Code reconhece, a leitura do store pessoal e dos arquivos locais. Para negar também scripts arbitrários, é preciso o sandbox estrito (`--strict-sandbox`). |
+| Proteção no cliente | `project register --client claude --protect-secrets` nega ao agente, pela ferramenta Read e pelos comandos Bash que o Claude Code reconhece, a leitura do store pessoal, dos arquivos locais e de arquivos `.env`. Para negar também scripts arbitrários, é preciso o sandbox estrito (`--strict-sandbox`). |
 | Diagnóstico | `n8n-agent doctor` mostra a seção `secret_exposure`, sem valores. |
 
 ## Onde cada segredo pode ficar
@@ -77,7 +77,7 @@ Contrato da execução:
 
 `project setup` não tem opção de comando e não cria a referência: crie-a antes com `project credentials set --api-key-command` (profile) ou `--instance NOME --api-key-command` (instância). O setup conectado usa a referência já salva para abrir a conexão e não grava a chave obtida; o doctor do fim do setup reaproveita essa conexão, então o gerenciador pede uma única aprovação. A referência só é executada para o host do próprio registro e depois de todas as recusas do setup: um `--host` diferente, um host divergente no config do repositório ou um profile com conexão própria são recusados sem executar o comando, e um registro por comando sem host pede `project credentials set --host URL` junto com o comando.
 
-Backups do store pessoal (por exemplo, os que `project migrate --include-personal-store` cria em `~/.config/n8n-agent/backups/`) guardam o store como estava. Depois de trocar chaves em texto por referência por comando, confira que a conexão funciona e apague os backups antigos. O `doctor` aponta backups com chave em texto (`store_backup_plaintext_key`).
+O `project migrate --include-personal-store` desta versão grava em `~/.config/n8n-agent/backups/` uma cópia redigida do store (`credentials.redigido.json`, com `<redigido>` no lugar de chaves, comandos e segredos). Backups gravados por versões anteriores e cópias manuais podem guardar o store como estava. Depois de trocar chaves em texto por referência por comando, confira que a conexão funciona e apague esses backups antigos. O `doctor` aponta backups com chave em texto (`store_backup_plaintext_key`).
 
 ## Modelo de ameaça
 
@@ -88,7 +88,7 @@ Backups do store pessoal (por exemplo, os que `project migrate --include-persona
 3. Valor da linha de comando nunca é combinado com valor salvo.
 4. Com referência por comando, o store não contém a chave. O comando roda sem shell e sua saída nunca é ecoada.
 5. `--protect-secrets` grava as regras do Claude Code com merge idempotente, cobre o caminho do store e o destino real quando ele é link simbólico, e preserva o resto da configuração.
-6. O MCP do n8n-agent, que roda fora do sandbox do cliente, não serve de atalho para ler segredos: as ferramentas locais (`n8n_local_*`, `n8n_examples_*`, `paths`) e os argumentos de arquivo dos comandos `cloud` só leem e gravam dentro do projeto, links simbólicos são resolvidos antes da verificação e a área de segredos (store pessoal, `*.local.json`, `.env`, `.n8n-agent/state`) é recusada mesmo dentro do projeto. `prompts.master`, `.n8n-agent/mode.json` e `.n8n-agent/cloud-scope.json` seguem a mesma regra, e um argumento posicional iniciado por `-` nunca vira opção da CLI.
+6. O MCP do n8n-agent, que roda fora do sandbox do cliente, não serve de atalho para ler segredos: as ferramentas locais (`n8n_local_*`, `n8n_examples_*`, `paths`) e os argumentos de arquivo dos comandos `cloud` só leem e gravam dentro do projeto, links simbólicos são resolvidos antes da verificação e a área de segredos (store pessoal, `*.local.json`, `.env`, `.n8n-agent/state`) é recusada mesmo dentro do projeto. `prompts.master`, `.n8n-agent/mode.json`, `.n8n-agent/cloud-scope.json` e o `catalog_file` das ferramentas `n8n_nodes_*` seguem a mesma regra, e um argumento posicional iniciado por `-` nunca vira opção da CLI. `project_register` não lê nem grava configs de cliente por link simbólico, hardlink ou pasta ligada para fora do lugar esperado, então não copia o store para um arquivo do projeto.
 7. A ferramenta MCP `project_setup` não escolhe o host para onde a chave ou o token vão: `host` e `native_url` só confirmam os já salvos, a chave do ambiente não segue o host do repositório, a chave salva não é substituída nem desvinculada, e uma instância nova não é criada com o host do agente. Host novo, URL nova do MCP nativo, vínculo de chave antiga, rotação de chave e descarte de criação incerta são feitos pela CLI.
 8. `project migrate` nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado (eles são removidos do arquivo), e seus backups não guardam valores de segredos.
 
@@ -136,7 +136,9 @@ Com o store no local padrão, o resultado é:
       "Read(//**/.n8n-agent.local.json)",
       "Edit(//**/.n8n-agent.local.json)",
       "Read(//**/.n8n-agent/state/**)",
-      "Edit(//**/.n8n-agent/state/**)"
+      "Edit(//**/.n8n-agent/state/**)",
+      "Read(//**/.env)",
+      "Edit(//**/.env)"
     ]
   },
   "sandbox": {

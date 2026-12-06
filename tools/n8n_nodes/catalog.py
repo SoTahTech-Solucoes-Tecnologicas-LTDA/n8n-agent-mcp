@@ -12,6 +12,7 @@ import tempfile
 import time
 from typing import Any
 
+from common.fs import ProtectedPathError, confined_path, read_confined_text
 from common.native_mcp import NativeMCPClient, NativeMCPError, native_connection, structured_result, safe_url
 from common.project_config import require_project_root
 from common.project_mode import assert_cloud_allowed
@@ -41,8 +42,13 @@ def parse_search(text: str) -> list[dict[str,Any]]:
     return list({(n['name'],n['version']):n for n in reversed(nodes)}.values())
 
 
-def _snapshot(path: Path) -> dict[str,Any]:
-    data=json.loads(path.read_text(encoding='utf-8'))
+def _snapshot(root: Path,value: str|Path) -> dict[str,Any]:
+    # Só arquivo do projeto, fora da área de segredos (relativo parte do diretório atual); erros não revelam o conteúdo.
+    path=confined_path(root,value,label='catalog-file',base=Path.cwd())
+    try:data=json.loads(read_confined_text(root,path))
+    except ProtectedPathError:raise
+    except OSError:raise CatalogError(f'Snapshot não encontrado ou ilegível: {value}. Informe o arquivo JSON do snapshot, dentro do projeto.') from None
+    except ValueError:raise CatalogError(f'Snapshot não é JSON UTF-8 válido: {value}. Use exportação autorizada pelo administrador.') from None
     if not isinstance(data,dict):raise CatalogError('Snapshot precisa ser objeto com proveniência.')
     provenance=data.get('provenance')
     if data.get('format')!='n8n-agent-node-catalog/v1' or not isinstance(provenance,dict) or not all(isinstance(provenance.get(k),str) and provenance[k] for k in ('source','capturedAt','instance')) or not isinstance(data.get('nodes'),list):
@@ -75,7 +81,7 @@ class NodeCatalog:
         if ttl<0:raise CatalogError('TTL deve ser não negativo.')
         if native and catalog_file:raise CatalogError('Escolha native ou snapshot por chamada para manter proveniência inequívoca.')
         self.profile,self.refresh,self.ttl=profile,refresh,ttl
-        self.snapshot=_snapshot(Path(catalog_file)) if catalog_file else None
+        self.snapshot=_snapshot(self.root,catalog_file) if catalog_file else None
         self.client=None;self.context={};self.namespace=None
         self.native_error=None
         if native:

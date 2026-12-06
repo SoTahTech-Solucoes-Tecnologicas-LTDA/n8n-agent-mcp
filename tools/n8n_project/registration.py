@@ -15,13 +15,16 @@ import yaml
 
 from common.cli import add_common_output_args, emit_result
 from common.file_lock import FileLockError, root_lock
+from common.fs import SECRETS_HINT, ProtectedPathError, _opened_path, path_refusal
 from common.project_config import find_project_config, secret_store_path
 from common.runtime import resolve_root
 
 CLIENTS = ("codex", "claude", "gemini", "copilot")
 NAME = "n8n-agent"
+HOME_OVERRIDES = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "gemini": "GEMINI_CLI_HOME", "copilot": "COPILOT_HOME"}
 # Arquivos locais do n8n-agent negados em qualquer pasta ("//**/" é absoluto no Claude Code, vale fora do cwd).
-PROTECTED_PATTERNS = ("//**/n8n-agent.local.json", "//**/.n8n-agent.local.json", "//**/.n8n-agent/state/**")
+# .env (inclusive tools/.env): a versão 227cd92 lia N8N_API_KEY dali, e o arquivo pode continuar com a chave em texto.
+PROTECTED_PATTERNS = ("//**/n8n-agent.local.json", "//**/.n8n-agent.local.json", "//**/.n8n-agent/state/**", "//**/.env")
 STRICT_SANDBOX = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False}
 NO_FILE_MECHANISM = ("--protect-secrets só é aplicado ao Claude Code, o único cliente com mecanismo oficial e estável, baseado em arquivo, "
                      "para negar leitura de caminhos ao agente sem desligar o MCP local. Para Codex, Gemini CLI e Copilot CLI veja "
@@ -57,8 +60,7 @@ def _locations(client: str, scope: str, root: Path, home: Path) -> tuple[Path, P
     skills = {"codex": ".agents/skills", "claude": ".claude/skills", "gemini": ".gemini/skills", "copilot": ".github/skills" if scope == "project" else ".copilot/skills"}[client]
     # Respect explicit client homes for personal configuration, never for project files.
     if scope == "user":
-        overrides = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "gemini": "GEMINI_CLI_HOME", "copilot": "COPILOT_HOME"}
-        override = os.environ.get(overrides[client]) if home == Path.home() else None
+        override = os.environ.get(HOME_OVERRIDES[client]) if home == Path.home() else None
         if override:
             directory = Path(override).expanduser().resolve()
             if client == "codex":
@@ -73,6 +75,62 @@ def _locations(client: str, scope: str, root: Path, home: Path) -> tuple[Path, P
 
 def _digest(content: bytes | None) -> str | None:
     return hashlib.sha256(content).hexdigest() if content is not None else None
+
+
+def _text(content: bytes | None) -> str:
+    """Como Path.read_text (UTF-8 estrito, quebras de linha universais); destino ausente vira texto vazio."""
+    return "" if content is None else content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _scope_bases(client: str, scope: str, root: Path, home: Path) -> tuple[Path, ...]:
+    """Escopo dos destinos: o projeto; no pessoal, o HOME e a pasta pessoal explícita do cliente (CODEX_HOME etc.)."""
+    if scope == "project":
+        return (root,)
+    override = os.environ.get(HOME_OVERRIDES[client]) if home == Path.home() else None
+    return (home, Path(override).expanduser().resolve()) if override else (home,)
+
+
+def _refusal(path: Path, bases: tuple[Path, ...], *, own_local: bool = False) -> str | None:
+    """"secret", "outside", "link" ou None, sem ler conteúdo (links resolvidos antes). own_local: o
+    .claude/settings.local.json, *.local.json por desenho, só vale como arquivo comum numa pasta aprovada."""
+    if own_local and (path.is_symlink() or (path.exists() and path.stat().st_nlink > 1)):
+        return "link"
+    reasons = [path_refusal(base)(path.parent if own_local else path) for base in bases]
+    return "secret" if "secret" in reasons else None if None in reasons else "outside"
+
+
+def _guard(path: Path, bases: tuple[Path, ...], scope: str, *, own_local: bool = False) -> Path:
+    """Caminho real de um destino do registro; link simbólico ou hardlink para a área de segredos ou para fora do escopo
+    é recusado antes de qualquer leitura ou escrita."""
+    reason = _refusal(path, bases, own_local=own_local)
+    if reason is None:
+        return Path(os.path.realpath(path))
+    detail = {
+        "secret": f"aponta para a área de segredos ({SECRETS_HINT}); remova o link simbólico ou hardlink (ou escolha outra pasta)",
+        "link": "é link simbólico ou hardlink, e esse arquivo pessoal (*.local.json) só vale como arquivo comum; recrie-o assim",
+        "outside": (f"aponta para fora do projeto ({bases[0]}); use arquivo e pasta comuns dentro dele ou, para a configuração pessoal, --scope user"
+                    if scope == "project" else f"aponta para fora de {' e '.join(map(str, bases))} (HOME e pasta pessoal do cliente); aponte o link "
+                    "para dentro do HOME, defina a pasta pessoal que o cliente usa (CODEX_HOME, CLAUDE_CONFIG_DIR, GEMINI_CLI_HOME ou COPILOT_HOME) "
+                    "ou registre com --scope project"),
+    }[reason]
+    raise ProtectedPathError(f"Registro recusado: {path} {detail} e repita. Links simbólicos são resolvidos antes da verificação; "
+                             "o destino não foi lido e nada foi gravado.")
+
+
+def _read_target(path: Path, bases: tuple[Path, ...], scope: str, *, own_local: bool = False) -> tuple[bytes | None, str]:
+    """Conteúdo atual (None se ausente) e caminho real de um destino; o arquivo aberto é conferido de novo, contra link
+    trocado entre a verificação e a leitura."""
+    real = _guard(path, bases, scope, own_local=own_local)
+    try:
+        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (FileNotFoundError, NotADirectoryError):
+        return None, str(real)
+    with os.fdopen(fd, "rb") as stream:
+        opened = _opened_path(fd)
+        if opened is not None and _refusal(opened, bases, own_local=own_local):
+            raise ProtectedPathError(f"Registro recusado: {path} mudou durante a leitura (link trocado). Remova links simbólicos do caminho e "
+                                     "repita; nada foi gravado.")
+        return stream.read(), str(real)
 
 
 def claude_settings_path(scope: str, root: Path, home: Path) -> Path:
@@ -96,7 +154,7 @@ def _claude_path(path: Path, home: Path, *, permission: bool) -> str:
 
 
 def protection_rules(home: Path, *, personal: bool | None = None) -> dict[str, list[str]]:
-    """Regras do Claude Code que negam ao agente o store pessoal, n8n-agent.local.json e .n8n-agent/state/.
+    """Regras do Claude Code que negam ao agente o store pessoal, n8n-agent.local.json, .n8n-agent/state/ e arquivos .env.
 
     O diretório do store entra pelo caminho usado e, se for link simbólico (ou estiver sob um), também pelo destino
     real. personal=True só as regras com caminho absoluto pessoal (fora do HOME), personal=False só as portáveis
@@ -146,15 +204,18 @@ def claude_protection(root: str | Path, *, home: str | Path | None = None) -> di
     registered = False
     for scope in ("project", "user"):
         config, skill = _locations("claude", scope, root, home)
-        try:
-            servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers") if config.is_file() else None
+        try:  # mesma verificação do registro: link para a área de segredos ou para fora do escopo conta como ausente
+            content = _read_target(config, _scope_bases("claude", scope, root, home), scope)[0]
+            servers = json.loads(_text(content)).get("mcpServers") if content is not None else None
         except (OSError, ValueError, AttributeError):
             servers = None
         registered = registered or skill.is_file() or (isinstance(servers, dict) and NAME in servers)
     present: set[str] = set()
-    for path in (root / ".claude" / "settings.json", root / ".claude" / "settings.local.json", claude_settings_path("user", root, home)):
+    for scope, path in (("project", root / ".claude" / "settings.json"), ("project", root / ".claude" / "settings.local.json"),
+                        ("user", claude_settings_path("user", root, home))):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            content = _read_target(path, _scope_bases("claude", scope, root, home), scope, own_local=path.name == "settings.local.json")[0]
+            data = json.loads(_text(content))
             deny = (data.get("permissions") or {}).get("deny") or []
             deny_read = ((data.get("sandbox") or {}).get("filesystem") or {}).get("denyRead") or []
             present.update(item for item in [*deny, *deny_read] if isinstance(item, str))
@@ -193,18 +254,26 @@ def plan_registration(client: str, scope: str, root: str | Path, *, home: str | 
         server.update(type="local", tools=["*"])
     entries: list[dict[str, Any]] = []
     conflicts: list[str] = []
+    bases, local_settings = _scope_bases(client, scope, root, home_path), root / ".claude" / "settings.local.json"
+    current: dict[Path, tuple[bytes | None, str]] = {}
+    def read(path: Path) -> bytes | None:
+        # Destino conferido antes de ler: nada da área de segredos ou de fora do escopo chega ao plano nem aos arquivos gravados.
+        if path not in current:
+            current[path] = _read_target(path, bases, scope, own_local=scope == "project" and path == local_settings)
+        return current[path][0]
     def entry(path: Path, text: str, conflict: bool = False):
-        previous = path.read_bytes() if path.exists() else None
+        previous = read(path)
         same = previous == text.encode()
-        entries.append({"path": str(path), "action": "unchanged" if same else "conflict" if conflict and not replace else "update" if previous is not None else "create", "before_sha256": _digest(previous), "content": text})
+        entries.append({"path": str(path), "action": "unchanged" if same else "conflict" if conflict and not replace else "update" if previous is not None else "create", "before_sha256": _digest(previous), "content": text, "real": current[path][1]})
         if conflict and not same:
             conflicts.append(str(path))
     if components in ("both", "skill"):
         skill = asset_root().joinpath("skills/n8n-agent/SKILL.md").read_text(encoding="utf-8")
         validate_skill(skill)
-        entry(skill_path, skill, skill_path.exists() and skill_path.read_text(encoding="utf-8") != skill)
+        existing = read(skill_path)
+        entry(skill_path, skill, existing is not None and _text(existing) != skill)
     if components in ("both", "mcp"):
-        raw = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        raw = _text(read(config_path))
         try:
             document = tomlkit.parse(raw) if client == "codex" else json.loads(raw) if raw else {}
             if not isinstance(document, (dict, tomlkit.toml_document.TOMLDocument)):
@@ -231,10 +300,9 @@ def plan_registration(client: str, scope: str, root: str | Path, *, home: str | 
         settings = claude_settings_path(scope, root, home_path)
         # No projeto, o settings.json é versionável: caminho absoluto pessoal do store vai para o settings.local.json.
         shared = protection_rules(home_path, personal=False if scope == "project" else None)
-        entry(settings, _protected_settings(settings.read_text(encoding="utf-8") if settings.exists() else "", shared, strict_sandbox))
+        entry(settings, _protected_settings(_text(read(settings)), shared, strict_sandbox))
         if personal_rules["deny"]:
-            local = root / ".claude" / "settings.local.json"
-            entry(local, _protected_settings(local.read_text(encoding="utf-8") if local.exists() else "", personal_rules, False))
+            entry(local_settings, _protected_settings(_text(read(local_settings)), personal_rules, False))
     warnings = []
     if personal_rules["deny"]:
         warnings.append("Claude Code: o store pessoal fica fora do HOME (ou é link simbólico para fora dele); as regras com o caminho absoluto vão para "
@@ -253,6 +321,8 @@ def apply_registration_plan(plan: dict[str, Any]) -> dict[str, Any]:
     # Validate every precondition before any write; stale plans never overwrite edits.
     for item in plan["entries"]:
         path = Path(item["path"])
+        if os.path.realpath(path) != item["real"]:  # link trocado depois do plano: o novo destino não é lido nem gravado
+            raise ValueError("Configuração mudou desde o plano; gere um plano novo.")
         before = path.read_bytes() if path.exists() else None
         if _digest(before) != item["before_sha256"]:
             raise ValueError("Configuração mudou desde o plano; gere um plano novo.")
@@ -292,7 +362,7 @@ def register_client(client: str, scope: str, root: str | Path, *, home: str | Pa
     else:
         result = apply_registration_plan(plan) if apply else plan
     # Existing config may contain other servers' secrets: never return its full content.
-    return {**result, "entries": [{k: v for k, v in item.items() if k != "content"} for item in result["entries"]]}
+    return {**result, "entries": [{k: v for k, v in item.items() if k not in ("content", "real")} for item in result["entries"]]}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -304,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--replace", action="store_true", help="Substitui somente a entrada n8n-agent/skill após revisão.")
-    parser.add_argument("--protect-secrets", action="store_true", help="Claude Code: nega ao agente leitura/edição do store pessoal (caminho usado e destino real de link simbólico), de n8n-agent.local.json e de .n8n-agent/state/ (permissions.deny e sandbox.filesystem.denyRead), com merge seguro em .claude/settings.json (caminho absoluto pessoal em .claude/settings.local.json) ou ~/.claude/settings.json.")
+    parser.add_argument("--protect-secrets", action="store_true", help="Claude Code: nega ao agente leitura/edição do store pessoal (caminho usado e destino real de link simbólico), de n8n-agent.local.json, de .n8n-agent/state/ e de arquivos .env (permissions.deny e sandbox.filesystem.denyRead), com merge seguro em .claude/settings.json (caminho absoluto pessoal em .claude/settings.local.json) ou ~/.claude/settings.json.")
     parser.add_argument("--strict-sandbox", action="store_true", help="Com --protect-secrets: liga o sandbox, falha se indisponível e proíbe comandos fora dele.")
     return parser
 

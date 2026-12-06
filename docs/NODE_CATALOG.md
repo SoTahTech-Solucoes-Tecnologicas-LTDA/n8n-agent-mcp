@@ -63,7 +63,7 @@ Quando o TypeScript não expõe dados suficientes, um administrador pode fornece
 }
 ```
 
-O exemplo mostra o **formato**, não um tipo instalado. `properties` deve conter as descrições reais (`name`, `type`, `required`, `default`, `displayOptions`, `options` etc.). `credentials` contém somente schemas de tipos (`name`, `required`, `displayOptions`), nunca IDs, `data` ou valores. O snapshot é informado explicitamente por `--catalog-file /arquivo/autorizado.json`. Source, instância e data são obrigatórios. Campos extras de proveniência e dados de autenticação em URLs não são ecoados.
+O exemplo mostra o **formato**, não um tipo instalado. `properties` deve conter as descrições reais (`name`, `type`, `required`, `default`, `displayOptions`, `options` etc.). `credentials` contém somente schemas de tipos (`name`, `required`, `displayOptions`), nunca IDs, `data` ou valores. O snapshot é informado explicitamente por `--catalog-file catalogo/autorizado.json` (na ferramenta MCP, `catalog_file`). O arquivo precisa ficar dentro do projeto e fora da área de segredos (store pessoal, `*.local.json`, `.env` e `.n8n-agent/state`): caminho relativo parte do diretório atual e links simbólicos são resolvidos antes da verificação. Fora disso, a recusa cita só o argumento e o arquivo não é aberto; copie para o projeto um snapshot exportado em outra pasta. Dentro do projeto, falhas de leitura têm mensagem única (`não encontrado ou ilegível`, `não é JSON UTF-8 válido`), sem conteúdo. Source, instância e data são obrigatórios. Campos extras de proveniência e dados de autenticação em URLs não são ecoados.
 
 O arquivo não prova estado atual: `availability=snapshot_claimed`, `live_verified=false`, proveniência e `snapshot_stale` ficam visíveis. `complete` na entrada é uma declaração sobre o snapshot, reportada como `snapshot_complete_declared`; não prova enumeração completa da instância. `--ttl` controla a idade aceita; snapshot vencido deixa pendência. Estado de pacote `failed_to_load`/`not_installed` bloqueia scaffold. Não reutilize credenciais ou IDs operacionais de outra instância porque o nome do tipo coincide.
 
@@ -86,7 +86,7 @@ Credenciais entram somente por referência:
 
 ```bash
 n8n-agent nodes scaffold n8n-nodes-globals.globalConstants \
-  --catalog-file /catalogo/autorizado.json --workflow meu-workflow \
+  --catalog-file catalogo/autorizado.json --workflow meu-workflow \
   --name Globals --credential-ref 'globalConstantsApi=ID_EXISTENTE:Nome da credencial' --apply
 ```
 
@@ -95,9 +95,9 @@ A referência `{id,name}` usa o mesmo contrato das credenciais remotas; nunca in
 Com catálogo real para os três tipos, monte o fluxo em operações pequenas, sem carregar o workflow inteiro no agente:
 
 ```bash
-n8n-agent nodes scaffold n8n-nodes-base.manualTrigger --catalog-file /catalogo/autorizado.json --workflow meu-workflow --name Manual --apply
+n8n-agent nodes scaffold n8n-nodes-base.manualTrigger --catalog-file catalogo/autorizado.json --workflow meu-workflow --name Manual --apply
 # Adicione Globals por referência como acima.
-n8n-agent nodes scaffold n8n-nodes-base.httpRequest --catalog-file /catalogo/autorizado.json --workflow meu-workflow --name HTTP --param 'url=={{ $json.endpoint }}' --apply
+n8n-agent nodes scaffold n8n-nodes-base.httpRequest --catalog-file catalogo/autorizado.json --workflow meu-workflow --name HTTP --param 'url=={{ $json.endpoint }}' --apply
 n8n-agent local connect meu-workflow --from Manual --to Globals --apply
 n8n-agent local connect meu-workflow --from Globals --to HTTP --apply
 n8n-agent local validate meu-workflow

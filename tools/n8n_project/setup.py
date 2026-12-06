@@ -1084,7 +1084,10 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             result["registrations"] = []
             for client_name in options["clients"]:
                 _step(journal_path, state, "register_" + client_name, "intent")
-                registration = register_client(client_name, "project", root, components="both", apply=True, replace=False)
+                try:
+                    registration = register_client(client_name, "project", root, components="both", apply=True, replace=False)
+                except (ValueError, OSError) as exc:  # config do cliente recusada (link para fora, JSON inválido): motivo sem conteúdo
+                    raise SetupError(f"Registro do cliente {client_name} recusado: {exc} Corrija e retome o mesmo root/profile.") from None
                 result["registrations"].append(registration)
                 _step(journal_path, state, "register_" + client_name, "done" if registration.get("applied") else "partial")
                 if not registration.get("applied"):

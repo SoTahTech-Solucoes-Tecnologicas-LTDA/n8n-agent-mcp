@@ -7,6 +7,7 @@ Gerencia o escopo cloud versionável do projeto.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.cloud_scope import load_cloud_scope, normalize_cloud_scope, write_cloud_scope
+from common.cloud_scope import CLOUD_SCOPE_RELATIVE, load_cloud_scope, normalize_cloud_scope, write_cloud_scope
 from common.file_lock import FileLockError, root_lock
 from common.runtime import display_path, resolve_root
 
@@ -128,7 +129,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         payload = collect_payload(args)
-    except FileLockError as exc:
+    except json.JSONDecodeError as exc:  # antes de ValueError: posição do erro, nunca o conteúdo
+        raise SystemExit(f"JSON inválido em n8n-agent.json, no config local ou em {CLOUD_SCOPE_RELATIVE.as_posix()} "
+                         f"(linha {exc.lineno}, coluna {exc.colno}); corrija o arquivo e repita.") from None
+    except (FileLockError, ValueError, OSError) as exc:  # recusa de caminho (ProtectedPathError) e leitura: mensagem, sem traceback
         raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 

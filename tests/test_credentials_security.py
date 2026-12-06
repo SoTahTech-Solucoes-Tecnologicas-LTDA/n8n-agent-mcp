@@ -440,7 +440,7 @@ def test_protect_secrets_plans_by_default_and_merges_idempotently(sandbox, monke
     applied = register_client("claude", "project", sandbox, home=home, components="none", protect_secrets=True, apply=True)
     assert applied["applied"] and applied["written"] == [str(settings)]
     data = claude_settings(settings)
-    deny = ["Read(./.env)"] + [f"{tool}({pattern})" for pattern in ("~/.config/n8n-agent/**", "//**/n8n-agent.local.json", "//**/.n8n-agent.local.json", "//**/.n8n-agent/state/**") for tool in ("Read", "Edit")]
+    deny = ["Read(./.env)"] + [f"{tool}({pattern})" for pattern in ("~/.config/n8n-agent/**", "//**/n8n-agent.local.json", "//**/.n8n-agent.local.json", "//**/.n8n-agent/state/**", "//**/.env") for tool in ("Read", "Edit")]
     assert data["permissions"] == {"allow": ["Bash(ls)"], "deny": deny}
     assert data["sandbox"] == {"enabled": False, "network": {"allowedDomains": ["x.test"]}, "filesystem": {"denyRead": ["~/.config/n8n-agent"]}}
     assert (data["model"], data["env"]) == ("keep", {"TOKEN": "synthetic-other-tool"})
@@ -866,6 +866,28 @@ def test_no_link_updates_only_the_global_instance(sandbox, monkeypatch):
     for argv in (("--no-link", "--host", ACME[0]), ("--credential-ref", "acme", "--no-link"), ("--instance", "acme", "--no-link")):
         with pytest.raises(SystemExit, match="--no-link"):
             cli(credentials_cli, sandbox, "set", *argv)
+
+
+def test_no_link_runs_outside_a_project_and_still_refuses_a_store_inside_a_repository(sandbox, monkeypatch):
+    # A dica do migrate para instância sem host roda de qualquer pasta, inclusive do diretório pessoal, que contém o store.
+    import shutil
+    import subprocess
+    home = sandbox.parent / "home"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    edit_store(lambda data: data["instances"].__setitem__("legacy", {"api_key": "synthetic-legacy-key"}))
+    payload = cli(credentials_cli, home, "set", "--instance", "legacy", "--host", ACME[0], "--no-link")
+    assert payload["linked"] is False and payload["host_set"] is True and payload["api_key_source"] == "instance"
+    assert store()["instances"]["legacy"] == {"api_key": "synthetic-legacy-key", "host": ACME[0]} and store()["projects"] == {}
+    assert "synthetic-" not in dumped(payload)
+    monkeypatch.setenv("HOME", str(sandbox))  # projeto com o store dentro dele: --no-link continua recusado
+    with pytest.raises(SystemExit, match="dentro deste repositório"):
+        cli(credentials_cli, sandbox, "set", "--instance", "legacy", "--host", BETA[0], "--no-link")
+    monkeypatch.setenv("HOME", str(home))
+    if shutil.which("git"):  # pasta sem projeto dentro de um repositório Git que contém o store: recusado
+        subprocess.run(["git", "init", "-q", str(home)], check=True, capture_output=True, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        with pytest.raises(SystemExit, match="dentro deste repositório"):
+            cli(credentials_cli, home, "set", "--instance", "legacy", "--host", BETA[0], "--api-key-stdin", "--no-link", stdin=BETA[1], monkeypatch=monkeypatch)
+        assert store()["instances"]["legacy"] == {"api_key": "synthetic-legacy-key", "host": ACME[0]}
 
 
 # Fase 3. doctor: dicas exatas, registros por comando sem host e backups do store com chave em texto.

@@ -20,6 +20,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.capabilities import discover_capabilities, request_schema
 from common.pagination import collect_pages
 from common.cli import add_common_output_args, emit_result
+from common.fs import ProtectedPathError
 from common.project_config import ensure_inside_root, redact
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error
 from n8n_local._shared import project_root
@@ -105,13 +106,15 @@ def _body(args: argparse.Namespace, *, root: Path) -> Any:
         except (ValueError, TypeError):
             raise SystemExit("--body-json deve conter JSON válido.") from None
     if args.body_file is not None:
-        path = Path(args.body_file)
-        if not path.is_absolute():
-            path = root / path
         from common.fs import confined_path, read_confined_text
-        path = confined_path(root, path, label="body-file")  # nunca envia arquivo da área de segredos como corpo
+        # Relativo ao root; nunca envia arquivo da área de segredos ou de fora do projeto (recusa tratada em main, sem traceback).
+        path = confined_path(root, args.body_file, label="body-file")
         try:
             return json.loads(read_confined_text(root, path))
+        except ProtectedPathError:
+            raise
+        except OSError:
+            raise SystemExit(f"body-file ilegível: {args.body_file}. Informe um arquivo JSON existente dentro de {root}.") from None
         except (ValueError, UnicodeError):
             raise SystemExit("body-file deve conter JSON UTF-8 válido.") from None
     return None
@@ -230,6 +233,8 @@ def main() -> None:
     args = parser.parse_args()
     try:
         payload = collect_payload(args)
+    except ProtectedPathError as exc:  # caminho recusado (fora do projeto ou área de segredos): mensagem, sem traceback
+        raise SystemExit(str(exc)) from None
     except Exception as exc:
         handle_cloud_error(exc)
     emit_result(args, payload, lambda data: render_text(data, summary_only=args.summary_only))
