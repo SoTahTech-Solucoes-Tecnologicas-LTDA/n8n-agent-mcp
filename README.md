@@ -66,7 +66,7 @@ Depois de atualizar, confira os projetos que já existiam. A verificação não 
 n8n-agent project migrate --scan ~/repos
 ```
 
-Veja [o que cada verificação faz](docs/MIGRACAO.md).
+A migração nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado, e os backups não guardam valores de segredos. Esta versão não lê mais `.env` nem as credenciais do n8nac: a verificação aponta os profiles que dependiam deles, e `--apply --include-personal-store` copia a chave do `.env` para o store pessoal, vinculada ao host. Veja [o que cada verificação faz](docs/MIGRACAO.md).
 
 ## Criar Um Projeto n8n
 

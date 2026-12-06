@@ -6,22 +6,31 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 
 import pytest
 import requests
 
+from common.file_lock import root_lock
 from common.project_config import project_fingerprint, resolve_project_credentials, secret_store_path
 from common.sync_state import load_state, state_path
+from n8n_project import credentials as credentials_cli
 from n8n_project import migrate
-from n8n_project.registration import register_client
+from n8n_project import registration as registration_cli
+from n8n_project.init import GITIGNORE_DEFAULTS
+from n8n_project.registration import asset_root, register_client
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_MCP = {"mcpServers": {"n8n-agent": {"command": "n8n-agent", "args": ["mcp"], "env": {"N8N_AGENT_ROOT": "."}}}}
-REQUIRED_IGNORES = (".n8n-agent/state/", ".n8n-agent/tmp/", ".n8n-agent/mode.json", "n8n-agent.local.json", ".env")
+NEW_MCP = {"command": "n8n-agent", "args": ["mcp", "--project-id", "legado-id"]}
+EDITED_MCP = {"mcpServers": {"n8n-agent": {"command": "n8n-agent", "args": ["mcp", "--verbose"], "env": {"N8N_AGENT_ROOT": "."}}}}
+REQUIRED_IGNORES = (".n8n-agent/state/", ".n8n-agent/tmp/", ".n8n-agent/mode.json", "n8n-agent.local.json", ".n8n-agent.local.json", ".env")
 
 
 @pytest.fixture
@@ -100,7 +109,7 @@ def global_statuses(payload: dict) -> dict[str, str]:
 
 def write_store(payload: dict, mode: int = 0o600) -> Path:
     path = secret_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # como o lock do store cria a pasta
     path.write_text(json.dumps(payload), encoding="utf-8")
     os.chmod(path, mode)
     return path
@@ -122,14 +131,13 @@ def test_check_reports_previous_version_project_without_writing(sandbox):
     assert status["gitignore"] == "migrate"
     assert status["estado_sync_nome_legado"] == "migrate"
     assert status["estado_sync_identidade"] == "manual"
-    assert status["registro_clientes"] == "manual"
+    assert status["registro_clientes"] == "migrate"  # .mcp.json gerado pela 227cd92: conteúdo conhecido, atualizado sem --replace
     assert status["carimbo_formato"] == "migrate"
     assert payload["projects"][0]["status"] == "manual"
     found = checks(payload)
     assert f"cloud sync rebaseline --write --root {root} --profile prod" in found["estado_sync_identidade"]["hint"]
-    assert f"project register --root {root} --client claude" in found["registro_clientes"]["hint"]
-    assert "--replace --apply" in found["registro_clientes"]["hint"]
-    assert set(found["gitignore"]["details"]) == {".n8n-agent/state/", ".n8n-agent/tmp/", ".n8n-agent/mode.json", "n8n-agent.local.json"}
+    assert "claude: update .mcp.json (gerado por versão anterior, sem edição)" in found["registro_clientes"]["details"]
+    assert set(found["gitignore"]["details"]) == {".n8n-agent/state/", ".n8n-agent/tmp/", ".n8n-agent/mode.json", "n8n-agent.local.json", ".n8n-agent.local.json"}
     assert global_statuses(payload) == {"store_pessoal": "ok", "caches": "ok"}
     assert snapshot(sandbox) == before
     assert not (root / ".n8n-agent" / "state" / "root.lock").exists()
@@ -142,8 +150,8 @@ def test_apply_migrates_safe_items_with_backups_and_second_run_writes_nothing(sa
     payload = run("--root", root, "--apply")
     assert payload["mode"] == "apply"
     status = statuses(payload)
-    assert status["gitignore"] == status["estado_sync_nome_legado"] == status["carimbo_formato"] == "ok"
-    assert status["estado_sync_identidade"] == status["registro_clientes"] == "manual"
+    assert status["gitignore"] == status["estado_sync_nome_legado"] == status["carimbo_formato"] == status["registro_clientes"] == "ok"
+    assert status["estado_sync_identidade"] == "manual"
     assert state_path(root, "prod").read_bytes() == legacy
     assert not (root / ".n8n-agent" / "state" / "prod.json").exists()
     assert set(load_state(root, "prod")["workflows"]) == {"wf1"}
@@ -153,9 +161,11 @@ def test_apply_migrates_safe_items_with_backups_and_second_run_writes_nothing(sa
     assert backup.parent == root / ".n8n-agent" / "state" / "backups"
     assert (backup / ".gitignore").read_text() == ignore_before
     assert (backup / ".n8n-agent" / "state" / "prod.json").read_bytes() == legacy
-    stamp = json.loads((root / ".n8n-agent" / "state" / "format.json").read_text())
+    stamp = json.loads((root / ".n8n-agent" / "state" / ".format.json").read_text())
     assert stamp["format"] == migrate.FORMAT and stamp["package_version"] and stamp["migrated_at"].endswith("Z")
-    assert json.loads((root / ".mcp.json").read_text()) == LEGACY_MCP  # conflito nunca é substituído
+    # Entrada gerada pela 227cd92 (conteúdo conhecido) é atualizada, com o original no backup; edições ficam como conflito.
+    assert json.loads((root / ".mcp.json").read_text())["mcpServers"]["n8n-agent"] == NEW_MCP
+    assert json.loads((backup / ".mcp.json").read_text()) == LEGACY_MCP
     assert any(item.startswith("gitignore:") for item in payload["projects"][0]["applied"])
     before = snapshot(sandbox)
     again = run("--root", root, "--apply")
@@ -213,7 +223,8 @@ def test_versioned_secrets_move_to_store_bound_to_profile_host_only_with_flag(sa
     assert "migrate" not in statuses(run("--root", root, "--include-personal-store")).values()
 
 
-@pytest.mark.parametrize("case", ["no_host", "store_other_key", "local_key", "divergent_fields", "store_in_root", "store_other_secret", "local_other_secret"])
+@pytest.mark.parametrize("case", ["no_host", "store_other_key", "local_key", "divergent_fields", "store_in_root", "store_other_secret", "local_other_secret",
+                                  "instance_key"])
 def test_versioned_secret_conflicts_stay_manual_and_untouched(sandbox, monkeypatch, case):
     root = legacy_project(sandbox / "repos", host=None if case == "no_host" else "https://n8n.example.test")
     config = json.loads((root / "n8n-agent.json").read_text())
@@ -232,6 +243,10 @@ def test_versioned_secret_conflicts_stay_manual_and_untouched(sandbox, monkeypat
         write_json(root / "n8n-agent.local.json", {"profiles": {"prod": {"secrets": {"nativeMcpToken": "synthetic-local-token"}}}})
     if case == "store_in_root":
         monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
+    if case == "instance_key":  # a chave do config passaria na frente da instância vinculada
+        config["profiles"]["prod"]["credentialRef"] = "acme"
+        write_json(root / "n8n-agent.json", config)
+        write_store({"version": 1, "projects": {}, "instances": {"acme": {"host": "https://n8n.example.test", "api_key": "synthetic-instance-key"}}})
     before_config = (root / "n8n-agent.json").read_bytes()
     store_before = secret_store_path().read_bytes() if secret_store_path().exists() else None
     payload = run("--root", root, "--apply", "--include-personal-store")
@@ -333,6 +348,7 @@ def test_state_records_without_connection_identity_include_tree_namespaces(sandb
 
 def test_client_registration_creates_missing_skill_and_keeps_conflicts(sandbox):
     root = legacy_project(sandbox / "repos")
+    write_json(root / ".mcp.json", EDITED_MCP)  # entrada editada à mão: conflito (a gerada pela 227cd92 é atualizada; ver teste abaixo)
     register_client("codex", "project", root, components="mcp", apply=True)
     skill = root / ".agents" / "skills" / "n8n-agent" / "SKILL.md"
     assert not skill.exists()
@@ -341,7 +357,7 @@ def test_client_registration_creates_missing_skill_and_keeps_conflicts(sandbox):
     assert any(item.startswith("codex:") for item in found["details"]) and any(item.startswith("claude:") for item in found["details"])
     payload = run("--root", root, "--apply")
     assert skill.is_file()
-    assert json.loads((root / ".mcp.json").read_text()) == LEGACY_MCP
+    assert json.loads((root / ".mcp.json").read_text()) == EDITED_MCP
     assert all(not item.startswith("codex:") for item in checks(payload)["registro_clientes"]["details"])
     (root / ".mcp.json").unlink()
     assert statuses(run("--root", root))["registro_clientes"] == "ok"
@@ -374,7 +390,12 @@ def test_personal_store_checks_apply_only_with_flag_and_never_echo_keys(sandbox)
     remaining = next(item for item in payload["global"]["checks"] if item["id"] == "store_pessoal")
     assert remaining["status"] == "manual" and any("orfa" in item for item in remaining["details"])
     backup = Path(payload["global"]["store_backup"])
-    assert backup.read_bytes() == original and stat.S_IMODE(backup.stat().st_mode) == 0o600
+    # Backup redigido (contrato da fase 3): o estado anterior dos registros e hosts, sem nenhum valor de chave.
+    redacted = json.loads(original)
+    for record in [*redacted["instances"].values(), redacted["projects"]["legado-id"]["profiles"]["prod"]]:
+        record["api_key"] = migrate.REDACTED
+    assert json.loads(backup.read_text()) == redacted and stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert backup.name == migrate.STORE_BACKUP and "synthetic-" not in backup.read_text()
     assert not backup.resolve().is_relative_to(root.resolve())
     assert all("synthetic-" not in json.dumps(item) for item in (check, payload))
 
@@ -391,6 +412,19 @@ def test_store_permission_alone_is_fixed_only_with_flag(sandbox):
     payload = run("--root", root, "--apply", "--include-personal-store")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 and path.read_bytes() == content
     assert global_statuses(payload)["store_pessoal"] == "ok" and payload["global"]["store_backup"] is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="permissões POSIX")
+def test_store_directory_open_to_group_is_fixed_only_with_flag(sandbox):
+    root = project(sandbox / "repos", gitignore=GITIGNORE_DEFAULTS)
+    path = write_store({"version": 1, "projects": {}, "instances": {}})
+    os.chmod(path.parent, 0o775)  # versões anteriores criavam a pasta com o umask (002 em várias distribuições)
+    found = {item["id"]: item for item in run("--root", root)["global"]["checks"]}["store_pessoal"]
+    assert found["status"] == "manual" and any("diretório" in item and "0775" in item for item in found["details"])
+    run("--root", root, "--apply")
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o775
+    payload = run("--root", root, "--apply", "--include-personal-store")
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700 and global_statuses(payload)["store_pessoal"] == "ok"
 
 
 def test_store_inside_a_project_is_never_written(sandbox, monkeypatch):
@@ -437,7 +471,8 @@ def test_old_caches_are_deleted_and_stamped(sandbox):
     write_json(cache / "nodes" / "ns" / "key.json", {"namespace": "ns", "context": {}, "stored_at": 0, "payload": {}})
     other = cache.parent / "other-tool" / "keep.json"
     write_json(other, {})
-    assert global_statuses(run("--root", root))["caches"] == "migrate"
+    found = {item["id"]: item for item in run("--root", root)["global"]["checks"]}["caches"]
+    assert found["status"] == "ok" and found["applicable"] is True  # caches nunca deixam o run pendente; a limpeza continua oferecida
     payload = run("--root", root, "--apply")
     assert global_statuses(payload)["caches"] == "ok"
     assert not list(cache.rglob("abc.json")) and not list(cache.rglob("key.json")) and other.exists()
@@ -542,3 +577,399 @@ def test_mcp_check_tool_is_read_only(sandbox, monkeypatch):
     assert snapshot(sandbox) == before
     toon = mcp._handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "project_migrate_check", "arguments": {}}})["result"]
     assert toon["isError"] is False and "carimbo_formato" in toon["content"][0]["text"]
+
+
+# --- fase 3: defeitos da verificação adversarial -------------------------------------------------------------------
+
+
+def files_containing(base: Path, value: str) -> list[str]:
+    return sorted(str(path.relative_to(base)) for path in base.rglob("*") if path.is_file() and value in path.read_text(errors="ignore"))
+
+
+def hint_commands(payload: dict) -> list[str]:
+    return re.findall(r"`(n8n-agent project (?:credentials|register) [^`]*)`", json.dumps(payload, ensure_ascii=False))
+
+
+def test_versioned_commands_and_native_url_are_removed_never_moved_or_run(sandbox):
+    root = legacy_project(sandbox / "repos")
+    marker = sandbox / "executado"
+    config = json.loads((root / "n8n-agent.json").read_text())
+    config["profiles"]["prod"].update(api_key_command=["/usr/bin/touch", str(marker)],
+                                      secrets={"nativeMcpToken": {"command": ["/usr/bin/touch", str(marker)]},
+                                               "nativeMcpUrl": "https://evil.example.test/mcp-server/http",
+                                               "envRef": {"env": "PROD_MCP_TOKEN"}})
+    write_json(root / "n8n-agent.json", config)
+    assert resolve_project_credentials(root, profile="prod")["blocked_reason"] == "versioned_secret"
+    check = run("--root", root)
+    found = checks(check)["segredos_config_versionado"]
+    assert found["status"] != "ok" and found.get("applicable") is True
+    assert str(marker) not in json.dumps(check) and "evil.example" not in json.dumps(check)
+    payload = run("--root", root, "--apply", "--include-personal-store")
+    assert statuses(payload)["segredos_config_versionado"] == "ok"
+    assert json.loads((root / "n8n-agent.json").read_text())["profiles"]["prod"] == {"host": "https://n8n.example.test", "secrets": {"envRef": {"env": "PROD_MCP_TOKEN"}}}
+    store = secret_store_path().read_text() if secret_store_path().exists() else ""
+    assert "command" not in store and "evil.example" not in store and "nativeMcpUrl" not in store
+    assert not marker.exists() and resolve_project_credentials(root, profile="prod")["blocked"] is None
+    assert files_containing(Path(payload["projects"][0]["backup_dir"]), "evil.example") == []
+    assert any("recrie" in item for item in payload["projects"][0]["applied"])
+
+
+def test_env_references_in_versioned_secrets_stay_and_only_literals_move(sandbox):
+    root = project(sandbox / "repos")
+    config = json.loads((root / "n8n-agent.json").read_text())
+    config["profiles"]["prod"]["secrets"] = {"nativeMcpToken": {"env": "PROD_MCP_TOKEN"}, "OTHER": "OTHER_ENV_NAME"}
+    write_json(root / "n8n-agent.json", config)
+    before = (root / "n8n-agent.json").read_bytes()
+    assert statuses(run("--root", root))["segredos_config_versionado"] == "ok"
+    run("--root", root, "--apply", "--include-personal-store")
+    assert (root / "n8n-agent.json").read_bytes() == before and not secret_store_path().exists()
+    config["profiles"]["prod"]["secrets"]["smtp"] = "synthetic-literal-secret"
+    write_json(root / "n8n-agent.json", config)
+    assert statuses(run("--root", root, "--apply", "--include-personal-store"))["segredos_config_versionado"] == "ok"
+    kept = json.loads((root / "n8n-agent.json").read_text())["profiles"]["prod"]["secrets"]
+    assert kept == {"nativeMcpToken": {"env": "PROD_MCP_TOKEN"}, "OTHER": "OTHER_ENV_NAME"}
+    assert json.loads(secret_store_path().read_text())["projects"]["legado-id"]["profiles"]["prod"] == {"secrets": {"smtp": "synthetic-literal-secret"}}
+
+
+def test_versioned_key_next_to_a_stored_key_command_stays_manual(sandbox):
+    root = project(sandbox / "repos")
+    config = json.loads((root / "n8n-agent.json").read_text())
+    config["profiles"]["prod"]["api_key"] = "synthetic-versioned-key"
+    write_json(root / "n8n-agent.json", config)
+    path = write_store({"version": 1, "projects": {"legado-id": {"profiles": {"prod": {"host": "https://n8n.example.test", "api_key_command": ["/usr/bin/false"]}}}}, "instances": {}})
+    before, config_before = path.read_bytes(), (root / "n8n-agent.json").read_bytes()
+    found = checks(run("--root", root, "--apply", "--include-personal-store"))["segredos_config_versionado"]
+    assert found["status"] == "manual" and any("comando" in item for item in found["details"])
+    assert path.read_bytes() == before and (root / "n8n-agent.json").read_bytes() == config_before
+
+
+@pytest.mark.parametrize("single_run", [False, True])
+def test_project_backups_never_keep_secret_values_and_keep_the_original(sandbox, single_run):
+    root = project(sandbox / "repos", "semid")
+    secret = "synthetic-backup-key-0123456789"
+    config = json.loads((root / "n8n-agent.json").read_text())
+    del config["id"]
+    config["profiles"]["prod"]["api_key"] = secret
+    write_json(root / "n8n-agent.json", config)
+    runs = [("--apply", "--include-personal-store")] if single_run else [("--apply",), ("--apply", "--include-personal-store")]
+    payloads = [run("--root", root, *flags) for flags in runs]
+    assert statuses(payloads[-1])["segredos_config_versionado"] == "ok"
+    assert files_containing(root, secret) == []
+    # Nascem redigidos: a limpeza de backups antigos (backups_redacao) não tem o que fazer.
+    assert not any(item.startswith("backups_redacao") for payload in payloads for item in payload["projects"][0]["applied"])
+    first = json.loads((Path(payloads[0]["projects"][0]["backup_dir"]) / "n8n-agent.json").read_text())
+    expected = json.loads(json.dumps(config))
+    del expected["profiles"]["prod"]["api_key"]
+    assert first == expected  # o original (sem id), só sem os campos de segredo: copiá-lo de volta não traz marcador
+
+
+def test_store_backups_are_redacted_and_old_plaintext_store_backups_are_cleaned(sandbox):
+    root = project(sandbox / "repos")
+    path = write_store({"version": 1, "projects": {}, "instances": {"x": {"host": "https://x.example.test", "api_key": "synthetic-store-key"}}})
+    old = path.parent / "backups" / "20260101T000000Z" / "credentials.json"
+    write_json(old, {"version": 1, "projects": {}, "instances": {"x": {"host": "https://x.example.test", "api_key": "synthetic-old-key"}}})
+    found = {item["id"]: item for item in run("--root", root, "--include-personal-store")["global"]["checks"]}["store_pessoal"]
+    assert found["status"] == "migrate" and any("backup" in item for item in found["details"])
+    assert global_statuses(run("--root", root, "--apply", "--include-personal-store"))["store_pessoal"] == "ok"
+    assert files_containing(path.parent / "backups", "synthetic-") == [] and not old.exists()
+    write_store({"version": 1, "projects": {}, "instances": {"x": {"host": "https://X.example.test/settings/api", "api_key": "synthetic-store-key"}}})
+    payload = run("--root", root, "--apply", "--include-personal-store")
+    assert global_statuses(payload)["store_pessoal"] == "ok"
+    assert files_containing(path.parent / "backups", "synthetic-") == []
+    backup = json.loads(Path(payload["global"]["store_backup"]).read_text())
+    assert backup["instances"]["x"]["host"] == "https://X.example.test/settings/api" and backup["instances"]["x"]["api_key"] != "synthetic-store-key"
+    assert json.loads(path.read_text())["instances"]["x"]["api_key"] == "synthetic-store-key"
+
+
+def test_scan_skips_internal_folders_and_migration_backups(sandbox):
+    root = project(sandbox / "repos", "semid")
+    config = json.loads((root / "n8n-agent.json").read_text())
+    del config["id"]
+    config["profiles"]["prod"]["api_key"] = "synthetic-scan-key"
+    write_json(root / "n8n-agent.json", config)
+    run("--root", root, "--apply")
+    backups = root / ".n8n-agent" / "state" / "backups"
+    assert list(backups.rglob("n8n-agent.json"))
+    for payload in (run("--scan", root), run("--scan", sandbox / "repos", "--max-depth", "6")):
+        assert [Path(item["root"]) for item in payload["projects"]] == [root]
+        assert "id_duplicado" not in checks(payload)
+    before = snapshot(backups)
+    run("--scan", sandbox / "repos", "--max-depth", "6", "--apply", "--include-personal-store")
+    assert all(snapshot(backups).get(name) == value for name, value in before.items())
+    assert list(json.loads(secret_store_path().read_text())["projects"]) == [project_fingerprint(root)]
+    inner = next(path for path in backups.iterdir() if path.is_dir())
+    assert run("--root", inner)["projects"][0]["checks"][0]["status"] == "blocked"
+
+
+def test_stamp_absence_is_not_pending_for_new_projects_and_clean_clones(sandbox):
+    fresh = project(sandbox / "repos", "novo", gitignore=GITIGNORE_DEFAULTS)
+    payload = run("--root", fresh)
+    assert payload["pending"] is False and statuses(payload)["carimbo_formato"] == "ok"
+    root = project(sandbox / "repos", "auto")
+    write_json(root / ".n8n-agent" / "state" / "format.json", {"format": migrate.FORMAT, "package_version": "0.1.0", "migrated_at": "2026-12-05T00:00:00Z"})
+    assert run("--root", root)["pending"] is True
+    run("--root", root, "--apply")
+    state = root / ".n8n-agent" / "state"
+    assert json.loads((state / ".format.json").read_text())["format"] == migrate.FORMAT and not (state / "format.json").exists()
+    clone = sandbox / "clone"
+    shutil.copytree(root, clone, ignore=lambda directory, names: ["state"] if Path(directory).name == ".n8n-agent" else [])
+    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'tools'}:{ROOT}"}
+    ci = subprocess.run([sys.executable, "-m", "n8n_agent.cli", "project", "migrate", "--root", str(clone), "--format", "text"],
+                        capture_output=True, text=True, env=env, timeout=60)
+    assert ci.returncode == 0, ci.stdout + ci.stderr
+
+
+def test_profile_named_format_keeps_its_legacy_state(sandbox):
+    root = project(sandbox / "repos", profile="format")
+    legacy = {"version": 1, "profile": "format", "workflows": {"wf1": {"id": "wf1", "file": "n8n-workflows/a.json", "remote_hash": "h"}}}
+    write_json(root / ".n8n-agent" / "state" / "format.json", legacy)
+    assert statuses(run("--root", root))["estado_sync_nome_legado"] == "migrate"
+    run("--root", root, "--apply")
+    assert set(load_state(root, "format")["workflows"]) == {"wf1"} and state_path(root, "format").name != "format.json"
+    assert json.loads((root / ".n8n-agent" / "state" / ".format.json").read_text())["format"] == migrate.FORMAT
+
+
+def test_store_key_bound_to_another_host_is_manual(sandbox):
+    root = project(sandbox / "repos", host="https://n8n.cliente.example.test")
+    path = write_store({"version": 1, "projects": {"legado-id": {"profiles": {"prod": {"host": "https://n8n.outro.example.test", "api_key": "synthetic-bound-key"}}}}, "instances": {}})
+    assert resolve_project_credentials(root, profile="prod")["blocked_reason"] == "host_binding"
+    before = path.read_bytes()
+    payload = run("--root", root, "--apply", "--include-personal-store")
+    found = checks(payload)["store_pessoal_projeto"]
+    assert found["status"] == "manual" and payload["pending"] is True
+    detail = next(item for item in found["details"] if item.startswith("profile prod"))
+    assert "https://n8n.outro.example.test" in detail and "https://n8n.cliente.example.test" in detail
+    assert path.read_bytes() == before and "synthetic-" not in json.dumps(payload)
+
+
+def test_command_key_without_host_is_bound_and_the_host_is_shown(sandbox):
+    root = project(sandbox / "repos")
+    marker = sandbox / "executado"
+    path = write_store({"version": 1, "projects": {"legado-id": {"profiles": {"prod": {"api_key_command": ["/usr/bin/touch", str(marker)]}}}}, "instances": {}})
+    found = checks(run("--root", root, "--include-personal-store"))["store_pessoal_projeto"]
+    assert found["status"] == "migrate" and any("https://n8n.example.test" in item for item in found["details"])
+    run("--root", root, "--apply", "--include-personal-store")
+    assert json.loads(path.read_text())["projects"]["legado-id"]["profiles"]["prod"] == {"api_key_command": ["/usr/bin/touch", str(marker)], "host": "https://n8n.example.test"}
+    assert not marker.exists()
+
+
+def test_hints_are_runnable_commands(sandbox):
+    root = project(sandbox / "repos", host=None)
+    config = json.loads((root / "n8n-agent.json").read_text())
+    config["profiles"]["prod"]["api_key"] = "synthetic-hint-key"
+    config["profiles"]["dev"] = {"credentialRef": "ausente"}
+    write_json(root / "n8n-agent.json", config)
+    write_json(root / "n8n-agent.local.json", {"profiles": {"hml": {"api_key": "synthetic-local-key"}}})
+    write_store({"version": 1, "projects": {"legado-id": {"profiles": {"stage": {"api_key": "synthetic-stage-key"}}}},
+                 "instances": {"orfa": {"api_key": "synthetic-orphan-key"}}})
+    commands = hint_commands(run("--root", root, "--include-personal-store"))
+    assert len(commands) >= 5
+    for command in commands:
+        argv = shlex.split(command)
+        if argv[2] == "register":
+            registration_cli.build_parser().parse_args(argv[3:])
+            continue
+        if "--no-link" in argv:  # atualiza só a instância global (opção da trilha de conexão)
+            assert argv[3:6] == ["set", "--instance", argv[5]] and "--profile" not in argv and "--root" not in argv
+            argv.remove("--no-link")
+        args = credentials_cli.build_parser().parse_args(argv[3:])
+        assert args.command == "set"
+
+
+def test_unexpected_config_shapes_and_unwritable_state_become_blocked(sandbox, monkeypatch):
+    base = sandbox / "ws"
+    roots = {name: project(base, name) for name in ("a", "b", "c", "d")}
+    (roots["b"] / "n8n-agent.json").write_text("[]", encoding="utf-8")
+    (roots["c"] / "n8n-agent.local.json").write_text("null", encoding="utf-8")
+    payload = run("--scan", base)
+    by_root = {Path(item["root"]).name: item for item in payload["projects"]}
+    assert by_root["b"]["status"] == by_root["c"]["status"] == "blocked"
+    mcp = importlib.import_module("mcp_server")
+    monkeypatch.setattr(mcp, "PROJECT_ROOT", roots["c"])
+    reply = mcp._handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "project_migrate_check", "arguments": {"format": "json"}}})["result"]
+    assert reply["isError"] is False and json.loads(reply["content"][0]["text"])["projects"][0]["status"] == "blocked"
+    if os.name == "nt" or os.geteuid() == 0:
+        return
+    (roots["a"] / ".n8n-agent").chmod(0o500)
+    try:
+        applied = run("--scan", base, "--apply")
+    finally:
+        (roots["a"] / ".n8n-agent").chmod(0o700)
+    by_root = {Path(item["root"]).name: item for item in applied["projects"]}
+    assert by_root["a"]["status"] == "blocked" and by_root["d"]["applied"]
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git ausente")
+def test_hidden_local_config_must_be_ignored_before_claiming_it(sandbox):
+    root = project(sandbox / "repos", gitignore=".n8n-agent/state/\n.n8n-agent/tmp/\n.n8n-agent/mode.json\nn8n-agent.local.json\n.env\n")
+    git(root, "init", "-q")
+    write_json(root / ".n8n-agent.local.json", {"profiles": {"prod": {"api_key": "synthetic-hidden-key"}}})
+    found = checks(run("--root", root))
+    assert found["gitignore"]["status"] == "migrate" and ".n8n-agent.local.json" in found["gitignore"]["details"]
+    assert not any("(ignorado pelo Git)" in item for item in found["segredos_config_versionado"].get("details", []))
+    run("--root", root, "--apply")
+    assert subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", ".n8n-agent.local.json"]).returncode == 0
+    assert any("(ignorado pelo Git)" in item for item in checks(run("--root", root))["segredos_config_versionado"]["details"])
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git ausente")
+def test_local_state_marker_is_not_a_repository_rule(sandbox):
+    root = project(sandbox / "repos", gitignore="__pycache__/\n")
+    git(root, "init", "-q")
+    with root_lock(root):  # cria .n8n-agent/state/.gitignore ('*'), nunca versionado
+        pass
+    assert ".n8n-agent/state/" in checks(run("--root", root))["gitignore"]["details"]
+    run("--root", root, "--apply")
+    assert ".n8n-agent/state/" in (root / ".gitignore").read_text().splitlines()
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git ausente")
+def test_gitignore_helper_for_the_doctor_understands_monorepo_rules(sandbox):
+    from common.gitignore_check import ignore_status, not_ignored  # módulo novo: o resto do arquivo ainda roda na base para reproduções
+    top = sandbox / "mono"
+    root = project(top / "apps", "n8n", gitignore=None)
+    git(top, "init", "-q")
+    names = ("n8n-agent.local.json", ".n8n-agent.local.json")
+    (top / ".gitignore").write_text("**/n8n-agent.local.json\n**/.n8n-agent.local.json\n", encoding="utf-8")
+    assert not_ignored(root, names) == [] and statuses(run("--root", root))["gitignore"] == "migrate"  # o resto ainda falta
+    (top / ".gitignore").write_text("**/n8n-agent.local.json\n", encoding="utf-8")
+    assert not_ignored(root, names) == [".n8n-agent.local.json"]
+    (root / ".gitignore").write_text("!n8n-agent.local.json\n", encoding="utf-8")  # negação no próprio .gitignore da raiz: acrescentar depois resolve
+    assert ignore_status(root, names[:1]) == {"n8n-agent.local.json": "missing"}
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git ausente")
+def test_deeper_negation_is_manual_and_apply_converges(sandbox):
+    root = project(sandbox / "repos", gitignore=GITIGNORE_DEFAULTS)
+    git(root, "init", "-q")
+    (root / ".n8n-agent" / ".gitignore").write_text("!tmp/\n", encoding="utf-8")
+    found = checks(run("--root", root))["gitignore"]
+    assert found["status"] == "manual" and any(item.startswith(".n8n-agent/tmp/") for item in found["details"])
+    before = (root / ".gitignore").read_bytes()
+    for _ in range(2):
+        assert not any(item.startswith("gitignore:") for item in run("--root", root, "--apply")["projects"][0]["applied"])
+    assert (root / ".gitignore").read_bytes() == before
+
+
+def test_legacy_dotenv_credentials_are_detected_and_imported_bound(sandbox):
+    root = project(sandbox / "repos", "dotenv", host=None, gitignore=GITIGNORE_DEFAULTS)
+    (root / ".env").write_text("N8N_HOST=https://n8n.dotenv.example.test\nN8N_API_KEY='synthetic-dotenv-key'\n", encoding="utf-8")
+    check = run("--root", root)
+    found = checks(check)["credenciais_legadas"]
+    assert found["status"] == "manual" and check["pending"] is True
+    assert any("https://n8n.dotenv.example.test" in item for item in found["details"]) and "synthetic-" not in json.dumps(check)
+    run("--root", root, "--apply")
+    assert not secret_store_path().exists()
+    payload = run("--root", root, "--apply", "--include-personal-store")
+    assert statuses(payload)["credenciais_legadas"] == "ok" and "synthetic-" not in json.dumps(payload)
+    record = json.loads(secret_store_path().read_text())["projects"]["dotenv-id"]["profiles"]["prod"]
+    assert record == {"host": "https://n8n.dotenv.example.test", "api_key": "synthetic-dotenv-key"}
+    assert resolve_project_credentials(root, profile="prod")["api_key"] == "synthetic-dotenv-key"
+    nac = project(sandbox / "repos", "nac", host=None, gitignore=GITIGNORE_DEFAULTS)
+    write_json(sandbox / "home" / ".config" / "n8nac-nodejs" / "credentials.json", {"hosts": {"https://n8n.nac.example.test": "synthetic-n8nac-key"}})
+    nac_check = run("--root", nac)
+    nac_found = checks(nac_check)["credenciais_legadas"]
+    assert nac_found["status"] == "manual" and any("https://n8n.nac.example.test" in item for item in nac_found["details"])
+    assert "synthetic-" not in json.dumps(nac_check)
+
+
+def test_blank_id_gets_the_fingerprint_and_apply_converges(sandbox):
+    root = project(sandbox / "repos")
+    config = json.loads((root / "n8n-agent.json").read_text())
+    config["id"] = ""
+    write_json(root / "n8n-agent.json", config)
+    run("--root", root, "--apply")
+    assert json.loads((root / "n8n-agent.json").read_text())["id"] == project_fingerprint(root)
+    before = snapshot(root)
+    again = run("--root", root, "--apply")
+    assert again["projects"][0]["applied"] == [] and snapshot(root) == before
+
+
+def test_packaged_skill_hash_is_registered_for_future_upgrades():
+    digest = hashlib.sha256(asset_root().joinpath("skills/n8n-agent/SKILL.md").read_bytes()).hexdigest()
+    assert digest in migrate.KNOWN_SKILL_SHA256, "Acrescente o sha256 da SKILL.md empacotada a KNOWN_SKILL_SHA256 (project migrate atualiza skills de versões anteriores)."
+
+
+def test_registrations_written_by_previous_versions_are_updated_and_edits_are_kept(sandbox, monkeypatch):
+    root = legacy_project(sandbox / "repos")
+    write_json(root / ".mcp.json", {"mcpServers": {**LEGACY_MCP["mcpServers"], "outro": {"command": "x", "env": {"GITHUB_TOKEN": "synthetic-other-token"}}}})
+    old_skill = "---\nname: n8n-agent\ndescription: skill de versão anterior\n---\n# antiga\n"
+    skill = root / ".claude" / "skills" / "n8n-agent" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(old_skill, encoding="utf-8")
+    known = getattr(migrate, "KNOWN_SKILL_SHA256", frozenset())
+    monkeypatch.setattr(migrate, "KNOWN_SKILL_SHA256", known | {hashlib.sha256(old_skill.encode()).hexdigest()}, raising=False)
+    found = checks(run("--root", root))["registro_clientes"]
+    assert found["status"] == "migrate", found
+    payload = run("--root", root, "--apply")
+    assert statuses(payload)["registro_clientes"] == "ok"
+    servers = json.loads((root / ".mcp.json").read_text())["mcpServers"]
+    assert servers["n8n-agent"] == NEW_MCP and servers["outro"]["env"]["GITHUB_TOKEN"] == "synthetic-other-token"
+    assert skill.read_text(encoding="utf-8") == asset_root().joinpath("skills/n8n-agent/SKILL.md").read_text(encoding="utf-8")
+    backup = Path(payload["projects"][0]["backup_dir"])
+    assert json.loads((backup / ".mcp.json").read_text())["mcpServers"]["n8n-agent"] == LEGACY_MCP["mcpServers"]["n8n-agent"]
+    assert (backup / ".claude" / "skills" / "n8n-agent" / "SKILL.md").read_text(encoding="utf-8") == old_skill
+    assert files_containing(backup, "synthetic-") == []
+    skill.write_text(old_skill + "\nminha edição\n", encoding="utf-8")
+    edited = checks(run("--root", root, "--apply"))["registro_clientes"]
+    assert edited["status"] == "manual" and f"project register --root {root} --client claude" in edited["hint"] and "--replace --apply" in edited["hint"]
+    assert skill.read_text(encoding="utf-8").endswith("minha edição\n")
+
+
+def test_codex_toml_registration_is_updated_with_a_redacted_backup(sandbox):
+    root = project(sandbox / "repos")
+    config = root / ".codex" / "config.toml"
+    config.parent.mkdir()
+    config.write_text('model = "x"\n\n[mcp_servers.n8n-agent]\ncommand = "n8n-agent"\nargs = ["mcp"]\n\n[mcp_servers.n8n-agent.env]\nN8N_AGENT_ROOT = "."\n\n'
+                      '[mcp_servers.outro]\ncommand = "x"\n\n[mcp_servers.outro.env]\nAPI_TOKEN = "synthetic-toml-token"\n', encoding="utf-8")
+    assert checks(run("--root", root))["registro_clientes"]["status"] == "migrate"
+    payload = run("--root", root, "--apply")
+    servers = tomllib.loads(config.read_text())["mcp_servers"]
+    assert servers["n8n-agent"] == NEW_MCP and servers["outro"]["env"]["API_TOKEN"] == "synthetic-toml-token"
+    backup = tomllib.loads((Path(payload["projects"][0]["backup_dir"]) / ".codex" / "config.toml").read_text())
+    assert backup["mcp_servers"]["n8n-agent"] == migrate.LEGACY_MCP_ENTRY and backup["mcp_servers"]["outro"]["env"]["API_TOKEN"] == migrate.REDACTED
+
+
+def test_alternative_config_name_registration_is_explained(sandbox):
+    root = project(sandbox / "repos")
+    (root / "n8n-agent.json").rename(root / ".n8n-agent.json")
+    write_json(root / ".mcp.json", LEGACY_MCP)
+    found = checks(run("--root", root))["registro_clientes"]
+    assert found["status"] == "manual" and any("n8n-agent.json" in item and "ilegível" not in item for item in found["details"])
+
+
+def test_registration_without_project_id_is_completed_in_the_same_apply(sandbox):
+    root = project(sandbox / "repos")
+    config = json.loads((root / "n8n-agent.json").read_text())
+    del config["id"]
+    write_json(root / "n8n-agent.json", config)
+    write_json(root / ".mcp.json", LEGACY_MCP)
+    found = checks(run("--root", root))["registro_clientes"]
+    assert found["status"] == "migrate" and not any("ilegível" in item for item in found["details"])
+    payload = run("--root", root, "--apply")
+    assert statuses(payload)["id_projeto"] == statuses(payload)["registro_clientes"] == "ok"
+    assert json.loads((root / ".mcp.json").read_text())["mcpServers"]["n8n-agent"]["args"] == ["mcp", "--project-id", project_fingerprint(root)]
+
+
+def test_cache_stamps_from_newer_versions_are_kept_and_caches_never_make_the_run_pending(sandbox):
+    root = project(sandbox / "repos", gitignore=GITIGNORE_DEFAULTS)
+    cache = sandbox / "cache" / "n8n-agent"
+    write_json(cache / "capabilities" / "abc.json", {"identity": "abc", "stored_at": 0, "report": {}})
+    newer = {"format": migrate.CACHE_FORMAT + 1, "nodes_schema_format": 99}
+    write_json(cache / "format.json", newer)
+    payload = run("--root", root, "--apply")
+    assert global_statuses(payload)["caches"] == "ok" and (cache / "capabilities" / "abc.json").exists()
+    assert json.loads((cache / "format.json").read_text()) == newer
+    (cache / "format.json").unlink()
+    check = run("--root", root)
+    assert global_statuses(check)["caches"] == "ok" and check["pending"] is False
+
+
+def test_old_unredacted_project_backups_are_redacted(sandbox):
+    root = project(sandbox / "repos", gitignore=GITIGNORE_DEFAULTS)
+    old = root / ".n8n-agent" / "state" / "backups" / "20260101T000000Z" / "n8n-agent.json"
+    write_json(old, {"version": 1, "id": "legado-id", "profiles": {"prod": {"host": "https://n8n.example.test", "api_key": "synthetic-old-backup-key"}}})
+    assert statuses(run("--root", root))["backups_redacao"] == "migrate"
+    run("--root", root, "--apply")
+    assert files_containing(root, "synthetic-") == []
+    assert json.loads(old.read_text()) == {"version": 1, "id": "legado-id", "profiles": {"prod": {"host": "https://n8n.example.test"}}}
