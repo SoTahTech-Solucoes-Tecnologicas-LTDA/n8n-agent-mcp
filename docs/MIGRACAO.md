@@ -98,7 +98,7 @@ Para desfazer:
 - Config de cliente: restaure só a entrada `n8n-agent` a partir do backup; as demais entradas não foram alteradas.
 - Store pessoal: compare o backup redigido com o store atual e refaça os hosts com `n8n-agent project credentials set`. Nunca copie o backup sobre o store: os valores redigidos substituiriam as chaves.
 
-Se uma chave esteve no config versionado, ela continua no histórico do Git mesmo depois da migração. Gere uma nova chave no n8n e salve-a com `n8n-agent project credentials --root R set --profile P --host URL --api-key-stdin` (ou `--api-key-command`). Depois de girar a chave, use `n8n-agent cloud sync rebind` antes do próximo sync em árvore, para reassociar o estado à nova conexão em vez de criar uma árvore paralela.
+Se uma chave esteve no config versionado, ela continua no histórico do Git mesmo depois da migração. Gere uma nova chave no n8n e salve-a com `n8n-agent project credentials --root R set --profile P --host URL --api-key-stdin` (ou `--api-key-command`). Depois de girar a chave, no layout em árvore (`sync.layout=remote_tree`) use `n8n-agent cloud sync rebind` antes do próximo sync, para reassociar o estado à nova conexão em vez de criar uma árvore paralela. Nos layouts legados (flat, by_tag, by_profile), use `n8n-agent cloud sync rebaseline --profile P --adopt-other-identity` (plano) e depois com `--write`, antes de qualquer pull.
 
 ## Ferramenta MCP
 

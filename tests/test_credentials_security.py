@@ -926,3 +926,24 @@ def test_protect_secrets_project_scope_keeps_personal_paths_out_of_the_shared_se
     assert personal not in shared.read_text() and personal in local.read_text()
     assert any("settings.local.json" in warning for warning in plan["warnings"])
     assert claude_protection(sandbox, home=home)["protected"] is True
+
+
+def test_doctor_gitignore_check_follows_git_rules_in_a_monorepo(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from n8n_project.doctor import diagnose
+    if not shutil.which("git"):
+        pytest.skip("git ausente")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    mono = tmp_path / "mono"
+    root = mono / "apps" / "n8n"
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(mono)], check=True)
+    (mono / ".gitignore").write_text("*.local.json\n.n8n-agent.local.json\n")  # regra só na raiz do monorepo
+    (root / "n8n-agent.json").write_text('{"version": 1, "name": "app", "profiles": {"default": {}}}')
+    codes = {item["check"] for item in diagnose(root)["secret_exposure"]["findings"]}
+    assert "gitignore_local_config" not in codes
+    (mono / ".gitignore").write_text("node_modules/\n")
+    codes = {item["check"] for item in diagnose(root)["secret_exposure"]["findings"]}
+    assert "gitignore_local_config" in codes

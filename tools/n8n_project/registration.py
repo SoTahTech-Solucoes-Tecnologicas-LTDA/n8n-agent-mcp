@@ -15,7 +15,7 @@ import yaml
 
 from common.cli import add_common_output_args, emit_result
 from common.file_lock import FileLockError, root_lock
-from common.project_config import secret_store_path
+from common.project_config import find_project_config, secret_store_path
 from common.runtime import resolve_root
 
 CLIENTS = ("codex", "claude", "gemini", "copilot")
@@ -176,7 +176,10 @@ def plan_registration(client: str, scope: str, root: str | Path, *, home: str | 
     if strict_sandbox and not protect_secrets:
         raise ValueError("--strict-sandbox só vale junto com --protect-secrets.")
     root = Path(root).expanduser().resolve()
-    config = json.loads((root / "n8n-agent.json").read_text(encoding="utf-8"))
+    config_file = find_project_config(root)
+    if config_file is None:
+        raise ValueError("Projeto sem n8n-agent.json (ou n8n-agent.config.json/.n8n-agent.json); rode n8n-agent project init.")
+    config = json.loads(config_file.read_text(encoding="utf-8"))
     project_id = config.get("id")
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("Projeto precisa de id textual para isolar o registro MCP.")

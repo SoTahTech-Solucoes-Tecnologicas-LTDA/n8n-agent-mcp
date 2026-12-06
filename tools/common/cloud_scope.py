@@ -23,7 +23,13 @@ DEFAULT_CLOUD_SCOPE: dict[str, Any] = {
 
 
 def cloud_scope_path(root: Path) -> Path:
-    return (root.resolve() / CLOUD_SCOPE_RELATIVE).resolve()
+    # Sem resolver links: um cloud-scope.json que aponte para fora do projeto é recusado na leitura/escrita.
+    return root.resolve() / CLOUD_SCOPE_RELATIVE
+
+
+def _confined_scope_path(root: Path) -> Path:
+    from common.fs import confined_path
+    return confined_path(root, CLOUD_SCOPE_RELATIVE, label=CLOUD_SCOPE_RELATIVE.as_posix())
 
 
 def _dedupe_text(values: Any) -> list[str]:
@@ -42,8 +48,8 @@ def _dedupe_text(values: Any) -> list[str]:
 
 def normalize_cloud_scope(value: dict[str, Any] | None) -> dict[str, Any]:
     data = dict(DEFAULT_CLOUD_SCOPE)
-    if isinstance(value, dict):
-        data.update(value)
+    if isinstance(value, dict):  # só chaves conhecidas: o arquivo nunca ecoa conteúdo alheio
+        data.update({key: item for key, item in value.items() if key in DEFAULT_CLOUD_SCOPE or key in ("name_regex", "workflow_ids")})
     mode = str(data.get("mode") or "manifest").strip()
     if mode not in SCOPE_MODES:
         mode = "manifest"
@@ -85,10 +91,11 @@ def load_cloud_scope(root: Path, config: dict[str, Any] | None = None) -> dict[s
             continue
         if isinstance(raw, dict) and isinstance(raw.get("cloudScope"), dict):
             source = label
+    from common.fs import read_confined_text
     path = cloud_scope_path(root)
-    file_exists = path.exists()
+    file_exists = path.exists() or path.is_symlink()
     if file_exists:
-        file_scope = json.loads(path.read_text(encoding="utf-8"))
+        file_scope = json.loads(read_confined_text(root, _confined_scope_path(root)))
         scope = _merge_scope(scope, file_scope if isinstance(file_scope, dict) else {})
         source = CLOUD_SCOPE_RELATIVE.as_posix()
     return {
@@ -102,8 +109,8 @@ def load_cloud_scope(root: Path, config: dict[str, Any] | None = None) -> dict[s
 
 
 def write_cloud_scope(root: Path, scope: dict[str, Any]) -> Path:
-    # Atômico; quem lê-modifica-grava o escopo segura file_lock.root_lock.
-    path = cloud_scope_path(root)
+    # Atômico; quem lê-modifica-grava o escopo segura file_lock.root_lock. Nunca grava por link para fora do projeto.
+    path = _confined_scope_path(root)
     atomic_write_text(path, json.dumps(normalize_cloud_scope(scope), ensure_ascii=False, indent=2) + "\n")
     return path
 

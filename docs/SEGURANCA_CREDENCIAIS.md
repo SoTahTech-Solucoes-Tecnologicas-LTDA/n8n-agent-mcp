@@ -74,7 +74,7 @@ Contrato da execução:
 - A chave obtida fica só na memória do processo que abriu a conexão. Nunca é gravada em disco.
 - Salvar uma chave em texto remove o comando do registro, e salvar um comando remove a chave em texto.
 
-`project setup` não tem opção de comando e não cria a referência: crie-a antes com `project credentials set --api-key-command` (profile) ou `--instance NOME --api-key-command` (instância). O setup conectado usa a referência já salva para abrir a conexão e não grava a chave obtida.
+`project setup` não tem opção de comando e não cria a referência: crie-a antes com `project credentials set --api-key-command` (profile) ou `--instance NOME --api-key-command` (instância). O setup conectado usa a referência já salva para abrir a conexão e não grava a chave obtida; o doctor do fim do setup reaproveita essa conexão, então o gerenciador pede uma única aprovação. A referência só é executada para o host do próprio registro: um `--host` diferente é recusado sem executar o comando, e um registro por comando sem host pede `project credentials set --host URL` junto com o comando.
 
 Backups do store pessoal (por exemplo, os que `project migrate --include-personal-store` cria em `~/.config/n8n-agent/backups/`) guardam o store como estava. Depois de trocar chaves em texto por referência por comando, confira que a conexão funciona e apague os backups antigos. O `doctor` aponta backups com chave em texto (`store_backup_plaintext_key`).
 
@@ -87,6 +87,9 @@ Backups do store pessoal (por exemplo, os que `project migrate --include-persona
 3. Valor da linha de comando nunca é combinado com valor salvo.
 4. Com referência por comando, o store não contém a chave. O comando roda sem shell e sua saída nunca é ecoada.
 5. `--protect-secrets` grava as regras do Claude Code com merge idempotente, cobre o caminho do store e o destino real quando ele é link simbólico, e preserva o resto da configuração.
+6. O MCP do n8n-agent, que roda fora do sandbox do cliente, não serve de atalho para ler segredos: as ferramentas locais (`n8n_local_*`, `n8n_examples_*`, `paths`) e os argumentos de arquivo dos comandos `cloud` só leem e gravam dentro do projeto, links simbólicos são resolvidos antes da verificação e a área de segredos (store pessoal, `*.local.json`, `.env`, `.n8n-agent/state`) é recusada mesmo dentro do projeto. `prompts.master`, `.n8n-agent/mode.json` e `.n8n-agent/cloud-scope.json` seguem a mesma regra, e um argumento posicional iniciado por `-` nunca vira opção da CLI.
+7. A ferramenta MCP `project_setup` não escolhe o host para onde a chave vai: `host` só confirma o host já salvo. Host novo, rotação de chave e descarte de criação incerta são feitos pela CLI.
+8. `project migrate` nunca executa comandos de segredo nem leva para o store comandos ou URLs vindos do config versionado (eles são removidos do arquivo), e seus backups não guardam valores de segredos.
 
 ### O que ela não garante
 

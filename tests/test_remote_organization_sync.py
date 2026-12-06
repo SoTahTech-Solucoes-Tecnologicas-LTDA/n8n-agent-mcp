@@ -489,6 +489,8 @@ def test_create_accepts_remote_project_folder_and_confirms_get(project, server, 
     posted = next(c for c in server.calls if c[0] == "POST")
     assert posted[2]["json"]["projectId"] == "p2" and posted[2]["json"]["parentFolderId"] == "f3"
     assert server.workflows[result["id"]]["parentFolder"]["id"] == "f3"
+    from common.sync_state import load_state
+    assert load_state(project, "dev")["workflows"][result["id"]].get("host")  # host gravado como no pull/push
 
 
 def test_legacy_list_uses_profile_remote_project_filter(project, server, monkeypatch):

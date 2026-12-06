@@ -265,21 +265,26 @@ def test_configured_directories_outside_the_root_are_refused(sandbox, server):
     assert not (sandbox.outside / "lib").exists()
 
 
+INJECTION = "seria lido como opção"
+
+
 def test_option_injection_through_positionals_cannot_write_outside_the_root(sandbox, server):
+    # O MCP recusa antes da CLI qualquer posicional iniciado por '-': --output/--out/--root nunca são injetados.
     report = sandbox.outside / "report.toon"
-    assert refused(call(server, "n8n_local_validate", workflow=f"--output={report}", all=True), OUTSIDE)
+    assert refused(call(server, "n8n_local_validate", workflow=f"--output={report}", all=True), INJECTION)
     assert not report.exists()
     library = sandbox.outside / "lib-injected"
-    assert refused(call(server, "n8n_examples_ingest", workflows=[f"--out={library}", "n8n-workflows/a.json"]), OUTSIDE)
+    assert refused(call(server, "n8n_examples_ingest", workflows=[f"--out={library}", "n8n-workflows/a.json"]), INJECTION)
     assert not library.exists()
     local = sandbox.root / "n8n-agent.local.json"
     before = local.read_text()
-    assert refused(call(server, "n8n_local_validate", workflow="--output=n8n-agent.local.json", all=True), SECRETS_AREA)
+    assert refused(call(server, "n8n_local_validate", workflow="--output=n8n-agent.local.json", all=True), INJECTION)
     assert local.read_text() == before
-    # --root injetado não abre a área de segredos: a recusa independe do root.
     store_dir = str(sandbox.store.parent)
-    assert refused(call(server, "n8n_examples_ingest", workflows=[f"--root={store_dir}", "credentials.json"]), SECRETS_AREA)
-    assert refused(call(server, "n8n_local_validate", workflow=f"--root={store_dir}", all=True), SECRETS_AREA)
+    assert refused(call(server, "n8n_examples_ingest", workflows=[f"--root={store_dir}", "credentials.json"]), INJECTION)
+    assert refused(call(server, "n8n_local_validate", workflow=f"--root={store_dir}", all=True), INJECTION)
+    # A camada da CLI continua recusando a área de segredos mesmo com um --root explícito.
+    assert refused(call(server, "n8n_examples_ingest", workflows=[str(sandbox.store)]), SECRETS_AREA)
 
 
 def test_results_reader_stays_in_tools_results(sandbox, server):
@@ -321,3 +326,69 @@ def test_paths_tools_read_only_inside_the_root(sandbox, monkeypatch, capsys):
         assert code and OUTSIDE in text and "wf.json" not in text, module.__name__
     code, text = cli(capsys, monkeypatch, find_paths, "--output", str(sandbox.outside / "found.toon"))
     assert code and OUTSIDE in text and not (sandbox.outside / "found.toon").exists()
+
+
+def test_prompt_master_from_repository_config_cannot_read_the_store(sandbox, server):
+    config = sandbox.root / "n8n-agent.json"
+    data = json.loads(config.read_text())
+    for target in (str(sandbox.store), "n8n-agent.local.json"):
+        data["prompts"] = {"master": target}
+        config.write_text(json.dumps(data))
+        failed, text = call(server, "project_instructions_read", mode="full")
+        assert failed and SECRET not in text, target
+
+
+def test_mode_file_linked_to_the_store_is_never_read_nor_overwritten(sandbox, server):
+    from common.project_mode import read_mode
+    mode = sandbox.root / ".n8n-agent" / "mode.json"
+    mode.parent.mkdir(exist_ok=True)
+    mode.symlink_to(sandbox.store)
+    before = sandbox.store.read_bytes()
+    assert read_mode(sandbox.root)["localOnly"] is True  # fail-safe: bloqueia a nuvem
+    failed, text = call(server, "project_mode_read")
+    assert SECRET not in text
+    failed, text = call(server, "project_mode_set", mode="local-only", scope="project")
+    assert failed and SECRET not in text
+    assert sandbox.store.read_bytes() == before
+
+
+def test_cloud_scope_file_linked_to_the_store_is_never_read_nor_overwritten(sandbox, server):
+    from common.cloud_scope import normalize_cloud_scope
+    scope = sandbox.root / ".n8n-agent" / "cloud-scope.json"
+    scope.parent.mkdir(exist_ok=True)
+    if scope.exists():
+        scope.unlink()
+    scope.symlink_to(sandbox.store)
+    before = sandbox.store.read_bytes()
+    failed, text = call(server, "project_scope_read")
+    assert failed and SECRET not in text
+    assert sandbox.store.read_bytes() == before
+    assert "instances" not in normalize_cloud_scope({"mode": "all", "instances": {"acme": {"api_key": SECRET}}})
+
+
+def test_cloud_file_arguments_never_reach_the_secrets_area(sandbox):
+    import argparse
+    from common.fs import ProtectedPathError
+    from common.operational_io import read_object_input
+    from common.sync_resolution import resolve_managed_local
+    from n8n_cloud import api as cloud_api, data_tables
+    from n8n_cloud._shared import resolve_project_output_path
+    from n8n_cloud.credentials import CredentialOperationError, _read_protected_file
+    root, store, local = sandbox.root, str(sandbox.store), "n8n-agent.local.json"
+    with pytest.raises(ProtectedPathError):
+        resolve_managed_local(root, "w1", profile=None, connection_identity="x", against=store)
+    for value, external in ((local, False), (store, True), (".n8n-agent/state/x.json", False)):
+        with pytest.raises(ProtectedPathError):
+            resolve_project_output_path(root, value, allow_external=external)
+    for value in (local, store):
+        args = argparse.Namespace(body_json=None, body_file=value)
+        with pytest.raises((ProtectedPathError, SystemExit)) as exc:
+            cloud_api._body(args, root=root)
+        assert SECRET not in str(exc.value)
+        with pytest.raises(ValueError) as exc:
+            data_tables._json_file(value, root)
+        assert SECRET not in str(exc.value)
+    with pytest.raises(ValueError):
+        read_object_input(argparse.Namespace(root=str(root), run_data_file=store, run_data_stdin=False, run_data_env=None), prefix="run_data")
+    with pytest.raises(CredentialOperationError):
+        _read_protected_file(store, root)

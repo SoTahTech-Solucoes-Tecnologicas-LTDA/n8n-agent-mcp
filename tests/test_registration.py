@@ -187,3 +187,14 @@ def test_copilot_preserves_bare_format_and_reports_precedence(project):
     assert data["other"]["command"] == "keep"
     assert data["n8n-agent"]["type"] == "local"
     assert "precedência" in result["warnings"][0]
+
+
+@pytest.mark.parametrize("name", [".n8n-agent.json", "n8n-agent.config.json"])
+def test_registration_and_launcher_accept_alternate_config_names(tmp_path, name):
+    from n8n_agent.mcp_launcher import resolve_registered_root
+    root = tmp_path / "alt"
+    root.mkdir()
+    (root / name).write_text(json.dumps({"id": "alt-project", "version": 1}))
+    plan = register_client("claude", "project", root, home=tmp_path / "home")
+    assert plan["entries"] and not plan["conflicts"]
+    assert resolve_registered_root(str(root), "alt-project") == root.resolve()

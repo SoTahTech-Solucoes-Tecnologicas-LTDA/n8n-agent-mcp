@@ -66,12 +66,16 @@ _SESSION_LOCAL_ONLY_REASON = ""
 
 
 def _read_initial_prompt() -> str:
-    candidates = [
-        master_prompt_path(PROJECT_ROOT),
-        KIT_ROOT / "prompts" / "PROMPT_INICIAL_N8N_AGENTE.md",
-        TOOLS_ROOT / "PROMPT_INICIAL_N8N_AGENTE.md",
-    ]
-    prompt_path = next((path for path in candidates if path.exists()), None)
+    from common.fs import ProtectedPathError, confined_path, read_confined_text
+    master = master_prompt_path(PROJECT_ROOT)
+    try:  # prompts.master vem do config do repositório (editável): só arquivo do projeto, fora da área de segredos
+        return read_confined_text(PROJECT_ROOT, confined_path(PROJECT_ROOT, master, label="prompts.master"), errors="ignore")
+    except FileNotFoundError:
+        pass
+    except ProtectedPathError as exc:
+        raise RuntimeError(str(exc)) from None
+    candidates = [master, KIT_ROOT / "prompts" / "PROMPT_INICIAL_N8N_AGENTE.md", TOOLS_ROOT / "PROMPT_INICIAL_N8N_AGENTE.md"]
+    prompt_path = next((path for path in candidates[1:] if path.exists()), None)
     if prompt_path is not None:
         return prompt_path.read_text(encoding="utf-8", errors="ignore")
     try:
@@ -170,6 +174,14 @@ def _flag(command: list[str], flag: str, enabled: bool | None) -> None:
         command.append(flag)
 
 
+def _positional(value: Any, name: str) -> str:
+    """Valor posicional vindo do agente nunca vira opção da CLI (ex.: '--root=...', '--output=...')."""
+    text = str(value)
+    if text.startswith("-"):
+        raise RuntimeError(f"{name} inválido: valor iniciado por '-' seria lido como opção; para arquivo use ./{text}.")
+    return text
+
+
 def _opt(command: list[str], flag: str, value: Any) -> None:
     if value is not None and value != "":
         command.extend([flag, str(value)])
@@ -210,7 +222,7 @@ def _local_list(args: Json) -> str:
 
 
 def _local_index(args: Json) -> str:
-    cmd = [str(args["workflow"])]
+    cmd = [_positional(args["workflow"], "workflow")]
     _flag(cmd, "--no-routing", args.get("no_routing"))
     _flag(cmd, "--no-sticky", args.get("no_sticky"))
     _flag(cmd, "--only-ai", args.get("only_ai"))
@@ -219,7 +231,7 @@ def _local_index(args: Json) -> str:
 
 
 def _local_get_node(args: Json) -> str:
-    cmd = [str(args["workflow"])]
+    cmd = [_positional(args["workflow"], "workflow")]
     if args.get("id"):
         cmd.extend(["--id", str(args["id"])])
     else:
@@ -231,7 +243,7 @@ def _local_get_node(args: Json) -> str:
 
 
 def _local_get_connections(args: Json) -> str:
-    cmd = [str(args["workflow"])]
+    cmd = [_positional(args["workflow"], "workflow")]
     _opt(cmd, "--from", args.get("from_node"))
     _opt(cmd, "--to", args.get("to_node"))
     _opt(cmd, "--kind", args.get("kind"))
@@ -251,13 +263,13 @@ def _local_search(args: Json) -> str:
 
 
 def _local_diff(args: Json) -> str:
-    cmd = [str(args["workflow"]), "--against", str(args.get("against") or "git")]
+    cmd = [_positional(args["workflow"], "workflow"), "--against", str(args.get("against") or "git")]
     _opt(cmd, "--node", args.get("node"))
     return _run_script("n8n_local/diff.py", args, cmd)
 
 
 def _local_edit_node(args: Json) -> str:
-    cmd = [str(args["workflow"])]
+    cmd = [_positional(args["workflow"], "workflow")]
     if args.get("id"):
         cmd.extend(["--id", str(args["id"])])
     elif args.get("name"):
@@ -276,7 +288,7 @@ def _local_edit_node(args: Json) -> str:
 def _local_validate(args: Json) -> str:
     cmd: list[str] = []
     if args.get("workflow"):
-        cmd.append(str(args["workflow"]))
+        cmd.append(_positional(args["workflow"], "workflow"))
     _flag(cmd, "--all", args.get("all"))
     _opt(cmd, "--folder", args.get("folder"))
     return _run_script("n8n_local/validate.py", args, cmd)
@@ -413,7 +425,7 @@ def _cloud_tags(args: Json) -> str:
     elif action in {"apply", "clear"}:
         if not args.get("workflow_id") or str(args["workflow_id"]).startswith("-"):
             raise RuntimeError("Informe workflow_id válido.")
-        cmd.extend(["--" + action, str(args["workflow_id"])])
+        cmd.extend(["--" + action, _positional(args["workflow_id"], "workflow_id")])
         if action == "apply":
             names = args.get("names")
             if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names):
@@ -444,7 +456,7 @@ def _cloud_diff(args: Json) -> str:
     else:
         if not args.get("workflow_id"):
             raise RuntimeError("Informe workflow_id ou scope=true.")
-        cmd.append(str(args["workflow_id"]))
+        cmd.append(_positional(args["workflow_id"], "workflow_id"))
     _opt(cmd, "--against", args.get("against"))
     _opt(cmd, "--node", args.get("node"))
     return _run_script("n8n_cloud/diff.py", args, cmd)
@@ -460,7 +472,7 @@ def _cloud_pull(args: Json) -> str:
     else:
         if not args.get("workflow_id"):
             raise RuntimeError("Informe workflow_id ou scope=true.")
-        cmd.append(str(args["workflow_id"]))
+        cmd.append(_positional(args["workflow_id"], "workflow_id"))
         _opt(cmd, "--path", args.get("path"))
     if not args.get("write"):
         cmd.append("--dry-run")
@@ -477,7 +489,7 @@ def _cloud_write(args: Json, operation: str) -> str:
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     if operation in {"push", "create"}:
-        cmd.append(str(args["workflow"]))
+        cmd.append(_positional(args["workflow"], "workflow"))
         if operation == "create":
             for key in ("project_id", "parent_folder_id"):
                 if args.get(key) is not None:
@@ -488,14 +500,14 @@ def _cloud_write(args: Json, operation: str) -> str:
         _flag(cmd, "--no-validate", args.get("no_validate"))
         _flag(cmd, "--activate-after", args.get("activate_after"))
     else:
-        cmd.append(str(args["workflow_id"]))
+        cmd.append(_positional(args["workflow_id"], "workflow_id"))
         _opt(cmd, "--version-id", args.get("version_id"))
         _flag(cmd, "--unpublish", args.get("unpublish"))
     return _run_script(f"n8n_cloud/{operation}.py", args, cmd)
 
 
 def _cloud_api(args: Json) -> str:
-    cmd: list[str] = [str(args.get("method") or "GET"), str(args["endpoint"])]
+    cmd: list[str] = [_positional(args.get("method") or "GET", "method"), _positional(args["endpoint"], "endpoint")]
     _allow_cloud(cmd, args)
     _opt(cmd, "--profile", args.get("profile"))
     _repeat(cmd, "--param", args.get("params"))
@@ -555,7 +567,7 @@ def _results_read(args: Json) -> str:
     if results_root not in path.parents and path != results_root:
         raise RuntimeError("Arquivo fora de tools/results não permitido.")
     if not path.exists():
-        raise RuntimeError(f"Arquivo não encontrado: {path.relative_to(PROJECT_ROOT)}")
+        raise RuntimeError(f"Arquivo não encontrado: {display_path(path)}")
     return path.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -637,7 +649,7 @@ def _project_scope_read(args: Json) -> str:
 def _examples_ingest(args: Json) -> str:
     cmd: list[str] = []
     for workflow in args.get("workflows") or []:
-        cmd.append(str(workflow))
+        cmd.append(_positional(workflow, "workflows"))
     _flag(cmd, "--all", args.get("all"))
     _opt(cmd, "--folder", args.get("folder"))
     _opt(cmd, "--out", args.get("out"))
@@ -659,7 +671,7 @@ def _examples_search(args: Json) -> str:
 
 
 def _examples_read(args: Json) -> str:
-    cmd = [str(args["ref"])]
+    cmd = [_positional(args["ref"], "ref")]
     _opt(cmd, "--out", args.get("out"))
     return _run_script("n8n_examples/read.py", args, cmd)
 
@@ -682,7 +694,8 @@ def _project_setup(args: Json) -> str:
     if any(args.get(key) for key in ("rotated_key", "discard_uncertain")):
         raise ValueError("Confirmar rotação de chave (--rotated-key) e descartar criação incerta (--discard-uncertain ETAPA) são decisões do usuário: "
                          "rode n8n-agent project setup no terminal. Nenhuma ação executada.")
-    options = {**args, "root": str(PROJECT_ROOT)}
+    allowed = set(TOOLS["project_setup"].input_schema.get("properties", {}))
+    options = {**{key: value for key, value in args.items() if key in allowed}, "root": str(PROJECT_ROOT)}  # só o schema chega ao motor
     require_saved_host(options)  # o agente não escolhe o host para onde vai a chave: host só confirma o já salvo
     result = run_setup(options, interactive=False, display=lambda _: None)
     return json.dumps(result, ensure_ascii=False, default=str)
@@ -707,7 +720,7 @@ def _project_migrate_check(args: Json) -> str:
 def _nodes_command(operation: str, args: Json) -> str:
     from n8n_nodes.cli import build_parser, collect_payload
     command=[operation]
-    if args.get("target"): command.append(str(args["target"]))
+    if args.get("target"): command.append(_positional(args["target"], "target"))
     command.extend(["--root", str(PROJECT_ROOT)])
     for key in ("query", "workflow", "catalog_file", "profile", "timeout", "ttl", "version", "resource", "mode", "name", "position", "property", "credential_type", "credential_id", "filter", "pagination_token", "max_results"):
         if args.get(key) is not None: command.extend(["--"+key.replace("_","-"),str(args[key])])
@@ -726,28 +739,28 @@ def _nodes_command(operation: str, args: Json) -> str:
 
 
 def _local_add_node(args: Json) -> str:
-    cmd=[str(args["workflow"]),"--name",str(args["name"]),"--type",str(args["type"]),"--typeVersion",str(args["typeVersion"])]
+    cmd=[_positional(args["workflow"], "workflow"),"--name",str(args["name"]),"--type",str(args["type"]),"--typeVersion",str(args["typeVersion"])]
     _opt(cmd,"--position",args.get("position"));_opt(cmd,"--params-file",args.get("params_file"))
     _flag(cmd,"--apply",args.get("apply"))
     return _run_script("n8n_local/add_node.py",args,cmd)
 
 
 def _local_remove_node(args: Json) -> str:
-    cmd=[str(args["workflow"])]
+    cmd=[_positional(args["workflow"], "workflow")]
     _opt(cmd,"--name",args.get("name"));_opt(cmd,"--id",args.get("id"))
     _flag(cmd,"--force",args.get("force"));_flag(cmd,"--apply",args.get("apply"))
     return _run_script("n8n_local/remove_node.py",args,cmd)
 
 
 def _local_connect(args: Json) -> str:
-    cmd=[str(args["workflow"])]
+    cmd=[_positional(args["workflow"], "workflow")]
     for key in ("from","to","from_index","to_index","kind"):_opt(cmd,"--"+key.replace("_","-"),args.get(key))
     _flag(cmd,"--remove",args.get("remove"));_flag(cmd,"--apply",args.get("apply"))
     return _run_script("n8n_local/connect.py",args,cmd)
 
 
 def _local_format(args: Json) -> str:
-    cmd=[str(args["workflow"])]
+    cmd=[_positional(args["workflow"], "workflow")]
     _flag(cmd,"--apply",args.get("apply"))
     return _run_script("n8n_local/format.py",args,cmd)
 

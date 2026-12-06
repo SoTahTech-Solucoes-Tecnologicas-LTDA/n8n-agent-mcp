@@ -11,8 +11,17 @@ from common.file_lock import atomic_write_text
 MODE_ENV = "N8N_AGENT_LOCAL_ONLY"
 
 
+MODE_RELATIVE = Path(".n8n-agent") / "mode.json"
+
+
 def mode_path(root: Path) -> Path:
-    return (root.resolve() / ".n8n-agent" / "mode.json").resolve()
+    # Sem resolver links: um mode.json que aponte para fora do projeto é recusado na leitura/escrita.
+    return root.resolve() / MODE_RELATIVE
+
+
+def _confined_mode_path(root: Path) -> Path:
+    from common.fs import confined_path
+    return confined_path(root, MODE_RELATIVE, label=".n8n-agent/mode.json")
 
 
 def _truthy(value: str | None) -> bool:
@@ -20,18 +29,25 @@ def _truthy(value: str | None) -> bool:
 
 
 def read_mode(root: Path) -> dict[str, Any]:
-    path = mode_path(root)
+    from common.fs import ProtectedPathError, read_confined_text
+    try:
+        path = _confined_mode_path(root)
+    except ProtectedPathError:
+        # Link para fora do projeto ou para a área de segredos: nunca lido; por segurança, bloqueia a nuvem.
+        return {"localOnly": True, "reason": ".n8n-agent/mode.json aponta para fora do projeto; remova o link e defina o modo de novo."}
     if not path.exists():
         return {"localOnly": False}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_confined_text(root, path))
     except Exception:
         return {"localOnly": False}
-    return data if isinstance(data, dict) else {"localOnly": False}
+    if not isinstance(data, dict):
+        return {"localOnly": False}
+    return {"localOnly": bool(data.get("localOnly")), **({"reason": str(data["reason"])} if data.get("reason") else {})}
 
 
 def write_mode(root: Path, *, local_only: bool, reason: str | None = None) -> Path:
-    path = mode_path(root)
+    path = _confined_mode_path(root)  # nunca grava por link para fora do projeto (ex.: store pessoal)
     payload = {"localOnly": bool(local_only)}
     if reason:
         payload["reason"] = reason

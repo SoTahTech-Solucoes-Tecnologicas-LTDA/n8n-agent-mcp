@@ -1020,7 +1020,9 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     _step(journal_path, state, "native_credentials", "intent")
                     set_project_credentials(root, profile=profile, secrets={"nativeMcpUrl": native_url, **({"nativeMcpToken": native_token} if native_token else {})})
                     _step(journal_path, state, "native_credentials", "done")
-            result["doctor"] = diagnose(root, profile=profile, online=not local, native=native, allow_cloud=False, timeout=options.get("timeout", 15))
+            # Reaproveita o cliente validado: a chave por comando não é pedida de novo ao gerenciador.
+            result["doctor"] = diagnose(root, profile=profile, online=not local, native=native, allow_cloud=False, timeout=options.get("timeout", 15),
+                                        **({"client": client} if client is not None else {}))
             if local:
                 result["pending"].append("REST e catálogo remoto não validados em local-only.")
             elif result["doctor"].get("rest", {}).get("status") not in {"supported"}:

@@ -108,9 +108,10 @@ def _body(args: argparse.Namespace, *, root: Path) -> Any:
         path = Path(args.body_file)
         if not path.is_absolute():
             path = root / path
-        path = ensure_inside_root(root, path, label="body-file")
+        from common.fs import confined_path, read_confined_text
+        path = confined_path(root, path, label="body-file")  # nunca envia arquivo da área de segredos como corpo
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(read_confined_text(root, path))
         except (ValueError, UnicodeError):
             raise SystemExit("body-file deve conter JSON UTF-8 válido.") from None
     return None

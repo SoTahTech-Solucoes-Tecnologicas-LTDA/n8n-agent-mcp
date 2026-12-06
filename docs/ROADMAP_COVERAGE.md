@@ -233,7 +233,7 @@ Os 17 itens do backlog desta issue remetem integralmente às análises #2–#18 
 | Save de rascunho e DTO sem readonly | **E** | Implementação e regressões offline atendidas (#7/#8); webhook publicado real continua pendente. |
 | Capacidades/identidade/escopo/schema/dados/segredos | **O** | Guardas de capabilities/native identity e módulos dedicados; `test_publication_scope.py` cobre publish/activate/tags e efeitos acessórios, `test_export_safety.py` cobre export e ownership status/diff. Destinos novos explícitos e gateway genérico têm intenção própria, sem alegar ACL global. |
 | Docs/help com comandos existentes e fallback/native opcional | **O** | `docs/SETUP.md`, Quickstart e guias por módulo mostram os comandos e limites; docs principais integradas em `0c7e5e2`. |
-| Regressões e wheel; live opt-in isolado | **O** | 879 testes completos (652 da entrega original e 227 de regressão das correções do review) e smoke do wheel final passaram, em Python 3.11 e 3.12. `scripts/live_validation_inventory.py` não chama API; `VALIDATION.md` define protocolo opt-in com recursos novos, identidade não presumida, intents/IDs e limpeza limitada à execução. |
+| Regressões e wheel; live opt-in isolado | **O** | 1159 testes completos (652 da entrega original, 227 das correções do review e 280 dos pedidos seguintes do mantenedor) e smoke do wheel final passaram, em Python 3.11 e 3.12. `scripts/live_validation_inventory.py` não chama API; `VALIDATION.md` define protocolo opt-in com recursos novos, identidade não presumida, intents/IDs e limpeza limitada à execução. |
 
 ## Correções do review de 05/12/2026
 
@@ -246,6 +246,17 @@ O review independente da PR reproduziu quatro falhas P2. Cada correção foi rep
 | 3. Push confirmado deixava `remote_tree` desatualizado (#7, #10, #12) | O save confirmado avança, numa única gravação, o registro legado e o do namespace que gerencia exatamente o arquivo (mesma conexão e projeto); a base de divergência do push é a do arquivo enviado. | `tests/test_remote_tree_push_state.py`. |
 | 4. Parser TS aceitava tipos incompatíveis (#15, #16) | Só formas exatas viram escalar; compostos ficam `unknown` com pendência; escapes do gerador decodificados; profundidade limitada; pertinência estrita a opções; expressão recusada em união só de literais; formato do parser na chave do cache. | `tests/test_typescript_schema_types.py`. |
 | Diretriz: múltiplas instâncias globais | `project setup --instance` (CLI, MCP e assistente) sobre `instances.<nome>`/`credentialRef` do store pessoal, sem segredo versionado; precedência e isolamento documentados em `docs/MULTIPLAS_INSTANCIAS.md`. | `tests/test_setup_global_instances.py`. |
+
+## Pedidos do mantenedor após o review
+
+Depois das correções do review, o mantenedor pediu: corrigir também os problemas antigos levantados pela verificação, ter migração/verificação para os projetos já existentes e garantir que as chaves não vão para o GitHub nem são lidas por agentes sem permissão. Cada entrega passou por reprodução no código anterior, teste de mutação e duas verificações adversariais independentes, cujos achados foram corrigidos.
+
+| Pedido | Entrega | Evidência |
+| --- | --- | --- |
+| Problemas antigos | Criação incerta resolvida pelo ID informado ou descartada pela CLI; nome/`workflowsDir` sem reversão por dado velho; pergunta de pasta com projeto a criar; árvore paralela após girar a chave ou mover o repositório (`cloud sync rebind`); bases da versão anterior (`cloud sync rebaseline`, sem escopo de nuvem e sem dados operacionais na base); push de cópia que não é o arquivo rastreado recusado; `null` recusado em escalar TS; `config init` sob o lock do root. | `tests/test_setup_preexisting.py`, `tests/test_remote_tree_identity.py`, `tests/test_rebaseline.py`, `tests/test_sync_fase3.py`, `tests/test_typescript_schema_types.py` |
+| Migração e verificação | `n8n-agent project migrate` (`--scan` para vários projetos) verifica sem gravar e `--apply` migra com backup redigido: `.gitignore`, nomes de estado, registros de clientes de versões anteriores, segredos do config versionado (com `--include-personal-store`), credenciais de `.env`/n8nac e caches. A ferramenta MCP `project_migrate_check` é somente leitura. | `tests/test_project_migrate.py`; verificação nos três projetos reais do mantenedor sem nenhuma escrita |
+| Chaves fora do Git | Segredo em config versionado (inclusive host com usuário/senha) nunca é usado e bloqueia o profile com indicação do migrate; doctor e migrate usam a mesma definição. | `tests/test_credentials_security.py`, `tests/test_setup_secret_commands.py` |
+| Agentes sem acesso às chaves | Chave presa ao host do próprio registro, com validação estrita contra host forjado; chave do ambiente e do `n8n-agent.local.json` sem mistura de fontes; referência por comando (`--api-key-command`) para gerenciadores que pedem aprovação; `project register --protect-secrets` para o Claude Code (deny + sandbox, inclusive store em link simbólico); MCP e ferramentas locais confinados ao projeto e fora da área de segredos; `project_setup` pelo MCP não escolhe o host. Limites honestos em `docs/SEGURANCA_CREDENCIAIS.md`. | `tests/test_credentials_security.py`, `tests/test_mcp_file_confinement.py`, `tests/test_setup_secret_commands.py` |
 
 ## Limites de evidência e validações adiadas
 

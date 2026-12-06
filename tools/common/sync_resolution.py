@@ -57,7 +57,8 @@ def resolve_managed_local(root: Path, workflow_id: str, *, profile: str | None,
     """
     root = root.resolve()
     if against:
-        path = (root / against).resolve()
+        from common.fs import confined_path
+        path = confined_path(root, against, label="--against")  # dentro do projeto e fora da área de segredos
         if not path.is_file():
             raise ValueError("Explicit comparison file not found.")
         return {"path": path, "status": "mapped", "id_mismatch": False, "source": "explicit"}

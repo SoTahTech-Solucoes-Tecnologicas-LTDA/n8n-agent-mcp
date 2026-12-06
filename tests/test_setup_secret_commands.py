@@ -237,3 +237,24 @@ def test_rotated_command_key_resumes_profile_only_with_explicit_option(sandbox, 
     assert setup_with(sandbox)["status"] == "prepared"  # a identidade nova fica registrada
     assert [key for _, key in used(fleet)] == [SECRET] + ["synthetic-rotated-command-key"] * 3
     assert "synthetic-rotated-command-key" not in json.dumps(journal(sandbox)) + json.dumps(store())
+
+
+def test_final_doctor_reuses_the_validated_client_so_the_command_runs_once(sandbox, fleet, tmp_path, monkeypatch):
+    command, counter = secret_tool(tmp_path)
+    save(["instances", "vault"], {"host": ACME[0], "api_key_command": command})
+    seen = {}
+    def doctor(root, **kw):
+        seen.update(kw)
+        return {"project": {"status": "ok"}, "local_mcp": {"status": "ok"}, "rest": {"status": "supported"}, "identity": {"status": "unverified"}}
+    monkeypatch.setattr(setup, "diagnose", doctor)
+    assert setup_with(sandbox, instance="vault")["status"] == "prepared"
+    assert seen.get("online") is True and seen.get("client") is fleet[-1] and calls(counter) == 1
+
+
+def test_mcp_setup_forwards_only_schema_arguments(sandbox, monkeypatch):
+    import mcp_server
+    seen = {}
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    monkeypatch.setattr("n8n_project.setup.run_setup", lambda options, **kw: seen.update(options) or {"status": "planned"})
+    mcp_server._project_setup({"local_only": True, "_key_by_command": True, "api_key_inline": False, "root": "/tmp/other"})
+    assert "_key_by_command" not in seen and "api_key_inline" not in seen and seen["root"] == str(sandbox)

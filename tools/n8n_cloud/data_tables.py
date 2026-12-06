@@ -157,9 +157,10 @@ def _json(value: str) -> Any:
 def _json_file(value: str, root: Path) -> Any:
     path = Path(value)
     path = path if path.is_absolute() else root / path
-    path = ensure_inside_root(root, path, label="entrada JSON")
+    from common.fs import confined_path, read_confined_text
+    path = confined_path(root, path, label="entrada JSON")  # nunca lê a área de segredos
     try:
-        return _json(path.read_text(encoding="utf-8"))
+        return _json(read_confined_text(root, path))
     except (OSError, UnicodeError):
         raise DataTableError("Não foi possível ler JSON de entrada.") from None
 

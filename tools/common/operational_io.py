@@ -16,6 +16,10 @@ def read_object_input(args: Any, *, prefix: str) -> dict[str, Any]:
     file = getattr(args, prefix + "_file", None)
     stdin = getattr(args, prefix + "_stdin", False)
     variable = getattr(args, prefix + "_env", None)
+    if file:
+        from common.fs import path_refusal
+        if path_refusal(Path(getattr(args, "root", None) or Path.cwd()))(Path(file)) == "secret":
+            raise ValueError("Operational input file is in the secrets area (personal store, *.local.json, .env or .n8n-agent/state); refused.")
     try:
         content = Path(file).read_text(encoding="utf-8") if file else sys.stdin.read() if stdin else os.environ[variable] if variable else "{}"
         data = json.loads(content, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))

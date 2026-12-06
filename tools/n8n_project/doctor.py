@@ -23,7 +23,6 @@ from common.runtime import resolve_root
 from n8n_cloud._shared import add_cloud_args, build_client
 from n8n_project.registration import CLIENTS, asset_root, claude_protection, register_client, validate_skill
 
-LOCAL_IGNORES = {"n8n-agent.local.json", "/n8n-agent.local.json", "**/n8n-agent.local.json", "*.local.json", "/*.local.json", "**/*.local.json"}
 
 
 def _plaintext_key(record: Any) -> bool:
@@ -103,12 +102,11 @@ def secret_exposure(root: Path, config: dict[str, Any], *, home: Path | None = N
     claude = claude_protection(root, home=home)
     if claude["registered"] and not claude["protected"]:
         add("warning", "claude_unprotected", f"n8n-agent registrado no Claude Code sem {claude['missing_rules']} regra(s) de proteção do store pessoal e de arquivos locais.", "Revise e aplique `n8n-agent project register --client claude --components none --protect-secrets`, depois --apply.")
-    try:
-        ignores = {line.strip() for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
-    except OSError:
-        ignores = set()
-    if not ignores & LOCAL_IGNORES:
-        add("warning", "gitignore_local_config", ".gitignore não ignora n8n-agent.local.json.", "Acrescente `n8n-agent.local.json` ao .gitignore (project init grava as entradas padrão).")
+    from common.gitignore_check import not_ignored  # mesma regra do project migrate (git check-ignore, monorepos)
+    missing = not_ignored(root, ("n8n-agent.local.json", ".n8n-agent.local.json"))
+    if missing:
+        add("warning", "gitignore_local_config", f"O Git não ignoraria {', '.join(missing)} neste repositório.",
+            "Acrescente as entradas ao .gitignore ou rode `n8n-agent project migrate --apply`.")
     levels = {item["level"] for item in findings}
     return {"status": "error" if "error" in levels else "warning" if "warning" in levels else "ok", "findings": findings}
 
@@ -209,7 +207,7 @@ def _registration_checks(root: Path, *, home: Path | None = None) -> list[dict[s
 
 def diagnose(root: Path | str, *, profile: str | None = None, online: bool = False, native: bool = False,
              allow_cloud: bool = False, timeout: float = 10, expected_project_id: str | None = None,
-             home: Path | None = None, cloud_args: argparse.Namespace | None = None) -> dict[str, Any]:
+             home: Path | None = None, cloud_args: argparse.Namespace | None = None, client: Any | None = None) -> dict[str, Any]:
     root = Path(root).expanduser().resolve()
     sensitive: list[str] = []
     def finish(value):
@@ -292,7 +290,8 @@ def diagnose(root: Path | str, *, profile: str | None = None, online: bool = Fal
     if online:
         options = cloud_args or argparse.Namespace(root=str(root), profile=profile, allow_cloud=allow_cloud, timeout=timeout)
         try:
-            client = build_client(options)
+            # Cliente já aberto (p. ex. pelo setup): não pede nova aprovação ao gerenciador de segredos.
+            client = client or build_client(options)
             sensitive.append(str(getattr(client, "api_key", "") or ""))  # inclusive a obtida por comando de segredo
             report = discover_capabilities(client, root=root, profile=profile, ttl=0)
             result["rest"] = {"status": report["status"], "capabilities": report}

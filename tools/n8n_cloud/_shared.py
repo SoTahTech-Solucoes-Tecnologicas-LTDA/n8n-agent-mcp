@@ -139,12 +139,15 @@ def assert_scope_is_safe_for_bulk_write(root: Path, *, allow_all_scope: bool = F
 
 
 def resolve_project_output_path(root: Path, value: str | Path, *, allow_external: bool = False) -> Path:
+    from common.fs import SECRETS_HINT, ProtectedPathError, confined_path, path_refusal
     path = Path(value)
     if not path.is_absolute():
-        path = (root / path).resolve()
-    if allow_external:
+        path = root / path
+    if allow_external:  # fora do projeto só com intenção explícita, e nunca na área de segredos
+        if path_refusal(root)(path) == "secret":
+            raise ProtectedPathError(f"destino recusado: {value} fica na área de segredos ({SECRETS_HINT}).")
         return path.resolve()
-    return ensure_inside_root(root, path, label="destino")
+    return confined_path(root, path, label="destino")
 
 
 def render_scope_lines(scope: dict[str, Any]) -> list[str]:
@@ -185,9 +188,8 @@ def workflow_light_record(workflow: dict[str, Any]) -> dict[str, Any]:
 
 def resolve_local_for_id(root: Path, workflow_id: str, *, against: str | None = None, profile: str | None = None) -> Path:
     if against:
-        path = Path(against)
-        if not path.is_absolute():
-            path = (root / path).resolve()
+        from common.fs import confined_path
+        path = confined_path(root, against, label="--against")  # dentro do projeto e fora da área de segredos
         if path.exists():
             return path
     state_path = workflow_file_by_remote_id(root, workflow_id, profile)

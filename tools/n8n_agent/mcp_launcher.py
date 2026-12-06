@@ -11,8 +11,9 @@ def resolve_registered_root(root: str | None, project_id: str | None) -> Path:
     start = Path(root or os.environ.get("N8N_AGENT_ROOT") or Path.cwd()).expanduser().resolve()
     candidates = [start] if root else [start, *start.parents]
     for candidate in candidates:
-        config = candidate / "n8n-agent.json"
-        if not config.is_file():
+        from common.project_config import find_project_config
+        config = find_project_config(candidate)
+        if config is None or not config.is_file():
             continue
         if project_id is not None:
             try:

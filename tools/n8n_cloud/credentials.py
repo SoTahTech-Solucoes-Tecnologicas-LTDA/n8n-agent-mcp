@@ -160,6 +160,9 @@ def _read_protected_file(value: str, root: Path) -> str:
         path = root / path
     if path.is_symlink():
         raise CredentialOperationError("Arquivo secreto não pode ser symlink.", code="unsafe_secret_file")
+    from common.fs import path_refusal
+    if path_refusal(root)(path) == "secret":
+        raise CredentialOperationError("Arquivo secreto não pode ser o store pessoal nem arquivo local de segredos; use um arquivo próprio 0600 fora do projeto, stdin ou env ref.", code="unsafe_secret_file")
     path = path.resolve()
     if path == root.resolve() or root.resolve() in path.parents:
         raise CredentialOperationError("Arquivo secreto deve ficar fora do projeto versionável; use stdin ou env ref.", code="unsafe_secret_file")

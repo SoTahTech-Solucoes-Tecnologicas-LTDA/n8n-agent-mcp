@@ -35,6 +35,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.sync_state import upsert_workflow_state
+from n8n_cloud.remote_sync import connection_host
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import create_workflow_dto, workflow_hash
@@ -93,6 +94,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
                 root, profile=profile, workflow_id=str(workflow_id), name=observed.get("name"),
                 file=path, remote_updated_at=observed.get("updatedAt"), remote_hash=workflow_hash(observed),
                 connection_identity=_identity(client, profile, root), local_hash=workflow_hash(data),
+                host=connection_host(client),
             )
     activated = False
     published = None

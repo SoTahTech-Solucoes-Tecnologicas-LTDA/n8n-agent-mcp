@@ -358,6 +358,7 @@ Material externo de referência e docs antigas foram removidos da árvore princi
 
 - [Quickstart](docs/QUICKSTART.md)
 - [Migração de projetos de versões anteriores](docs/MIGRACAO.md)
+- [Segurança de chaves e credenciais](docs/SEGURANCA_CREDENCIAIS.md)
 - [Criando um projeto n8n versionável](docs/CRIANDO_PROJETO_VERSIONAVEL.md)
 - [Múltiplas instâncias e empresas](docs/MULTIPLAS_INSTANCIAS.md)
 - [Agentes e IDEs](docs/AGENTES_E_IDES.md)
