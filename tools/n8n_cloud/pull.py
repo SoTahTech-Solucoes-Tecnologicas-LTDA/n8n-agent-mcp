@@ -39,7 +39,7 @@ if str(TOOLS_ROOT) not in sys.path:
 from common.cli import add_common_output_args, emit_result
 from common.fs import write_json_canonical
 from common.export_safety import assert_versionable_export
-from common.sync_state import upsert_workflow_state, sync_content_hash, load_state
+from common.sync_state import file_index, ids_on_file, shared_file_ids, upsert_workflow_state, sync_content_hash, load_state
 from common.capabilities import _identity
 from common.project_config import active_profile, load_project_config
 from n8n_cloud._shared import (
@@ -54,8 +54,20 @@ from n8n_cloud._shared import (
     render_scope_lines,
     resolve_project_output_path,
 )
-from n8n_cloud.remote_sync import connection_host
+from n8n_cloud.remote_sync import connection_host, shared_file_step
 from n8n_local._shared import canonical_hash, node_line_index, project_root, read_workflow_json, structural_diff_data
+
+
+def _refuse_shared(root: Path, args: argparse.Namespace, state: dict[str, object], workflow_ids: list[str]) -> None:
+    """Sem --path, nunca grava no lugar um arquivo rastreado por mais de um ID: apagaria a cópia local do outro workflow."""
+    index = file_index(root, state)
+    for workflow_id in workflow_ids:
+        record = (state.get("workflows") or {}).get(workflow_id)
+        if isinstance(record, dict) and isinstance(record.get("file"), str) and record["file"]:
+            shared = shared_file_ids(root, state, workflow_id, root / record["file"], index)
+            if shared:
+                raise ValueError(shared_file_step(root, active_profile(load_project_config(root), getattr(args, "profile", None)), record["file"],
+                                                  ids_on_file(root, state, root / record["file"], index), sorted({workflow_id, *shared})))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,7 +140,10 @@ def _plan_pull_one(
         from n8n_local._shared import workflows_root
         import hashlib
         identity = _identity(client, getattr(args, "profile", None), root)
-        record = (load_state(root, getattr(args, "profile", None)).get("workflows") or {}).get(workflow_id, {})
+        state = load_state(root, getattr(args, "profile", None))
+        if reserved_paths is None:  # o lote já conferiu todos os IDs antes de planejar
+            _refuse_shared(root, args, state, [workflow_id])
+        record = (state.get("workflows") or {}).get(workflow_id, {})
         if record.get("connection_identity") == identity and record.get("file") and (root / record["file"]).exists():
             target = resolve_project_output_path(root, record["file"], allow_external=bool(args.allow_external_path))
         elif _unproven(root, record, identity, connection_host(client)):
@@ -232,9 +247,10 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     selected_catalog = fetch_selected_workflows(client, root, profile=args.profile, args=args)
     remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
     identity, host = _identity(client, args.profile, root), connection_host(client)
-    tracked = load_state(root, args.profile).get("workflows") or {}
-    blocked = [(wid, tracked[wid]) for wid in dict.fromkeys(str(remote.get("id")) for remote in remote_workflows)
-               if _unproven(root, tracked.get(wid), identity, host)]
+    state = load_state(root, args.profile)
+    tracked, batch = state.get("workflows") or {}, list(dict.fromkeys(str(remote.get("id")) for remote in remote_workflows))
+    _refuse_shared(root, args, state, batch)  # antes de qualquer escrita, como os demais bloqueios do lote
+    blocked = [(wid, tracked[wid]) for wid in batch if _unproven(root, tracked.get(wid), identity, host)]
     if blocked:
         raise ValueError(_tracked_without_base(root, args, blocked))  # todos de uma vez, antes de qualquer escrita
     # Preflight the entire batch, including existing files and diffs, before any

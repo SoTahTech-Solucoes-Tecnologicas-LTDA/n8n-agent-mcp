@@ -25,7 +25,7 @@ from common.cloud_scope import filter_workflows_by_scope, load_cloud_scope
 from common.pagination import TRANSPORT_ERRORS
 from common.project_config import active_profile, ensure_inside_root, load_project_config
 from common.remote_scope import add_remote_args, fetch_selected_workflows, remote_selectors, validate_selected_detail
-from common.sync_state import load_state, save_state, sync_content_hash, tree_namespace_key
+from common.sync_state import load_state, mark_left_file, save_state, sync_content_hash, tree_namespace_key
 from common.text import slugify
 from common.workflow_model import canonical_workflow
 from n8n_cloud._shared import add_cloud_args, build_client, assert_scope_is_safe_for_bulk_write, handle_cloud_error
@@ -53,6 +53,24 @@ def connection_host(client: Any) -> str:
     parts = urlsplit(str(client.host).rstrip("/"))
     netloc = parts.netloc.rpartition("@")[2].lower()
     return urlunsplit((parts.scheme.lower(), netloc, parts.path.removesuffix("/api/v1").rstrip("/"), "", ""))
+
+
+def shared_file_step(root: Path, profile: str, file: str, on_file: list[str], involved: list[str]) -> str:
+    """Arquivo rastreado por mais de um ID: um arquivo novo para cada ID que ainda aponta para ele; nada é sobrescrito."""
+    p, path = shlex.quote(profile), Path(file)
+    if tree_layout_enabled(root):
+        separate = (f"`n8n-agent cloud sync pull --write --force --profile {p}` (revise o plano antes: grava na árvore um arquivo por ID "
+                    "visível no projeto do profile e descarta edições locais gerenciadas; ID de outro projeto pede --remote-project-id)")
+    else:
+        def fresh(wid: str) -> str:
+            candidate = path.with_name(f"{path.stem}--{slugify(wid) or _digest(wid)}.json")
+            return (candidate if not (root / candidate).exists() else path.with_name(f"{candidate.stem}-{_digest(file + wid)}.json")).as_posix()
+        separate = ", ".join(f"`n8n-agent cloud pull {shlex.quote(wid)} --path {shlex.quote(fresh(wid))} --profile {p}`" for wid in on_file)
+    return (f"{file} é rastreado por mais de um workflow ({', '.join(involved)}): a 227cd92 gravava no mesmo arquivo workflows cujo "
+            "nome vira o mesmo slug, e ele guarda o conteúdo de um só deles. Nada foi registrado, enviado nem gravado. Separe um arquivo "
+            f"novo para cada ID que ainda aponta para ele: {separate}. Depois compare (`n8n-agent local diff {shlex.quote(file)} --against "
+            "<arquivo novo>`), leve a edição local ao arquivo do workflow certo e envie com push normal; o arquivo antigo fica sem "
+            "registro e pode ser removido.")
 
 
 def namespace_prefix(namespace: dict[str, Any], profile: str, project: str, identity: str) -> str:
@@ -109,6 +127,16 @@ def _export(remote: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     data.pop("homeProject", None)
     assert_versionable_export(data)
     return data, ignored
+
+
+def _legacy_unproven(root: Path, state: dict[str, Any], workflow_id: str, legacy: Any, identity: str, host: str) -> bool:
+    """Arquivo do layout legado (não espelho de namespace) sem base desta conexão: um create o deixaria fora do estado."""
+    if not (isinstance(legacy, dict) and legacy.get("connection_identity") != identity and (legacy.get("host") or None) in (None, host)
+            and isinstance(legacy.get("file"), str) and legacy["file"] and (root / legacy["file"]).is_file()):
+        return False
+    namespaces = state.get("tree_namespaces") if isinstance(state.get("tree_namespaces"), dict) else {}
+    return not any(isinstance(n, dict) and isinstance(n.get("workflows"), dict) and isinstance(n["workflows"].get(workflow_id), dict)
+                   and n["workflows"][workflow_id].get("file") == legacy["file"] for n in namespaces.values())
 
 
 def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, selectors: dict[str, Any] | None = None,
@@ -171,12 +199,14 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
     complete = True
     for listed in candidates:
         workflow_id = str(listed.get("id") or "")
-        record = managed.get(workflow_id)
+        record, unproven = managed.get(workflow_id), None
         if not record:
             legacy = state.get("workflows", {}).get(workflow_id)
             # Preserve C's migration rule: adopt only exact profile+connection, not name.
             if isinstance(legacy, dict) and legacy.get("connection_identity") == identity and legacy.get("remote_project_id") in {None, project}:
                 record = legacy
+            elif _legacy_unproven(root, state, workflow_id, legacy, identity, host):
+                unproven = legacy
         record = record or {}
         try:
             remote = client.get(f"/workflows/{workflow_id}")
@@ -223,9 +253,20 @@ def _build_sync_plan(root: Path, client: Any, *, profile: str | None = None, sel
                     action = "move" if "move" in changes else "rename"
             if record and not changes and source == target and source.exists() and json.loads(source.read_text(encoding="utf-8")) == payload:
                 action = "unchanged"
+            if unproven is not None and not force:
+                conflict = conflict or "legacy_unproven"
             item = {"id": workflow_id, "name": remote.get("name"), "action": "conflict" if conflict else action,
                     "changes": changes, "from": source.relative_to(root).as_posix() if source else None,
                     "to": target.relative_to(root).as_posix(), "folder_id": folder_id, "conflict": conflict}
+            if conflict == "legacy_unproven":
+                p = shlex.quote(profile)
+                item.update({"from": unproven["file"], "diagnostic": (
+                    "Arquivo legado rastreado sem a base desta conexão (versão anterior, chave girada ou pasta movida): o sync criaria "
+                    "uma cópia na árvore e deixaria o arquivo, com eventuais edições, fora do estado. Registre a base sem pull com "
+                    f"`n8n-agent cloud sync rebaseline --profile {p}` (plano; depois --write"
+                    + (", com --adopt-other-identity se a chave foi girada ou a pasta movida" if unproven.get("connection_identity") else "")
+                    + "): o sync seguinte adota e move o arquivo sem duplicar. Para abandoná-lo (fica no disco, sem registro), revise o "
+                    f"plano e rode `n8n-agent cloud sync pull --write --force --profile {p}`.")})
             actions.append(item)
             writes.append({"item": item, "target": target, "source": source, "source_hash": _file_hash(source) if source else None,
                            "target_hash": _file_hash(target), "payload": payload, "record": {
@@ -281,7 +322,8 @@ def sync_remote_tree(root: Path, client: Any, *, write: bool = False, **kwargs: 
             finally:
                 if os.path.exists(temporary): os.unlink(temporary)
             namespace.setdefault("workflows", {})[item["id"]] = entry["record"]
-            state.setdefault("workflows", {})[item["id"]] = entry["record"]
+            mark_left_file(root, state, item["id"], state.setdefault("workflows", {}).get(item["id"]), target)
+            state["workflows"][item["id"]] = entry["record"]
             save_state(root, state, report["profile"])
             if source is not None and source != target and source.exists():
                 if _file_hash(source) != entry["source_hash"]:
@@ -417,6 +459,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="rebaseline: só este workflow rastreado (repetível), com a guarda de seleção do pull unitário.")
     parser.add_argument("--adopt-other-identity", action="store_true",
                         help="rebaseline: inclui registros legados de outra identidade da conexão (chave girada ou pasta movida).")
+    parser.add_argument("--strip-operational", action="store_true",
+                        help="rebaseline: o --write também remove do arquivo pinData/staticData não vazios (os vazios saem sempre).")
     return parser
 
 
@@ -425,7 +469,8 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("plan não aceita --write; use sync pull --write.")
     misplaced = [flag for flag, value, allowed in (("--force", args.force, {"plan", "pull"}), ("--from-namespace", args.from_namespace, {"rebind"}),
                                                    ("--id", args.workflow_ids, {"rebaseline"}),
-                                                   ("--adopt-other-identity", args.adopt_other_identity, {"rebaseline"}))
+                                                   ("--adopt-other-identity", args.adopt_other_identity, {"rebaseline"}),
+                                                   ("--strip-operational", getattr(args, "strip_operational", False), {"rebaseline"}))
                  if value and args.action not in allowed]
     if misplaced:
         raise ValueError(f"{', '.join(misplaced)} não se aplica a sync {args.action}.")

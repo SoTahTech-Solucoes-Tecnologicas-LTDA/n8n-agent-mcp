@@ -140,6 +140,8 @@ def test_rebaseline_keeps_operational_snapshot_out_of_base_and_push_asks_to_remo
 def test_rebaseline_never_recommends_push_force_over_stale_operational_snapshot(legacy):
     root, server = legacy
     server.workflows["w1"]["staticData"] = {"counter": 9}  # runtime avançou depois do pull antigo
+    # Fase 4: só runtime mudado no remoto já comprova local_edit (test_sync_final); aqui o conteúdo editável também mudou.
+    server.workflows["w1"]["name"] = "Demo (UI)"
     edit_local(root / "n8n-workflows" / "demo.json", set_parameter(pending_edit=True))
     report = rebaseline(root, "--write")
     # Reprodução (4d2f9bd): o único next_step mandava `cloud push ... --force`, que reenviaria o staticData antigo.

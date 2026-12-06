@@ -112,7 +112,13 @@ A adoção de arquivo legado exige ID e connection_identity compatíveis; não u
 nome. A troca para remote_tree é opt-in e o plano permite revisar as realocações.
 Manter layout antigo não exige renomear o repositório inteiro. Registros sem prova
 de conexão não são adotados silenciosamente: rode `cloud sync rebaseline` (abaixo)
-ou faça pull explícito na conexão correta antes de trocar o layout.
+ou faça pull explícito na conexão correta antes de trocar o layout. Se o layout for
+trocado antes, o plano mostra cada arquivo legado ainda existente sem base desta
+conexão como `conflict` (`legacy_unproven`), com o caminho em `from` e o comando de
+rebaseline no `diagnostic`, e o `sync pull --write` fica bloqueado: antes ele criava
+a cópia da árvore e deixava o arquivo legado, com a edição pendente, fora do estado.
+Para abandonar o arquivo legado depois de revisar o plano, `sync pull --write
+--force` cria a cópia da árvore; o arquivo antigo fica no disco, sem registro.
 
 Conflitos locais ou catálogo incompleto não escrevem arquivos. Falha de disco ou
 persistência durante aplicação retorna `partial=true` por recurso, preserva o
@@ -194,8 +200,8 @@ IDs (banco clonado), use outro profile.
 
 Registros gravados por versões anteriores (sem `connection_identity`, ou com hashes
 de outra canonicalização) bloqueiam todo push (`missing_sync_base_for_connection`,
-com `next_step` que já traz `--id`). O rebaseline registra a base sem tocar nos
-arquivos e sem pull:
+com `next_step` que já traz `--id`). O rebaseline registra a base sem pull e, nos
+arquivos, só remove pinData/staticData (abaixo):
 
 ```bash
 n8n-agent cloud sync rebaseline --profile default            # plano
@@ -216,16 +222,26 @@ O conteúdo editável do arquivo é comparado com o export que o código atual
 gravaria, na canonicalização do hash de sync. `pinData`/`staticData` (snapshot de
 execução) nunca entram na base, nem quando o arquivo os mantém: a base os registra
 em `ignored_operational_fields`, e mudanças de runtime não viram `remote_diverged`.
-O arquivo que ainda os guarda aparece com `operational_fields`; remova esses campos
-antes do push (o push bloqueia com `operational_field_requires_explicit_sync_base`
-e diz isso). Reenviar o snapshot antigo reverteria o estado de execução dos triggers.
+A 227cd92 gravava `"pinData": {}` e `"staticData": null` em todo arquivo puxado: o
+plano mostra esses campos vazios em `strip_operational` e o `--write` os remove do
+arquivo (nada mais muda nele; o remoto mantém os dele). Valores não vazios aparecem
+em `operational_fields` e o push bloqueia com
+`operational_field_requires_explicit_sync_base` enquanto o arquivo os mantiver:
+remova-os à mão ou, depois de revisar o plano, rode `cloud sync rebaseline
+--strip-operational --write`, que também os remove. Reenviar o snapshot antigo
+reverteria o estado de execução dos triggers. Arquivos sem edição também ficam
+normalizados com `cloud pull <id>` depois do rebaseline.
 
 Quando o arquivo difere do export, a base anterior (no hash atual ou no da versão
 anterior, 227cd92) comprova qual lado mudou:
 
 - só o arquivo (o remoto bate com a base anterior): a base passa a ser o remoto
   atual, com `local_edit`; a edição segue pendente e o push normal a envia,
-  bloqueando com `remote_diverged` se o remoto mudar antes;
+  bloqueando com `remote_diverged` se o remoto mudar antes. O hash da 227cd92
+  cobria também runtime e publicação (`staticData`, `activeVersionId`,
+  `triggerCount`, `isArchived`...), que o arquivo guarda com os valores do último
+  pull; com eles no lugar dos atuais, poller ou publicação na UI não contam como
+  mudança do remoto;
 - só o remoto (arquivo intocado desde o último pull/push, layout legado): a base
   passa a ser o remoto daquele sync, que o próprio arquivo reproduz, com
   `remote_changed`; `cloud pull <id>` atualiza o arquivo no lugar;
@@ -242,6 +258,25 @@ outro host salvo (`other_host`) nunca é adotado. Namespace órfão aparece como
 `rebind_required`, ou como `parallel_tree` quando o namespace da conexão atual já
 gerencia o mesmo projeto. `needs_review` produz exit code 1.
 
+Na 227cd92 o arquivo não tinha `id`: dois workflows cujo nome vira o mesmo slug
+(`Relatório Diário` e `Relatorio Diario`, ou o mesmo nome em dois projetos)
+gravavam o mesmo arquivo, e o segundo pull sobrescrevia o primeiro. Arquivo
+rastreado por mais de um ID aparece como `shared_file`, com os outros IDs em
+`shared_with`, conta em `needs_review` e nunca recebe base nem vira `local_edit`.
+O push sem `--force` recusa (`shared_file`) e o pull sem `--path` não grava no
+lugar. O `next_step` traz um `cloud pull <id> --path <arquivo novo>` para cada ID
+ainda ligado ao arquivo; separe todos, compare o arquivo antigo com cada cópia
+(`local diff <antigo> --against <novo>`), leve a edição ao workflow certo e remova o
+antigo, que fica sem registro. Em remote_tree, onde `pull --path` não vale, o
+`next_step` indica `cloud sync pull --write --force` (revise o plano antes), que
+grava na árvore um arquivo por ID visível no projeto do profile. Se só um ID sair,
+o estado marca os que ficaram (`shared_file_with`) até o pull explícito de cada um.
+
+Base gravada por `cloud create` de versão anterior cobria pinData/staticData que o
+arquivo não tem (`ignored_operational_fields: []`): o rebaseline a refaz
+(`operational_in_base`) quando a base comprovada é diferente; o create atual já
+grava a base como o pull, sem esses campos.
+
 No layout legado, `cloud pull <id>` (e `pull --scope`) sem `--path` de um workflow
 rastreado cuja base não tem a identidade atual (versão anterior, chave girada ou
 pasta movida) é recusado sem gravar nada, com o comando de rebaseline; antes ele
@@ -252,9 +287,9 @@ trás. Registro com outro host salvo segue com caminho próprio por conexão. Co
 Depois do rebaseline, `cloud status`/`cloud diff` ignoram o arquivo de estado com
 nome da versão anterior (sem digest do profile) quando o atual já existe, como o
 próprio estado faz. Trocar para remote_tree adota e move sem duplicar só os
-arquivos com base desta conexão: resolva antes os `needs_review` (viram `create`
-na árvore, com o arquivo legado fora dela) e envie as edições `local_edit`
-pendentes (o sync as protege como `local_modified`).
+arquivos com base desta conexão: resolva antes os `needs_review` (o plano os mostra
+como `legacy_unproven`) e envie as edições `local_edit` pendentes (o sync as protege
+como `local_modified`).
 
 ## Limites de comprovação
 

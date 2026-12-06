@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,53 @@ def _tree_record_for_file(root: Path, state: dict[str, Any], workflow_id: str, f
     return None
 
 
+def _record_maps(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Registros legados e de todos os namespaces remote_tree do estado."""
+    namespaces = state.get("tree_namespaces") if isinstance(state.get("tree_namespaces"), dict) else {}
+    return [records for records in [state.get("workflows"), *(n.get("workflows") for n in namespaces.values() if isinstance(n, dict))]
+            if isinstance(records, dict)]
+
+
+def file_index(root: Path, state: dict[str, Any]) -> dict[str, list[tuple[str, dict[str, Any]]]]:
+    """Registros por caminho absoluto; os registros guardam o caminho resolvido relativo ao root resolvido."""
+    base, index = str(root.resolve()), {}
+    for records in _record_maps(state):
+        for wid, record in records.items():
+            if isinstance(record, dict) and isinstance(record.get("file"), str) and record["file"]:
+                index.setdefault(os.path.normpath(os.path.join(base, record["file"])), []).append((str(wid), record))
+    return index
+
+
+def shared_file_ids(root: Path, state: dict[str, Any], workflow_id: str, file: Path, index: dict[str, Any] | None = None) -> list[str]:
+    """Outros IDs ligados a este arquivo: registro (legado ou de namespace) no mesmo caminho, ou que já o deixou (shared_file_with).
+
+    A 227cd92 gravava no mesmo arquivo workflows cujo nome vira o mesmo slug (acentos, mesmo nome em dois projetos); o
+    conteúdo é de um só deles, e nenhum pode usá-lo como base, enviá-lo sem --force nem gravá-lo no lugar.
+    """
+    found: set[str] = set()
+    for wid, record in (file_index(root, state) if index is None else index).get(str(file.resolve()), []):
+        left = record.get("shared_file_with")
+        found.update([wid, *(map(str, left) if isinstance(left, list) else ())])
+    return sorted(found - {str(workflow_id)})
+
+
+def ids_on_file(root: Path, state: dict[str, Any], file: Path, index: dict[str, Any] | None = None) -> list[str]:
+    return sorted({wid for wid, _ in (file_index(root, state) if index is None else index).get(str(file.resolve()), [])})
+
+
+def mark_left_file(root: Path, state: dict[str, Any], workflow_id: str, previous: Any, file: Path) -> None:
+    """Quem continua no arquivo que este ID deixou fica marcado até um pull explícito próprio refazer o registro:
+    sem a marca, o último registro do arquivo compartilhado herdaria o conteúdo de outro workflow como edição local."""
+    if not isinstance(previous, dict) or not isinstance(previous.get("file"), str) or not previous["file"]:
+        return
+    old = (root / previous["file"]).resolve()
+    if old == file.resolve():
+        return
+    for wid, record in file_index(root, state).get(str(old), []):
+        if wid != str(workflow_id):
+            record["shared_file_with"] = sorted({*map(str, record.get("shared_file_with") or []), str(workflow_id)})
+
+
 def workflow_file_by_remote_id(root: Path, workflow_id: str, profile: str | None = None) -> Path | None:
     state = load_state(root, profile)
     record = (state.get("workflows") or {}).get(str(workflow_id))
@@ -111,6 +159,7 @@ def upsert_workflow_state(
         file_value = file.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         file_value = file.resolve().as_posix()
+    mark_left_file(root, state, str(workflow_id), workflows.get(str(workflow_id)), file)
     workflows[str(workflow_id)] = {
         "id": str(workflow_id),
         "name": name,
@@ -129,6 +178,7 @@ def upsert_workflow_state(
     if managed is not None:
         # O mesmo save confirmado avança o namespace remote_tree (preservando pasta/projeto dele),
         # e o registro legado volta a espelhá-lo como no sync; outros namespaces ficam intocados.
+        managed.pop("shared_file_with", None)
         managed.update({key: value for key, value in workflows[str(workflow_id)].items() if key != "remote_project_id"})
         workflows[str(workflow_id)] = dict(managed)
     save_state(root, state, profile)

@@ -1216,7 +1216,7 @@ TOOLS: dict[str, ToolDef] = {
         lambda args: _cloud_organization(args, "workflow"),
     ),
     "n8n_cloud_sync": ToolDef(
-        "n8n_cloud_sync", "Planeja/aplica árvore remota ao disco por IDs; preserva saída de escopo sem excluir e não altera o remoto. rebind reassocia o namespace após troca de chave/pasta do repo; rebaseline registra bases de projetos antigos sem tocar arquivos.",
+        "n8n_cloud_sync", "Planeja/aplica árvore remota ao disco por IDs; preserva saída de escopo sem excluir e não altera o remoto. rebind reassocia o namespace após troca de chave/pasta do repo; rebaseline registra bases de projetos antigos; com write=true também remove dos arquivos os pinData/staticData vazios que a versão anterior gravava (listados em strip_operational no plano), sem tocar edições locais. Snapshots operacionais não vazios só saem pela CLI (--strip-operational).",
         _schema({"action": _str("Operação.", default="plan", enum=["plan", "pull", "rebind", "rebaseline"]),
                  "remote_project_id": _str("ID remoto do projeto."), "remote_folder_id": _str("ID da pasta; 0 raiz."),
                  "recursive": {"type": "boolean", "description": "Inclui subpastas; omissão preserva profile."},

@@ -34,11 +34,11 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import upsert_workflow_state
+from common.sync_state import sync_content_hash, upsert_workflow_state
 from n8n_cloud.remote_sync import connection_host
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
-from common.workflow_model import create_workflow_dto, workflow_hash
+from common.workflow_model import create_workflow_dto
 from n8n_cloud.workflow_write import discover_write_contract, publication, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
 from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file, save_workflow
@@ -90,11 +90,13 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         save_workflow(path, data)
         observed, state = reconcile_save(client, str(workflow_id), dto)
         if state == "saved":
+            # Como no pull: pinData/staticData que o arquivo não traz são runtime do remoto (o poller os grava) e ficam fora da base.
+            ignored = [field for field in ("pinData", "staticData") if field not in data]
             upsert_workflow_state(
                 root, profile=profile, workflow_id=str(workflow_id), name=observed.get("name"),
-                file=path, remote_updated_at=observed.get("updatedAt"), remote_hash=workflow_hash(observed),
-                connection_identity=_identity(client, profile, root), local_hash=workflow_hash(data),
-                host=connection_host(client),
+                file=path, remote_updated_at=observed.get("updatedAt"), remote_hash=sync_content_hash(observed, ignored),
+                ignored_operational_fields=ignored, connection_identity=_identity(client, profile, root),
+                local_hash=sync_content_hash(data), host=connection_host(client),
             )
     activated = False
     published = None

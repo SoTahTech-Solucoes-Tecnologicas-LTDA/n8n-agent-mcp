@@ -36,14 +36,14 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.sync_state import _tree_record_for_file, load_state, upsert_workflow_state, sync_content_hash
+from common.sync_state import _tree_record_for_file, ids_on_file, load_state, shared_file_ids, upsert_workflow_state, sync_content_hash
 from common.api import N8nApiError
 from common.capabilities import _identity, request_schema
 from common.workflow_model import update_workflow_dto, publication_status
 from common.remote_scope import selected_workflow_context, validate_selected_detail
 from n8n_cloud.workflow_write import discover_write_contract, publication, preserve_omitted_operational, reconcile_save
 from n8n_cloud._shared import add_cloud_args, build_client, handle_cloud_error, validate_before_push
-from n8n_cloud.remote_sync import connection_host, tree_layout_enabled
+from n8n_cloud.remote_sync import connection_host, shared_file_step, tree_layout_enabled
 from n8n_local._shared import project_root, read_workflow_json, resolve_workflow_file
 
 
@@ -57,6 +57,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--activate-after", action="store_true", help="Deprecated: explicit publish after saving draft; prefer cloud publish.")
     parser.add_argument("--force", action="store_true", help="Explicitly overwrite remote divergence/no sync base; does not bypass safe draft capability checks.")
     return parser
+
+
+def _relative(root: Path, path: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, path: Path, identity: str, host: str,
@@ -74,10 +81,7 @@ def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, 
             return (f"Arquivo de namespace remote_tree ligado a outra identidade da conexão (chave girada ou pasta movida): "
                     f"rode `n8n-agent cloud sync rebind --profile {profile}` e, após revisar o plano, repita com --write.")
     if not record and tracked:
-        try:
-            relative = shlex.quote(path.resolve().relative_to(root.resolve()).as_posix())
-        except ValueError:
-            relative = shlex.quote(str(path))
+        relative = shlex.quote(_relative(root, path))
         compare = (f"compare com `n8n-agent local diff {relative} --against {shlex.quote(tracked)}` e leve as mudanças ao arquivo rastreado"
                    if (root / tracked).is_file() else f"se este arquivo é aquele, renomeado ou movido, volte-o para {tracked} e repita o push")
         adopt = "" if tree_layout_enabled(root) else (f" Para adotar este arquivo, descartando as edições dele, rode "
@@ -88,12 +92,21 @@ def _missing_base_step(root: Path, state: dict, record: dict, workflow_id: str, 
         return "Sem base registrada para este arquivo nesta conexão: faça pull explícito (`cloud pull <id> --path <arquivo>`) ou use --force após revisar."
     if record.get("connection_identity") in (None, "", identity):
         return (f"Base de versão anterior ou incompleta (sem identidade da conexão ou hashes): rode `n8n-agent cloud sync rebaseline "
-                f"--profile {profile} --id {wid}` e, após revisar o plano, repita com --write; o rebaseline não altera arquivos e só "
-                "registra base comprovada.")
+                f"--profile {profile} --id {wid}` e, após revisar o plano, repita com --write; o rebaseline só "
+                "registra base comprovada e, do arquivo, só remove pinData/staticData vazios.")
     if (record.get("host") or None) not in (None, host):
         return "Base registrada para outro host (outra conexão): use o profile e a conexão daquele host; bases não atravessam hosts."
     return (f"Base registrada por outra identidade da conexão (chave girada ou pasta movida?): confirme e rode "
             f"`n8n-agent cloud sync rebaseline --profile {profile} --id {wid} --adopt-other-identity`; para outra instância, faça pull nesta conexão.")
+
+
+def _diverged_step(root: Path, profile: str, workflow_id: str, path: Path) -> str:
+    p, wid, relative = shlex.quote(profile), shlex.quote(workflow_id), shlex.quote(_relative(root, path))
+    refresh = (f"`n8n-agent cloud sync pull --write --force --profile {p}` (revise o plano antes)" if tree_layout_enabled(root)
+               else f"`n8n-agent cloud pull {wid} --path {relative} --profile {p}`")
+    return (f"O remoto mudou desde a base registrada (UI ou outro agente). Compare com `n8n-agent cloud diff {wid} --against {relative} "
+            f"--profile {p}`; para manter a edição com proteção, guarde-a (o arquivo é versionado no Git), atualize com {refresh}, "
+            "reaplique a edição e repita o push.")
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
@@ -130,6 +143,12 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         record = _tree_record_for_file(root, state, str(workflow_id), path, identity) or {}
     host = connection_host(client)
     if not getattr(args, "force", False):
+        shared = shared_file_ids(root, state, str(workflow_id), path) if record else []
+        if shared:
+            # Arquivo de mais de um ID (227cd92: slug igual): o conteúdo pode ser de outro workflow; nenhuma base vale para ele.
+            return {"file": path, "pushed": False, "blocked": True, "reason": "shared_file", "validation": validation,
+                    "next_step": shared_file_step(root, str(state.get("profile") or "default"), _relative(root, path),
+                                                  ids_on_file(root, state, path), sorted({str(workflow_id), *shared}))}
         if not record.get("remote_hash") or record.get("connection_identity") != identity:
             return {"file": path, "pushed": False, "blocked": True, "reason": "missing_sync_base_for_connection", "validation": validation,
                     "next_step": _missing_base_step(root, state, record, str(workflow_id), path, identity, host,
@@ -140,7 +159,8 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
                                  "defasado): remova esses campos do arquivo e repita o push; o remoto mantém os dele."}
         if record["remote_hash"] != sync_content_hash(remote, record.get("ignored_operational_fields")):
             return {"file": path, "pushed": False, "blocked": True, "reason": "remote_diverged", "validation": validation,
-                    "publication": publication_status(remote)}
+                    "publication": publication_status(remote),
+                    "next_step": _diverged_step(root, str(state.get("profile") or "default"), str(workflow_id), path)}
     contract = discover_write_contract(client, root=root, profile=profile)
     if publication_status(remote)["published"] and not contract["draft_parameter"]:
         return {"file": path, "pushed": False, "blocked": True, "reason": "safe_draft_save_not_proven", "validation": validation}
