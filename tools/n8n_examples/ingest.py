@@ -16,6 +16,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
+from common.fs import cli_path
 from common.n8n_index import node_incoming, node_outgoing, parse_workflow
 from common.text import compile_user_regex
 from common.toon import dump as dump_toon
@@ -28,7 +29,7 @@ from n8n_examples._shared import (
     save_manifest,
     upsert_manifest_record,
 )
-from n8n_local._shared import iter_workflow_files, project_root, read_workflow_json, resolve_workflow_file
+from n8n_local._shared import iter_workflow_files, local_root, read_workflow_json, resolve_workflow_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _candidate_paths(args: argparse.Namespace) -> list[Path]:
-    root = project_root(args)
+    root = local_root(args)
     if args.all:
         return iter_workflow_files(root, args, folder=args.folder)
     if not args.workflow:
@@ -86,7 +87,7 @@ def _example_payload(path: Path, root: Path, workflow_name: str, node: dict[str,
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
-    root = project_root(args)
+    root = local_root(args)
     out_root = example_root(root, args.out)
     manifest = load_manifest(out_root)
     warnings: list[dict[str, object]] = []
@@ -139,7 +140,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
                 "credential_types": sorted(credentials.keys()) if isinstance(credentials, dict) else [],
             }
             record["file"] = example_relative_path(record).as_posix()
-            destination = out_root / record["file"]
+            destination = cli_path(out_root, record["file"], label="exemplo")
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(dump_toon({**record, **example}) + "\n", encoding="utf-8")
             upsert_manifest_record(manifest, record)

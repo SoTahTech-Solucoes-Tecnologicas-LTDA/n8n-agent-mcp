@@ -50,7 +50,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.excludes import load_excludes
-from common.fs import iter_dirs, iter_files
+from common.fs import guard_cli_paths, iter_dirs, iter_files
 from common.runtime import resolve_root
 from common.text import human_size
 
@@ -118,6 +118,7 @@ def matches_path(
 
 def collect_matches(args: argparse.Namespace) -> dict[str, object]:
     root = resolve_root(args.root)
+    guard_cli_paths(args, root)
     name_terms = [term.lower() for term in args.name]
     if args.query:
         name_terms.append(args.query.lower())

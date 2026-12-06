@@ -58,7 +58,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.fs import looks_like_text, read_text, resolve_input_path
+from common.fs import cli_path, guard_cli_paths, looks_like_text, read_text
 from common.runtime import resolve_root
 from common.text import clip
 
@@ -125,6 +125,7 @@ def merged_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     root = resolve_root(args.root)
+    guard_cli_paths(args, root)
     path_value = args.path or args.file_path
     if not path_value:
         raise SystemExit("Informe um arquivo via path posicional ou --file.")
@@ -137,7 +138,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         args.start_line = int(match.group(1))
         args.end_line = int(match.group(2))
 
-    path = resolve_input_path(root, path_value)
+    path = cli_path(root, path_value, label="arquivo")
     if not path.exists():
         raise SystemExit(f"Arquivo não encontrado: {path}")
     if not looks_like_text(path):

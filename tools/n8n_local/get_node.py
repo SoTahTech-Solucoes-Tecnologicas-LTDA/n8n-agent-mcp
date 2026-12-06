@@ -39,7 +39,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.n8n_index import find_node, node_incoming, node_outgoing, parse_workflow
-from n8n_local._shared import line_range_text, project_root, read_workflow_json, resolve_workflow_file
+from n8n_local._shared import line_range_text, local_root, read_workflow_json, resolve_workflow_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     workflow_map = parse_workflow(path)
     node_info = find_node(workflow_map, args.id or args.name)
@@ -65,7 +65,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
             "file": path,
             "node": node_info.name,
             "lines": f"{node_info.lines[0]}-{node_info.lines[1]}",
-            "raw_json": line_range_text(path, *node_info.lines),
+            "raw_json": line_range_text(path, *node_info.lines, root=root),
         }
 
     data = read_workflow_json(path)

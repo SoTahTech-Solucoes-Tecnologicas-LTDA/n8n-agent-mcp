@@ -17,7 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from n8n_examples._shared import display_record, example_root, load_manifest, read_example
-from n8n_local._shared import project_root
+from n8n_local._shared import local_root
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,7 +56,7 @@ def _matches(record: dict[str, Any], *, node_type: str | None, full_type: str | 
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
-    root = project_root(args)
+    root = local_root(args)
     out_root = example_root(root, args.out)
     manifest = load_manifest(out_root)
     hits: list[dict[str, Any]] = []

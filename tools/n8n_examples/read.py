@@ -17,7 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from n8n_examples._shared import example_root, find_record, read_example
-from n8n_local._shared import project_root
+from n8n_local._shared import local_root
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
-    root = project_root(args)
+    root = local_root(args)
     out_root = example_root(root, args.out)
     record = find_record(out_root, args.ref)
     if not record:
@@ -44,7 +44,10 @@ def render_text(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    payload = collect_payload(args)
+    try:
+        payload = collect_payload(args)
+    except ValueError as exc:  # entrada do manifest fora da biblioteca ou na área de segredos
+        raise SystemExit(str(exc)) from None
     emit_result(args, payload, render_text)
 
 

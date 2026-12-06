@@ -37,7 +37,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 from common.cli import add_common_output_args, emit_result
 from common.n8n_index import coerce_workflow_data
-from n8n_local._shared import node_line_index, project_root, read_workflow_json, resolve_workflow_file, structural_diff_data
+from n8n_local._shared import local_root, node_line_index, read_workflow_json, resolve_workflow_file, structural_diff_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -62,7 +62,7 @@ def _git_head_json(path: Path, root: Path) -> dict[str, object]:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     after = read_workflow_json(path)
     if args.against == "git":
@@ -71,7 +71,7 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         side_a_label = "git_HEAD"
         side_a_lines = None
     else:
-        against_path = resolve_workflow_file(root, args.against, args)
+        against_path = resolve_workflow_file(root, args.against, args, label="--against")
         before = read_workflow_json(against_path)
         against = str(against_path)
         side_a_label = "against_file"

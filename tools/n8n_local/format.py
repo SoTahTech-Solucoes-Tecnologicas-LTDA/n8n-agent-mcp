@@ -36,7 +36,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from n8n_local._shared import canonical_workflow, iter_workflow_files, node_line_index, project_root, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data
+from n8n_local._shared import canonical_workflow, iter_workflow_files, local_root, node_line_index, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     if args.all:
         paths = iter_workflow_files(root, args, folder=args.folder)
     elif args.workflow:

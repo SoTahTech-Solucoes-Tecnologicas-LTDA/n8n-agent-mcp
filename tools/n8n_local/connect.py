@@ -41,7 +41,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from n8n_local._shared import node_line_index, project_root, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data, validate_workflow_data
+from n8n_local._shared import local_root, node_line_index, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data, validate_workflow_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -125,7 +125,7 @@ def _remove_connection(data: dict[str, object], source: str, target: str | None,
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     before = read_workflow_json(path)
     after = copy.deepcopy(before)

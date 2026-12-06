@@ -41,8 +41,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from common.fs import read_json
-from n8n_local._shared import node_line_index, project_root, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data, validate_workflow_data
+from n8n_local._shared import local_root, node_line_index, read_local_json, read_workflow_json, resolve_workflow_file, save_workflow, structural_diff_data, validate_workflow_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,7 +70,7 @@ def _parse_position(value: str) -> list[int | float]:
 
 def add_node_data(args: argparse.Namespace, node: dict[str, Any]) -> dict[str, object]:
     """Shared insertion engine for explicit add-node and catalogue scaffolding."""
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     before = read_workflow_json(path)
     after = copy.deepcopy(before)
@@ -98,7 +97,7 @@ def add_node_data(args: argparse.Namespace, node: dict[str, Any]) -> dict[str, o
 
 
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
-    params: dict[str, Any] = read_json(Path(args.params_file)) if args.params_file else {}
+    params: dict[str, Any] = read_local_json(local_root(args), args.params_file, label="--params-file") if args.params_file else {}
     node = {
         "parameters": params,
         "type": args.node_type,

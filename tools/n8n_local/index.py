@@ -39,7 +39,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from common.cli import add_common_output_args, emit_result
-from n8n_local._shared import project_root, resolve_workflow_file, workflow_map_payload
+from n8n_local._shared import local_root, resolve_workflow_file, workflow_map_payload
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,7 +71,7 @@ def render_text(payload: dict[str, object]) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    root = project_root(args)
+    root = local_root(args)
     path = resolve_workflow_file(root, args.workflow, args)
     try:
         payload = workflow_map_payload(

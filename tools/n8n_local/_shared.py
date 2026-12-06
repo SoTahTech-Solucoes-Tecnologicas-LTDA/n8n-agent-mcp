@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from common.excludes import load_excludes
-from common.fs import iter_files, read_json, read_text, resolve_input_path, write_json_canonical
+from common.fs import ProtectedPathError, cli_path, guard_cli_paths, iter_files, path_refusal, read_confined_text, read_json, read_text, write_json_canonical
 from common.n8n_index import coerce_workflow_data, parse_workflow
 from common.project_config import workflow_relative_path, workflow_slug, workflows_dir as configured_workflows_dir
 from common.runtime import display_path, resolve_root
@@ -71,6 +71,26 @@ def project_root(args: Any) -> Path:
     return resolve_root(getattr(args, "root", None))
 
 
+def local_root(args: Any) -> Path:
+    """Root das ferramentas locais, com --output e --excludes-file confinados antes de qualquer leitura ou escrita."""
+    root = project_root(args)
+    guard_cli_paths(args, root)
+    return root
+
+
+def read_local_json(root: Path, value: str, *, label: str) -> Any:
+    """JSON de argumento (--patch-file, --params-file) relativo ao diretório atual, confinado ao root."""
+    path = cli_path(root, value, label=label, base=Path.cwd())
+    try:
+        return json.loads(read_confined_text(root, path))
+    except ProtectedPathError as exc:
+        raise SystemExit(str(exc)) from None
+    except (OSError, UnicodeError):
+        raise SystemExit(f"{label} não encontrado ou ilegível: {value}.") from None
+    except ValueError as exc:
+        raise SystemExit(f"{label} não é JSON válido: {value} (linha {getattr(exc, 'lineno', '?')}).") from None
+
+
 def workflows_root(root: Path) -> Path:
     return configured_workflows_dir(root)
 
@@ -82,9 +102,10 @@ def iter_workflow_files(
     folder: str | None = None,
     extra_defaults: Iterable[str] | None = None,
 ) -> list[Path]:
+    # --folder parte de workflowsDir; ambos ficam dentro do root. Links para fora e a área de segredos são ignorados.
     base = workflows_root(root)
-    if folder:
-        base = resolve_input_path(base, folder)
+    base = cli_path(root, base / folder if folder else base, label="--folder" if folder else "workflowsDir")
+    refusal = path_refusal(root)
     excludes = load_excludes(args, root, extra_defaults=extra_defaults)
     files = [
         path
@@ -94,19 +115,15 @@ def iter_workflow_files(
             excludes=excludes,
             max_depth=getattr(args, "max_depth", None),
         )
-        if path.suffix == ".json"
+        if path.suffix == ".json" and refusal(path) is None
     ]
     return sorted(files)
 
 
-def resolve_workflow_file(root: Path, value: str, args: Any | None = None) -> Path:
-    path = resolve_input_path(root, value)
-    if path.is_file():
-        return path
-    wf_root = workflows_root(root)
-    path = resolve_input_path(wf_root, value)
-    if path.is_file():
-        return path
+def resolve_workflow_file(root: Path, value: str, args: Any | None = None, *, label: str = "workflow") -> Path:
+    for base in (root, workflows_root(root)):
+        if (base / value).is_file():
+            return cli_path(root, value, label=label, base=base)
 
     query = value.lower()
     matches: list[Path] = []
@@ -176,8 +193,9 @@ def workflow_record(path: Path, root: Path) -> dict[str, Any]:
     }
 
 
-def line_range_text(path: Path, start: int, end: int) -> str:
-    lines = read_text(path).splitlines()
+def line_range_text(path: Path, start: int, end: int, *, root: Path | None = None) -> str:
+    # Com root, a releitura confere o arquivo aberto (o trecho cru não pode vir de um link trocado após o parse).
+    lines = (read_confined_text(root, path, errors="ignore") if root else read_text(path)).splitlines()
     if not start or not end:
         return ""
     return "\n".join(lines[max(start - 1, 0) : min(end, len(lines))])
