@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
+
+from n8n_project.tty_menu import MenuOption
 
 
 _CLIENT_HINTS: dict[str, str] = {
@@ -229,6 +232,188 @@ def _format_sync_plan(sync_plan: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def known_profiles(root: Path, config: dict[str, Any], default_profile: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Collect known non-secret profile summaries for this repository and global instance names."""
+    from common.native_mcp import safe_url
+    from common.project_config import project_fingerprint, secret_store_path
+
+    repo_profiles = config.get("profiles") if isinstance(config.get("profiles"), dict) else {}
+    store_profiles: dict[str, Any] = {}
+    instance_names: list[str] = []
+    try:
+        store_path = secret_store_path()
+        if store_path.exists():
+            raw = json.loads(store_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                instance_names = sorted(k for k in (raw.get("instances") or {}) if isinstance(k, str) and k.strip())
+                projects = raw.get("projects") if isinstance(raw.get("projects"), dict) else {}
+                for key in (config.get("id"), project_fingerprint(root)):
+                    entry = projects.get(key) if key else None
+                    if isinstance(entry, dict) and isinstance(entry.get("profiles"), dict):
+                        for pname, pdata in entry["profiles"].items():
+                            if isinstance(pname, str) and isinstance(pdata, dict):
+                                store_profiles.setdefault(pname, pdata)
+    except (OSError, ValueError, TypeError):
+        pass
+
+    ordered_names = list(dict.fromkeys([default_profile, *sorted(repo_profiles), *sorted(store_profiles)]))
+    items: list[dict[str, Any]] = []
+    for name in ordered_names:
+        repo_entry = repo_profiles.get(name) if isinstance(repo_profiles.get(name), dict) else {}
+        store_entry = store_profiles.get(name) if isinstance(store_profiles.get(name), dict) else {}
+        parts: list[str] = []
+        ref = repo_entry.get("credentialRef") or store_entry.get("credentialRef")
+        host = repo_entry.get("host") or store_entry.get("host")
+        if ref:
+            parts.append(f"instância: {ref}")
+        elif host:
+            parts.append(f"host: {safe_url(str(host)) or host}")
+        remote = repo_entry.get("remote") if isinstance(repo_entry.get("remote"), dict) else {}
+        if "projectId" in remote:
+            parts.append(f"projeto: {remote['projectId'] or 'todos'}")
+        elif name in store_profiles and name not in repo_profiles:
+            parts.append("salvo no store pessoal")
+        elif not parts:
+            parts.append("novo / sem conexão salva")
+        items.append({"name": name, "summary": ", ".join(parts), "active": name == default_profile})
+    return items, instance_names
+
+
+def resolve_profile_answer(answer: str, profiles: list[dict[str, Any]], default_profile: str) -> str:
+    """Resolve numbered profile choice (`1..N`) or explicit profile name."""
+    value = answer.strip()
+    if not value:
+        return default_profile
+    if any(item.get("name") == value for item in profiles):
+        return value
+    if value.isdigit() and profiles:
+        index = int(value)
+        if 1 <= index <= len(profiles):
+            return str(profiles[index - 1]["name"])
+    return value
+
+
+def profile_menu_options(profiles: list[dict[str, Any]], default_profile: str) -> tuple[list[MenuOption], int]:
+    """Build TTY selector options for repository profiles plus custom creation."""
+    options = [
+        MenuOption(item["name"], item["name"], item.get("summary") or "")
+        for item in profiles
+    ]
+    options.append(MenuOption("__custom__", "+ Criar ou digitar outro profile...", "ex.: default, staging, prod, dev"))
+    default_index = next((idx for idx, opt in enumerate(options) if opt.value == default_profile), 0)
+    return options, default_index
+
+
+def mode_menu_options() -> list[MenuOption]:
+    return [
+        MenuOption("local-only", "local-only", "só arquivos locais e MCP/skill sem chamadas à rede"),
+        MenuOption("conectado", "conectado", "valida API REST do n8n, projeto, pastas e escopo"),
+    ]
+
+
+def instance_menu_options(listing: list[dict[str, Any]], selected: str | None) -> tuple[list[MenuOption], int]:
+    options = [
+        MenuOption(str(item["name"]), str(item["name"]), f"{item.get('host') or '-'}  [instância global]")
+        for item in listing
+    ]
+    options.append(MenuOption("direta", "direta", "host e API key exclusivos deste projeto/profile"))
+    options.append(MenuOption("__new_instance__", "+ Cadastrar nova instância global...", "salva no store pessoal para outros projetos"))
+    target = selected or "direta"
+    default_index = next((idx for idx, opt in enumerate(options) if opt.value == target), len(listing))
+    return options, default_index
+
+
+def project_menu_options(projects: dict[str, Any], current: str | None) -> tuple[list[MenuOption], int]:
+    data = [item for item in (projects.get("data") or []) if isinstance(item, dict) and item.get("id")]
+    options = [
+        MenuOption("todos", "todos", "todos os projetos acessíveis (sem restringir o repo a 1 projeto)"),
+    ]
+    for item in data:
+        options.append(MenuOption(str(item["id"]), str(item.get("name") or item["id"]), f"id: {item['id']} · tipo: {item.get('type') or '-'}"))
+    options.append(MenuOption("personal", "personal", "projeto pessoal (alias para listar/criar pastas)"))
+    if not data:
+        options.append(MenuOption("__custom_id__", "Informar ID real do projeto...", "veja URL .../projects/<ID>/workflows ou cloud api GET /workflows"))
+    options.append(MenuOption("__new_project__", "+ Criar novo projeto no n8n...", "POST /projects"))
+    target = current or "todos"
+    default_index = next((idx for idx, opt in enumerate(options) if opt.value == target), 0)
+    return options, default_index
+
+
+def personal_404_menu_options() -> list[MenuOption]:
+    return [
+        MenuOption("todos", "Mudar para 'todos'", "manipular todos os projetos acessíveis sem filtro de pasta (recomendado)"),
+        MenuOption("__custom_id__", "Informar ID real do projeto...", "copie o <ID> da URL .../projects/<ID>/workflows ou cloud api GET /workflows"),
+        MenuOption("keep_personal", "Manter 'personal' sem pastas", "conclui em bootstrap empty; pull exigirá ID real depois"),
+    ]
+
+
+def folder_menu_options(folders_data: list[dict[str, Any]], current: str | None) -> tuple[list[MenuOption], int]:
+    ordered = order_folders(folders_data)
+    options = [
+        MenuOption("todas", "todas (sem filtro de pasta)", "inclui todas as pastas e a raiz do projeto"),
+        MenuOption("0", "/ (raiz do projeto)", "somente workflows na raiz, folderId=0"),
+    ]
+    for depth, folder in ordered:
+        prefix = f"{'  ' * depth}{'├─ ' if depth else ''}"
+        wcount = folder.get("workflowCount")
+        wf_info = f" · {wcount} wfs" if isinstance(wcount, int) else ""
+        options.append(MenuOption(str(folder["id"]), f"{prefix}{folder.get('name') or '(sem nome)'}", f"id: {folder['id']}{wf_info}"))
+    options.append(MenuOption("__new_folder__", "+ Criar nova pasta...", "POST /folders"))
+    target = current or "todas"
+    default_index = next((idx for idx, opt in enumerate(options) if opt.value == target), 0)
+    return options, default_index
+
+
+def bootstrap_menu_options(all_projects: bool) -> list[MenuOption]:
+    pull_hint = "baixa workflows dos projetos acessíveis conforme escopo" if all_projects else "baixa workflows do projeto/pasta"
+    return [
+        MenuOption("empty", "empty", "prepara estrutura local sem baixar workflows agora"),
+        MenuOption("pull", "pull", pull_hint),
+    ]
+
+
+def scope_menu_options(prior_scope: dict[str, Any]) -> list[MenuOption]:
+    mode = prior_scope.get("mode") or "manifest"
+    tags = prior_scope.get("tags") or []
+    ids = prior_scope.get("workflowIds") or []
+    regex = prior_scope.get("nameRegex")
+    if mode == "all":
+        current = "atual: mode=all (todo o projeto/instância)"
+    elif tags or ids or regex:
+        current = f"atual: manifest (tags={len(tags)}, ids={len(ids)}, regex={'sim' if regex else 'não'})"
+    else:
+        current = "atual: manifest vazio (matched=0 até definir filtros ou mode=all)"
+    return [
+        MenuOption("keep", "Manter escopo atual", current),
+        MenuOption("tags", "Filtrar por tags", "recomendado para projetos segmentados (tags no topo do workflow)"),
+        MenuOption("regex", "Filtrar por regex no nome", "ex.: ^\\[PROD\\]|cliente-"),
+        MenuOption("ids", "Filtrar por IDs específicos", "lista de workflowIds separados por vírgula"),
+        MenuOption("all", "Incluir todos os workflows (mode=all)", "enxerga todo o projeto/instância sem filtro extra"),
+    ]
+
+
+def client_menu_options(available: tuple[str, ...]) -> list[MenuOption]:
+    return [MenuOption(name, name, _CLIENT_HINTS.get(name, "")) for name in available]
+
+
+def native_auth_menu_options() -> list[MenuOption]:
+    return [
+        MenuOption("token", "Access Token (Bearer token)", "copiado em Settings → Instance-level MCP → Connect; habilita doctor --native e catálogo"),
+        MenuOption("oauth", "OAuth no cliente oficial", "não salva token aqui (OAuth é feito no cliente; doctor --native fica sem token)"),
+    ]
+
+
+def _format_profiles(profiles: list[dict[str, Any]], instances: list[str] | None = None) -> str:
+    lines = ["\nProfiles disponíveis para este projeto:"]
+    for idx, item in enumerate(profiles, start=1):
+        tag = " [atual]" if item.get("active") else ""
+        lines.append(f"  [{idx}] {item['name']}{tag}  ({item.get('summary') or '-'})")
+    lines.append("Dica: escolha o número acima, Enter usa o padrão, ou digite qualquer nome novo (ex.: dev, staging, prod).")
+    if instances:
+        lines.append(f"Instâncias globais salvas no store: {', '.join(instances)} (configuradas no passo de conexão).")
+    return "\n".join(lines)
+
+
 def _format_clients(available: list[str]) -> str:
     lines = ["\nClientes para registrar MCP + skill neste projeto:"]
     for idx, name in enumerate(available, start=1):
@@ -254,6 +439,8 @@ def format_terminal_event(raw: str) -> str:
             "  • 'Profile' separa conexões e estado no mesmo repositório (ex.: default, staging, prod, dev).\n"
             "  • 'Modo': [1] local-only (só arquivos locais) | [2] conectado (conecta na REST API do n8n)."
         )
+    if "profiles" in payload:
+        return _format_profiles(payload["profiles"], payload.get("global_instances"))
     if "instances" in payload:
         return _format_instances(payload["instances"])
     if "projects" in payload:

@@ -17,7 +17,7 @@ TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
-from common.cli import add_common_output_args, emit_result
+from common.cli import add_common_output_args, common_output_subparser, emit_result
 from common.api import N8nApiError, N8nClient
 from common.file_lock import FileLockError
 from common.gitignore_check import git_toplevel
@@ -46,9 +46,10 @@ COMMAND_HELP = "sem shell; executado só quando uma conexão precisa do valor, q
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gerencia credenciais locais do n8n-agent.")
     add_common_output_args(parser, include_max_results=False)
+    common = common_output_subparser(include_max_results=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    set_cmd = subparsers.add_parser("set", help="Salva credenciais para um perfil.")
+    set_cmd = subparsers.add_parser("set", parents=[common], help="Salva credenciais para um perfil.")
     set_cmd.add_argument("--profile")
     set_cmd.add_argument("--host", help="Host do registro; a chave do registro só é enviada a ele.")
     set_cmd.add_argument("--api-key", help="Evite: fica no histórico do shell. Prefira --api-key-stdin ou --api-key-command.")
@@ -65,10 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Segredo extra KEY=VALUE. Pode repetir.",
     )
 
-    list_cmd = subparsers.add_parser("list", help="Lista perfis com status redigido.")
+    list_cmd = subparsers.add_parser("list", parents=[common], help="Lista perfis com status redigido.")
     list_cmd.add_argument("--instances", action="store_true", help="Inclui instâncias globais salvas.")
 
-    test_cmd = subparsers.add_parser("test", help="Testa host/API key do profile chamando a API n8n.")
+    test_cmd = subparsers.add_parser("test", parents=[common], help="Testa host/API key do profile chamando a API n8n.")
     test_cmd.add_argument("--profile")
     test_cmd.add_argument("--timeout", type=int, default=15)
     test_cmd.add_argument(

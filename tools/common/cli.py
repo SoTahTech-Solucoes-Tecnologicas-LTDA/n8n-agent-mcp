@@ -19,45 +19,58 @@ def add_common_output_args(
     include_context_lines: bool = False,
     include_max_depth: bool = False,
     include_format_overrides: bool = True,
+    suppress_defaults: bool = False,
 ) -> None:
+    def _d(value: Any) -> Any:
+        return argparse.SUPPRESS if suppress_defaults else value
+
     parser.add_argument(
         "--root",
+        default=_d(None),
         help="Pasta raiz analisada. Padrão: N8N_AGENT_ROOT ou diretório atual.",
     )
     if include_format_overrides:
-        parser.add_argument("--format", choices=("toon", "json", "text"), default="toon")
-    else:
+        parser.add_argument("--format", choices=("toon", "json", "text"), default=_d("toon"))
+    elif not suppress_defaults:
         parser.set_defaults(format="text")
-    parser.add_argument("--output", help="Arquivo de saída opcional.")
+    parser.add_argument("--output", default=_d(None), help="Arquivo de saída opcional.")
     if include_summary:
-        parser.add_argument("--summary-only", action="store_true")
+        parser.add_argument("--summary-only", action="store_true", default=_d(False))
     if include_max_results:
-        parser.add_argument("--max-results", type=int, default=10)
+        parser.add_argument("--max-results", type=int, default=_d(10))
     if include_max_depth:
-        parser.add_argument("--max-depth", type=int)
+        parser.add_argument("--max-depth", type=int, default=_d(None))
     if include_context_lines:
-        parser.add_argument("--context-lines", type=int, default=0)
+        parser.add_argument("--context-lines", type=int, default=_d(0))
     parser.add_argument(
         "--include",
         action="append",
-        default=[],
+        default=_d([]),
         help="Glob relativo. Aceita repetição e listas separadas por vírgula.",
     )
     parser.add_argument(
         "--exclude",
         action="append",
-        default=[],
+        default=_d([]),
         help="Glob relativo extra para exclusão. Aceita repetição e vírgulas.",
     )
-    parser.add_argument("--excludes-file", help="Arquivo TOML ou KEY=VALUE com exclusões extras.")
-    parser.add_argument("--no-default-excludes", action="store_true")
+    parser.add_argument("--excludes-file", default=_d(None), help="Arquivo TOML ou KEY=VALUE com exclusões extras.")
+    parser.add_argument("--no-default-excludes", action="store_true", default=_d(False))
     parser.add_argument(
         "--include-all",
         action="store_true",
+        default=_d(False),
         help="Ignora todas as exclusões. Use só quando fizer sentido varrer tudo.",
     )
-    parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--quiet", action="store_true", default=_d(False))
+    parser.add_argument("--verbose", action="store_true", default=_d(False))
+
+
+def common_output_subparser(**kwargs: Any) -> argparse.ArgumentParser:
+    """Create a parent parser with SUPPRESS defaults so common flags work after subcommands too."""
+    sub = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    add_common_output_args(sub, suppress_defaults=True, **kwargs)
+    return sub
 
 
 def json_ready(value: Any) -> Any:

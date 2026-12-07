@@ -798,3 +798,132 @@ def test_todos_mode_allows_operating_all_projects_and_pulling_flat_scope(sandbox
     # Combining todos with folder selection/creation fails cleanly before writes.
     with pytest.raises(setup.SetupError, match="exige --remote-project-id específico"):
         run(connected(sandbox, remote_project_id="todos", remote_folder_id="f1"))
+
+
+def test_subcommand_cli_accepts_format_after_subcommand_and_mcp_scope_read(sandbox, monkeypatch):
+    import mcp_server
+    from n8n_project import config as cfg_cli, context as ctx_cli, credentials as cred_cli, mode as mode_cli, profile as prof_cli, scope as scope_cli
+
+    for mod, sub in ((scope_cli, "show"), (cfg_cli, "show"), (prof_cli, "list"), (mode_cli, "show"), (ctx_cli, "show"), (cred_cli, "list")):
+        parser = mod.build_parser()
+        assert parser.parse_args(["--format", "json", sub]).format == "json"
+        assert parser.parse_args([sub, "--format", "toon"]).format == "toon"
+
+    assert run({"root": sandbox, "local_only": True})["status"] == "prepared"
+    monkeypatch.setattr(mcp_server, "PROJECT_ROOT", sandbox)
+    out = mcp_server._invoke_tool(mcp_server.TOOLS["project_scope_read"], {"format": "toon"})
+    assert "mode: manifest" in out
+
+
+def test_tty_menu_state_navigation_filter_and_pty_roundtrip(monkeypatch):
+    import os
+    import pty
+    from n8n_project.tty_menu import MenuOption, MenuState, tty_select
+
+    opts = [
+        MenuOption("codex", "codex", "Codex CLI"),
+        MenuOption("claude", "claude", "Claude Code"),
+        MenuOption("gemini", "gemini", "Gemini CLI"),
+    ]
+    state = MenuState("Clientes", opts, multi=True)
+    state.handle_key("DOWN")
+    state.handle_key(" ")  # check claude
+    state.handle_key("/")
+    for ch in "gem":
+        state.handle_key(ch)
+    assert [o.value for o in state.filtered()] == ["gemini"]
+    state.handle_key(" ")  # check gemini while filtered
+    state.handle_key("ESC")  # clear filter without losing claude
+    assert state.selected_values() == ["claude", "gemini"]
+    rendered = state.render_lines(cols=42, max_rows=2)
+    assert any("mostrando 1-2 de 3" in line for line in rendered)
+
+    master, slave = pty.openpty()
+    try:
+        slave_in = os.fdopen(os.dup(slave), "r", encoding="utf-8", closefd=True)
+        slave_out = os.fdopen(os.dup(slave), "w", encoding="utf-8", closefd=True)
+        monkeypatch.setattr(sys, "stdin", slave_in)
+        keys = iter(["DOWN", "\r"])
+        picked = tty_select(
+            "Escolha",
+            [MenuOption("a", "A"), MenuOption("b", "B")],
+            stream=slave_out,
+            key_reader=lambda _fd: next(keys),
+        )
+        assert picked == ["b"]
+    finally:
+        slave_in.close()
+        slave_out.close()
+        os.close(master)
+        os.close(slave)
+
+
+def test_setup_interactive_selectors_profile_scope_and_native_auth(sandbox, api):
+    from common.native_mcp import native_connection
+    from common.project_config import set_project_credentials
+    from n8n_project.setup_ui import known_profiles
+
+    set_project_credentials(sandbox, instance="shared-prod", host=api.host, api_key=api.api_key, link=False)
+    selected_titles = []
+
+    def fake_select(title, opts, **kw):
+        selected_titles.append((title, [o.value for o in opts]))
+        if title.startswith("Profile"):
+            return ["__custom__"]
+        if title.startswith("Modo"):
+            return ["conectado"]
+        if title.startswith("Conexão REST"):
+            return ["shared-prod"]
+        if title.startswith("Projeto remoto"):
+            return ["todos"]
+        if title.startswith("Conteúdo inicial"):
+            return ["empty"]
+        if title.startswith("Escopo cloud"):
+            return ["all"]
+        if title.startswith("Clientes"):
+            return ["codex", "claude"]
+        if title.startswith("Configurar MCP nativo"):
+            return ["yes"]
+        if title.startswith("Autenticação do MCP nativo"):
+            return ["oauth"]
+        return [opts[0].value]
+
+    hidden_calls = []
+    res = run(
+        {"root": sandbox},
+        interactive=True,
+        select=fake_select,
+        prompt=lambda q: "staging" if "novo profile" in q else ("https://example.test/mcp-server/http" if "Server URL nativo" in q else ""),
+        hidden=lambda q: hidden_calls.append(q) or "",
+    )
+    assert res["status"] == "prepared" and res["profile"] == "staging"
+    assert hidden_calls == []  # OAuth chosen: no token prompt
+    assert json.loads((sandbox / ".n8n-agent/cloud-scope.json").read_text())["mode"] == "all"
+    assert native_connection(sandbox, "staging").url == "https://example.test/mcp-server/http"
+    assert native_connection(sandbox, "staging").token is None
+
+    # Profile selector discovers newly saved profile with safe metadata and no secrets.
+    profiles, instances = known_profiles(sandbox, json.loads((sandbox / "n8n-agent.json").read_text()), "default")
+    staging_entry = next(p for p in profiles if p["name"] == "staging")
+    assert "shared-prod" in staging_entry["summary"] and "todos" in staging_entry["summary"]
+    assert api.api_key not in json.dumps(profiles) and "shared-prod" in instances
+
+    # Choosing Access Token asks hidden input and stores nativeMcpToken.
+    def select_token(title, opts, **kw):
+        if title.startswith("Profile"):
+            return ["staging"]
+        if title.startswith("Configurar MCP nativo"):
+            return ["yes"]
+        if title.startswith("Autenticação do MCP nativo"):
+            return ["token"]
+        return fake_select(title, opts, **kw)
+
+    res_tok = run(
+        {"root": sandbox},
+        interactive=True,
+        select=select_token,
+        prompt=lambda q: "https://example.test/mcp-server/http" if "Server URL nativo" in q else "",
+        hidden=lambda q: "synthetic-native-bearer",
+    )
+    assert res_tok["status"] == "prepared"
+    assert native_connection(sandbox, "staging").token == "synthetic-native-bearer"

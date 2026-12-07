@@ -16,7 +16,7 @@ TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
-from common.cli import add_common_output_args, emit_result
+from common.cli import add_common_output_args, common_output_subparser, emit_result
 from common.cloud_scope import CLOUD_SCOPE_RELATIVE, load_cloud_scope, normalize_cloud_scope, write_cloud_scope
 from common.file_lock import FileLockError, root_lock
 from common.runtime import display_path, resolve_root
@@ -25,9 +25,10 @@ from common.runtime import display_path, resolve_root
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gerencia .n8n-agent/cloud-scope.json.")
     add_common_output_args(parser, include_max_results=False)
+    common = common_output_subparser(include_max_results=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    init = subparsers.add_parser("init", help="Cria cloud-scope.json versionável.")
+    init = subparsers.add_parser("init", parents=[common], help="Cria cloud-scope.json versionável.")
     init.add_argument("--mode", choices=("manifest", "all"), default="manifest")
     init.add_argument("--tag", action="append", default=[])
     init.add_argument("--name-regex")
@@ -35,12 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--active-only", action="store_true")
     init.add_argument("--force", action="store_true")
 
-    subparsers.add_parser("show", help="Mostra escopo cloud resolvido.")
+    subparsers.add_parser("show", parents=[common], help="Mostra escopo cloud resolvido.")
 
-    add = subparsers.add_parser("add", help="Adiciona workflow ID ao manifest.")
+    add = subparsers.add_parser("add", parents=[common], help="Adiciona workflow ID ao manifest.")
     add.add_argument("--workflow-id", action="append", required=True)
 
-    remove = subparsers.add_parser("remove", help="Remove workflow ID do manifest.")
+    remove = subparsers.add_parser("remove", parents=[common], help="Remove workflow ID do manifest.")
     remove.add_argument("--workflow-id", action="append", required=True)
     return parser
 

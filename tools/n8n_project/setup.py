@@ -29,15 +29,28 @@ from n8n_project import init as project_init
 from n8n_project.doctor import diagnose
 from n8n_project.registration import CLIENTS, register_client
 from n8n_project.setup_ui import (
+    bootstrap_menu_options,
+    client_menu_options,
+    folder_menu_options,
     format_terminal_event,
+    instance_menu_options,
+    known_profiles,
+    mode_menu_options,
+    native_auth_menu_options,
     order_folders,
+    personal_404_menu_options,
+    profile_menu_options,
+    project_menu_options,
     resolve_bootstrap_answer,
     resolve_clients_answer,
     resolve_folder_answer,
     resolve_instance_answer,
     resolve_mode_answer,
+    resolve_profile_answer,
     resolve_project_answer,
+    scope_menu_options,
 )
+from n8n_project.tty_menu import MenuOption, can_use_tty_menu, tty_select
 
 
 class SetupError(ValueError):
@@ -485,13 +498,24 @@ def _direct_connection(root: Path, profile: str, options: dict[str, Any], creden
 
 
 def _ask_instance(prompt: Callable[[str], str], hidden: Callable[[str], str], display: Callable[[str], None], root: Path, profile: str,
-                  options: dict[str, Any], explicit: dict[str, Any]) -> bool:
+                  options: dict[str, Any], explicit: dict[str, Any], *, select: Callable[..., list[str]] | None = None) -> bool:
     """Assistente conectado: instância global (lista só nome e host, nunca chaves) ou conexão direta; True = direta."""
     from common.native_mcp import safe_url
     repo, stored, instances = _connection_sources(root, profile)
     listing = [{"name": name, "host": safe_url(_field(record, _HOST_FIELDS))} for name, record in sorted(instances.items()) if isinstance(record, dict)]
-    display(json.dumps({"instances": listing}, ensure_ascii=False))
-    raw_answer = _ask(prompt, "Conexão: instância global (nome existente ou novo) ou direta", _selected_instance(repo, stored, instances, options, explicit) or "direta")
+    default_selected = _selected_instance(repo, stored, instances, options, explicit)
+    if select is not None:
+        menu_opts, default_idx = instance_menu_options(listing, default_selected)
+        picked = select(
+            "Conexão REST com o n8n",
+            menu_opts,
+            default_index=default_idx,
+            note="Onde gerar a API key no n8n: Settings → n8n API → Create an API key.",
+        )[0]
+        raw_answer = _ask(prompt, "Nome da nova instância global") if picked == "__new_instance__" else picked
+    else:
+        display(json.dumps({"instances": listing}, ensure_ascii=False))
+        raw_answer = _ask(prompt, "Conexão: instância global (nome existente ou novo) ou direta", default_selected or "direta")
     try:
         answer = resolve_instance_answer(raw_answer, listing)
     except ValueError as exc:
@@ -752,7 +776,8 @@ def _artifacts(root: Path, sync: dict[str, Any], *, indices: bool, examples: boo
 
 
 def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Callable[[str], str] = input,
-              hidden: Callable[[str], str] = getpass.getpass, display: Callable[[str], None] = print) -> dict[str, Any]:
+              hidden: Callable[[str], str] = getpass.getpass, display: Callable[[str], None] = print,
+              select: Callable[..., list[str]] | None = None) -> dict[str, Any]:
     """Shared CLI/MCP engine; dry-run performs no writes and no network requests."""
     options = dict(options)
     if float(options.get("timeout", 15)) <= 0:
@@ -784,7 +809,18 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
         display(json.dumps({"root": str(root)}, ensure_ascii=False))
     config = load_project_config(root)
     profile = active_profile(config, options.get("profile"))
-    profile = _ask(prompt, "Profile", profile) if interactive else profile
+    if interactive:
+        profile_items, global_instances = known_profiles(root, config, profile)
+        if select is not None:
+            opts, idx = profile_menu_options(profile_items, profile)
+            note = "Perfis isolam conexões e escopo no mesmo projeto."
+            if global_instances:
+                note += f"\nInstâncias globais salvas no store: {', '.join(global_instances)} (usadas no passo de conexão)."
+            picked = select("Profile deste repositório", opts, default_index=idx, note=note)[0]
+            profile = _ask(prompt, "Nome do novo profile", profile) if picked == "__custom__" else picked
+        else:
+            display(json.dumps({"profiles": profile_items, "global_instances": global_instances}, ensure_ascii=False))
+            profile = resolve_profile_answer(_ask(prompt, "Profile", profile), profile_items, profile)
     journal_file = root / ".n8n-agent" / "state" / "setup" / (hashlib.sha256(profile.encode()).hexdigest()[:20] + ".json")
     choices: dict[str, Any] = {}
     if journal_file.exists():
@@ -809,7 +845,10 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             if options.get(key) or answer != shown:
                 options[key] = answer
         if options.get("local_only") is None:
-            options["local_only"] = resolve_mode_answer(_ask(prompt, "Modo (local-only/conectado)", "local-only")) != "conectado"
+            if select is not None:
+                options["local_only"] = select("Modo de operação", mode_menu_options(), default_index=0)[0] != "conectado"
+            else:
+                options["local_only"] = resolve_mode_answer(_ask(prompt, "Modo (local-only/conectado)", "local-only")) != "conectado"
     if options.get("local_only") is None and not options.get("dry_run"):
         raise SetupError("Escolha --local-only ou --connected (ou local_only no config JSON).")
     imposed_local = is_local_only(root)
@@ -892,7 +931,7 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if secret_store_path().resolve().is_relative_to(root.resolve()):
                     raise SetupError("O store pessoal precisa ficar fora do root; ajuste XDG_CONFIG_HOME antes de conectar.")
                 credentials = _credentials(root, profile)  # só o modo conectado usa o store pessoal
-                direct = interactive and _ask_instance(prompt, hidden, display, root, profile, options, explicit)
+                direct = interactive and _ask_instance(prompt, hidden, display, root, profile, options, explicit, select=select)
                 connection = None if direct else _instance_plan(root, profile, options, explicit, obtain_key=True)
                 options["instance"] = connection and connection["instance"]
                 if connection:
@@ -964,11 +1003,28 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 saved_remote = profile_data.get("remote") if isinstance(profile_data.get("remote"), dict) else {}
                 saved_project = saved_remote.get("projectId") or ("todos" if "projectId" in saved_remote else None)
                 if interactive:
-                    display(json.dumps({"projects": projects}, ensure_ascii=False))
+                    if select is None:
+                        display(json.dumps({"projects": projects}, ensure_ascii=False))
                     if not any(explicit.get(key) for key in _PROJECT_KEYS):
                         # A resposta é escolha desta execução: o padrão retoma, todos abre para todos os projetos, novo:NOME substitui.
                         current = options.get("remote_project_id") or ("novo:" + options["new_project"] if options.get("new_project") else saved_project or "todos")
-                        selected = resolve_project_answer(_ask(prompt, "Projeto: ID, personal, todos ou novo:NOME", str(current)), projects)
+                        if select is not None:
+                            opts, idx = project_menu_options(projects, str(current) if not options.get("new_project") else None)
+                            note = (
+                                f"Listagem de projetos indisponível ({projects.get('status')}); 'todos' funciona sem restringir a 1 ID."
+                                if projects.get("status") != "available"
+                                else "Escolha um projeto, 'todos' para todos acessíveis, ou crie um novo."
+                            )
+                            picked = select("Projeto remoto no n8n", opts, default_index=idx, note=note)[0]
+                            if picked == "__new_project__":
+                                selected = "novo:" + _ask(prompt, "Nome do novo projeto")
+                            elif picked == "__custom_id__":
+                                display("Onde achar o ID real: URL .../projects/<ID>/workflows ou `n8n-agent cloud api GET /workflows --param limit=5` (shared[].projectId).")
+                                selected = _ask(prompt, "ID real do projeto no n8n")
+                            else:
+                                selected = picked
+                        else:
+                            selected = resolve_project_answer(_ask(prompt, "Projeto: ID, personal, todos ou novo:NOME", str(current)), projects)
                         if selected.startswith("novo:") and not selected[5:].strip():
                             raise SetupError("Informe o nome do projeto após novo:; nenhuma mutação remota executada.")
                         choice = {"new_project": selected[5:].strip()} if selected.startswith("novo:") else {"remote_project_id": selected}
@@ -999,16 +1055,35 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     result["folders"] = folders
                     if not folders.get("complete"):
                         if interactive and project == "personal" and folders.get("status") == "not_found":
-                            display(json.dumps({"folders": folders}, ensure_ascii=False))
-                            replacement = _ask(prompt, "ID real do projeto (da URL /projects/<ID>; vazio mantém personal sem pastas)")
-                            if replacement and replacement != "personal":
+                            if select is not None:
+                                picked = select(
+                                    "Alias 'personal' retornou 404 na listagem de pastas",
+                                    personal_404_menu_options(),
+                                    note="Esta versão do n8n exige o ID real em GET /projects/{id}/folders.",
+                                )[0]
+                                if picked == "todos":
+                                    replacement = "todos"
+                                elif picked == "__custom_id__":
+                                    display("Onde achar o ID real: URL .../projects/<ID>/workflows ou `n8n-agent cloud api GET /workflows --param limit=5` (shared[].projectId).")
+                                    replacement = _ask(prompt, "ID real do projeto no n8n")
+                                else:
+                                    replacement = ""
+                            else:
+                                display(json.dumps({"folders": folders}, ensure_ascii=False))
+                                replacement = _ask(prompt, "ID real do projeto (ou 'todos' para todos; vazio mantém personal sem pastas)")
+                            if replacement.casefold() == "todos":
+                                project = "todos"
+                                options, origin, resolving_project = _apply_project_choice(
+                                    state, explicit, options, {"remote_project_id": "todos"}, origin=origin, resolving=resolving_project, changed=True
+                                )
+                            elif replacement and replacement != "personal":
                                 project = chosen_project = resource_id(replacement, label="remote projectId")
                                 options, origin, resolving_project = _apply_project_choice(
                                     state, explicit, options, {"remote_project_id": project}, origin=origin, resolving=resolving_project, changed=True
                                 )
                                 folders = list_folders(client, project)
                                 result["folders"] = folders
-                    if not folders.get("complete"):
+                    if project != "todos" and not folders.get("complete"):
                         can_skip_personal_folders = (
                             project == "personal"
                             and folders.get("status") == "not_found"
@@ -1033,58 +1108,93 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         elif options.get("bootstrap") == "pull" and not options.get("new_folder") and not interactive:
                             raise SetupError("Árvore personal vazia: informe ID real em --remote-project-id; ou solicite explicitamente --new-folder e revise sua criação. Nenhum recurso foi criado para obter identidade.")
                     options["remote_project_id"] = project
-                    uncertain_step = state["steps"].get("create_project", {})
-                    if explicit.get("remote_project_id") == chosen_project and uncertain_step.get("status") in _UNCERTAIN:
-                        # ID informado nesta execução: só o projeto visível na listagem com o nome da intenção resolve a incerteza.
-                        name = (uncertain_step.get("intent") or {}).get("name")
-                        listed = next((item for item in projects.get("data", []) if str(item.get("id")) == chosen_project), {})
-                        same = bool(listed and name) and _norm(listed.get("name")) == _norm(name)
-                        _resolve_uncertain(journal_path, state, "create_project", {"project_id": chosen_project}, result["pending"], same=same)
-                        if not same and resolving_project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
-                            # Outro projeto, não o da criação incerta: a pasta planejada para o projeto novo não vai para ele.
+                    if project != "todos":
+                        uncertain_step = state["steps"].get("create_project", {})
+                        if explicit.get("remote_project_id") == chosen_project and uncertain_step.get("status") in _UNCERTAIN:
+                            # ID informado nesta execução: só o projeto visível na listagem com o nome da intenção resolve a incerteza.
+                            name = (uncertain_step.get("intent") or {}).get("name")
+                            listed = next((item for item in projects.get("data", []) if str(item.get("id")) == chosen_project), {})
+                            same = bool(listed and name) and _norm(listed.get("name")) == _norm(name)
+                            _resolve_uncertain(journal_path, state, "create_project", {"project_id": chosen_project}, result["pending"], same=same)
+                            if not same and resolving_project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
+                                # Outro projeto, não o da criação incerta: a pasta planejada para o projeto novo não vai para ele.
+                                options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
+                                result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
+                        if origin is not None and origin != project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
+                            # Troca explícita (inclusive alias personal resolvido para outro ID): a pasta anterior não acompanha.
                             options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
                             result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
-                    if origin is not None and origin != project and not explicit.keys() & set(_FOLDER_KEYS) and any(options.get(key) for key in _FOLDER_KEYS):
-                        # Troca explícita (inclusive alias personal resolvido para outro ID): a pasta anterior não acompanha.
-                        options = {key: value for key, value in options.items() if key not in _FOLDER_KEYS}
-                        result["pending"].append("A troca de projeto descartou a pasta (seleção ou criação) do projeto anterior; informe --remote-folder-id ou --new-folder para usar uma pasta neste projeto.")
-                    given_folder = explicit.get("remote_folder_id")  # ID de pasta informado nesta execução
-                    if interactive and folders.get("complete"):
-                        display(json.dumps({"folders": folders}, ensure_ascii=False))
-                        ordered = order_folders(folders["data"])
-                        current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
-                        selection = resolve_folder_answer(_ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(current)), ordered)
-                        options = _folder_answer(options, selection, explicit)
-                        if selection != str(current):
-                            given_folder = options.get("remote_folder_id")
-                    if options.get("new_folder") and not options.get("remote_folder_id") and (created := _created(state, "create_folder", {"project_id": project, "name": options["new_folder"], "parent_id": options.get("parent_folder_id") or "0"})):
-                        options["remote_folder_id"] = created.get("folder_id")  # mesma pasta confirmada, p. ex. alias personal já resolvido
-                    folder_id = options.get("remote_folder_id")
-                    if folder_id and folder_id != "0" and not any(str(f["id"]) == str(folder_id) for f in folders["data"]):
-                        raise SetupError("Pasta selecionada não pertence ao projeto; confira --remote-folder-id.")
-                    uncertain_step = state["steps"].get("create_folder", {})
-                    if given_folder and given_folder == folder_id and uncertain_step.get("status") in _UNCERTAIN:
-                        # Pasta informada nesta execução: só a de mesmo nome e pai, no projeto da criação incerta, resolve a incerteza
-                        # (criação pelo alias personal: também pelo ID real do projeto pessoal, comprovado pelo homeProject da pasta).
-                        intent = uncertain_step.get("intent") or {}
-                        item = next((f for f in folders["data"] if str(f["id"]) == str(folder_id)), {}) if folder_id != "0" else {}
-                        home = item.get("homeProject") or {}
-                        in_project = intent.get("project_id") in {chosen_project, project} or (intent.get("project_id") == "personal" and home.get("type") == "personal" and str(home.get("id")) == project)
-                        parent = str(item.get("parentFolderId") or (item.get("parentFolder") or {}).get("id") or "0")
-                        _resolve_uncertain(journal_path, state, "create_folder", {"folder_id": folder_id, **({"resolved_project_id": project} if intent.get("project_id") != project else {})},
-                                           result["pending"], same=bool(item and intent.get("name")) and in_project and _norm(item.get("name")) == _norm(intent.get("name")) and parent == intent.get("parent_id", "0"))
+                        given_folder = explicit.get("remote_folder_id")  # ID de pasta informado nesta execução
+                        if interactive and folders.get("complete"):
+                            if select is not None:
+                                folder_opts, folder_idx = folder_menu_options(folders["data"], options.get("remote_folder_id"))
+                                picked = select("Pasta no projeto", folder_opts, default_index=folder_idx, note="Na UI do n8n, a pasta aparece em .../folders/<ID>.")[0]
+                                selection = ("nova:" + _ask(prompt, "Nome da nova pasta")) if picked == "__new_folder__" else picked
+                                current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
+                            else:
+                                display(json.dumps({"folders": folders}, ensure_ascii=False))
+                                ordered = order_folders(folders["data"])
+                                current = options.get("remote_folder_id") or ("nova:" + options["new_folder"] if options.get("new_folder") else "todas")
+                                selection = resolve_folder_answer(_ask(prompt, "Pasta: ID, 0 (raiz), todas ou nova:NOME", str(current)), ordered)
+                            options = _folder_answer(options, selection, explicit)
+                            if selection != str(current):
+                                given_folder = options.get("remote_folder_id")
+                        if options.get("new_folder") and not options.get("remote_folder_id") and (created := _created(state, "create_folder", {"project_id": project, "name": options["new_folder"], "parent_id": options.get("parent_folder_id") or "0"})):
+                            options["remote_folder_id"] = created.get("folder_id")  # mesma pasta confirmada, p. ex. alias personal já resolvido
+                        folder_id = options.get("remote_folder_id")
+                        if folder_id and folder_id != "0" and not any(str(f["id"]) == str(folder_id) for f in folders["data"]):
+                            raise SetupError("Pasta selecionada não pertence ao projeto; confira --remote-folder-id.")
+                        uncertain_step = state["steps"].get("create_folder", {})
+                        if given_folder and given_folder == folder_id and uncertain_step.get("status") in _UNCERTAIN:
+                            # Pasta informada nesta execução: só a de mesmo nome e pai, no projeto da criação incerta, resolve a incerteza
+                            # (criação pelo alias personal: também pelo ID real do projeto pessoal, comprovado pelo homeProject da pasta).
+                            intent = uncertain_step.get("intent") or {}
+                            item = next((f for f in folders["data"] if str(f["id"]) == str(folder_id)), {}) if folder_id != "0" else {}
+                            home = item.get("homeProject") or {}
+                            in_project = intent.get("project_id") in {chosen_project, project} or (intent.get("project_id") == "personal" and home.get("type") == "personal" and str(home.get("id")) == project)
+                            parent = str(item.get("parentFolderId") or (item.get("parentFolder") or {}).get("id") or "0")
+                            _resolve_uncertain(journal_path, state, "create_folder", {"folder_id": folder_id, **({"resolved_project_id": project} if intent.get("project_id") != project else {})},
+                                               result["pending"], same=bool(item and intent.get("name")) and in_project and _norm(item.get("name")) == _norm(intent.get("name")) and parent == intent.get("parent_id", "0"))
                 if interactive:
-                    display(json.dumps({"bootstrap_options": ["empty", "pull"], "all_projects": project == "todos"}, ensure_ascii=False))
-                    options["bootstrap"] = resolve_bootstrap_answer(_ask(prompt, "Conteúdo inicial (empty/pull)", options.get("bootstrap") or "empty"))
-                    if options["bootstrap"] == "pull" and not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
-                        tags = _ask(prompt, "Tags do escopo separadas por vírgula (vazio preserva escopo atual)")
-                        if tags:
-                            options["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
-                        else:
+                    if select is not None:
+                        boot_opts = bootstrap_menu_options(project == "todos")
+                        boot_idx = 0 if (options.get("bootstrap") or "empty") == "empty" else 1
+                        options["bootstrap"] = select("Conteúdo inicial dos workflows", boot_opts, default_index=boot_idx)[0]
+                        if not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
                             prior_scope = load_cloud_scope(root)["scope"]
-                            has_manifest = prior_scope.get("mode") == "manifest" and any(prior_scope.get(k) for k in ("tags", "workflowIds", "nameRegex"))
-                            if not has_manifest and _yes(prompt, "Nenhum filtro definido; puxar todos os workflows acessíveis (allow-all-scope)?"):
+                            scope_opts = scope_menu_options(prior_scope)
+                            scope_choice = select(
+                                "Escopo cloud (.n8n-agent/cloud-scope.json)",
+                                scope_opts,
+                                default_index=0,
+                                note="Define quais workflows `cloud list/status/pull --scope` enxergam por padrão.",
+                            )[0]
+                            if scope_choice == "tags":
+                                raw_tags = _ask(prompt, "Tags do escopo separadas por vírgula")
+                                if raw_tags:
+                                    options["tags"] = [t.strip() for t in raw_tags.split(",") if t.strip()]
+                            elif scope_choice == "regex":
+                                regex = _ask(prompt, "Regex no nome do workflow (ex.: ^\\[PROD\\]|cliente-)")
+                                if regex:
+                                    options["name_regex"] = regex
+                            elif scope_choice == "ids":
+                                raw_ids = _ask(prompt, "Workflow IDs separados por vírgula")
+                                if raw_ids:
+                                    options["workflow_ids"] = [i.strip() for i in raw_ids.split(",") if i.strip()]
+                            elif scope_choice == "all":
                                 options["allow_all_scope"] = True
+                    else:
+                        display(json.dumps({"bootstrap_options": ["empty", "pull"], "all_projects": project == "todos"}, ensure_ascii=False))
+                        options["bootstrap"] = resolve_bootstrap_answer(_ask(prompt, "Conteúdo inicial (empty/pull)", options.get("bootstrap") or "empty"))
+                        if options["bootstrap"] == "pull" and not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
+                            tags = _ask(prompt, "Tags do escopo separadas por vírgula (vazio preserva escopo atual)")
+                            if tags:
+                                options["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
+                            else:
+                                prior_scope = load_cloud_scope(root)["scope"]
+                                has_manifest = prior_scope.get("mode") == "manifest" and any(prior_scope.get(k) for k in ("tags", "workflowIds", "nameRegex"))
+                                if not has_manifest and _yes(prompt, "Nenhum filtro definido; puxar todos os workflows acessíveis (allow-all-scope)?"):
+                                    options["allow_all_scope"] = True
                 if interactive and project == "personal" and options.get("bootstrap") == "pull" and not options.get("new_folder"):
                     identity = _ask(prompt, "ID real pessoal para pull (árvore vazia não prova identidade; vazio adia pull)")
                     if identity:
@@ -1116,7 +1226,19 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
                     authorized_intent["existing_scope"] = load_cloud_scope(root)["scope"]
                 authorization_key = hashlib.sha256(json.dumps(authorized_intent, sort_keys=True).encode()).hexdigest()
-                authorized = authorization_key in state.get("authorized_plans", []) or bool(options.get("apply_remote")) or (interactive and bool(plan["remote"]) and _yes(prompt, "Autoriza as ações remotas deste plano?"))
+                if authorization_key in state.get("authorized_plans", []) or bool(options.get("apply_remote")):
+                    authorized = True
+                elif interactive and bool(plan["remote"]):
+                    if select is not None:
+                        authorized = select(
+                            "Autoriza as ações remotas deste plano?",
+                            [MenuOption("sim", "sim — aplicar agora", "executa criações/pull listados"), MenuOption("nao", "não — pausar e revisar depois", "nenhuma mutação remota enviada")],
+                            default_index=0,
+                        )[0] == "sim"
+                    else:
+                        authorized = _yes(prompt, "Autoriza as ações remotas deste plano?")
+                else:
+                    authorized = False
                 if authorized and authorization_key not in state.get("authorized_plans", []):
                     state.setdefault("authorized_plans", []).append(authorization_key)
                     _save(journal_path, state)
@@ -1227,11 +1349,19 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 if explicit.get("instance"):
                     result["pending"].append("Vínculo com a instância global adiado por local-only; o store pessoal não foi alterado.")
             if interactive and not options["clients"]:
-                display(json.dumps({"clients_menu": list(CLIENTS)}, ensure_ascii=False))
-                selected = _ask(prompt, "Clientes separados por vírgula (codex,claude,gemini,copilot; vazio adia)")
-                options["clients"] = resolve_clients_answer(selected, CLIENTS)
-                if any(client not in CLIENTS for client in options["clients"]):
-                    raise SetupError("Cliente inválido; escolha codex, claude, gemini ou copilot (ou números 1..4).")
+                if select is not None:
+                    options["clients"] = select(
+                        "Clientes para registrar MCP + skill neste projeto",
+                        client_menu_options(CLIENTS),
+                        multi=True,
+                        note="Espaço marca/desmarca • a marca todos • Enter confirma (nenhum = pular).",
+                    )
+                else:
+                    display(json.dumps({"clients_menu": list(CLIENTS)}, ensure_ascii=False))
+                    selected = _ask(prompt, "Clientes separados por vírgula (codex,claude,gemini,copilot; vazio adia)")
+                    options["clients"] = resolve_clients_answer(selected, CLIENTS)
+                    if any(client not in CLIENTS for client in options["clients"]):
+                        raise SetupError("Cliente inválido; escolha codex, claude, gemini ou copilot (ou números 1..4).")
             state["choices"]["clients"] = options["clients"]
             _save(journal_path, state)
             result["registrations"] = []
@@ -1251,19 +1381,37 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 result["pending"].append("Recarregue/aprove MCP e confirme descoberta da skill no cliente; registro em disco não confirma ativação.")
             native = bool(options.get("native")) and not local
             if interactive and not local and not native:
-                display(json.dumps({"native_mcp_hint": True}, ensure_ascii=False))
-                native = _yes(prompt, "Configurar MCP nativo opcional?")
+                if select is not None:
+                    native = select(
+                        "Configurar MCP nativo opcional do n8n?",
+                        [
+                            MenuOption("no", "não (pular)", "a API REST já cobre criação, edição e sync"),
+                            MenuOption("yes", "sim (conectar /mcp-server/http)", "adiciona busca nativa do catálogo n8n"),
+                        ],
+                        default_index=0,
+                    )[0] == "yes"
+                else:
+                    display(json.dumps({"native_mcp_hint": True}, ensure_ascii=False))
+                    native = _yes(prompt, "Configurar MCP nativo opcional?")
             if native:
                 native_url = options.get("native_url")
                 native_token = options.get("native_token")
                 if native_url:
                     from common.native_mcp import NativeMCPClient
                     NativeMCPClient(native_url, native_token)  # Validate before any prompt can display it.
-                display("Settings → Instance-level MCP → Connect: copie Server URL. Token MCP é distinto da API key REST; OAuth ocorre no cliente oficial.")
+                display("Settings → Instance-level MCP → Connect: copie a Server URL. Access Token é diferente da API key REST; OAuth fica só no cliente oficial.")
                 if interactive:
                     native_url = _ask(prompt, "Server URL nativo (vazio usa store/env)", native_url or "")
                     if native_url and not os.environ.get("N8N_MCP_TOKEN") and not native_token:
-                        native_token = hidden("Token MCP opcional (oculto; vazio para OAuth no cliente): ").strip()
+                        if select is not None:
+                            auth_mode = select(
+                                "Autenticação do MCP nativo (Settings → Instance-level MCP → Connect)",
+                                native_auth_menu_options(),
+                                default_index=0,
+                            )[0]
+                            native_token = hidden("Access Token do MCP nativo (oculto): ").strip() if auth_mode == "token" else ""
+                        else:
+                            native_token = hidden("Token MCP opcional (Access Token oculto; vazio se usar OAuth no cliente): ").strip()
                 if native_url:
                     from common.native_mcp import NativeMCPClient
                     NativeMCPClient(native_url, native_token)  # URL validation only; no network.
@@ -1293,8 +1441,12 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                                         **({"client": client} if client is not None else {}))
             if local:
                 result["pending"].append("REST e catálogo remoto não validados em local-only.")
-            elif result["doctor"].get("rest", {}).get("status") not in {"supported"}:
-                result["pending"].append("Discovery/catálogo REST ainda pendente; confira project doctor --online.")
+            else:
+                if result["doctor"].get("rest", {}).get("status") not in {"supported"}:
+                    result["pending"].append("Discovery/catálogo REST ainda pendente; confira project doctor --online.")
+                final_scope = load_cloud_scope(root)["scope"]
+                if final_scope.get("mode") == "manifest" and not any(final_scope.get(k) for k in ("tags", "workflowIds", "nameRegex")):
+                    result["pending"].append("Escopo cloud (.n8n-agent/cloud-scope.json) está vazio (matched=0); defina filtros ou mode=all com `n8n-agent project scope init --force`.")
             if native and result["doctor"].get("identity", {}).get("status") != "verified":
                 result["pending"].append("Identidade REST/MCP não comprovada; IDs não foram cruzados entre conexões.")
             result["pending"].append("Catálogo de nodes e execução não validados; use nodes list e valide o workflow antes de executar.")
@@ -1402,7 +1554,8 @@ def collect_payload(args: argparse.Namespace) -> dict[str, Any]:
     try:
         interactive = not args.non_interactive and sys.stdin.isatty()
         display_fn = (lambda value: print(format_terminal_event(value), file=sys.stderr)) if interactive else (lambda value: print(value, file=sys.stderr))
-        return run_setup(options, interactive=interactive, display=display_fn)
+        select_fn = tty_select if (interactive and can_use_tty_menu(sys.stderr)) else None
+        return run_setup(options, interactive=interactive, display=display_fn, select=select_fn)
     except (KeyboardInterrupt, EOFError):
         return {"status": "cancelled", "cancelled": True, "ready": False, "pending": ["Setup cancelado antes da preparação; execute project setup novamente."], "next_commands": ["n8n-agent project setup"]}
 

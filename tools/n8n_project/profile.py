@@ -16,7 +16,7 @@ TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
-from common.cli import add_common_output_args, emit_result
+from common.cli import add_common_output_args, common_output_subparser, emit_result
 from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import (
     active_profile,
@@ -34,11 +34,12 @@ from common.runtime import display_path, resolve_root
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gerencia profiles do projeto.")
     add_common_output_args(parser, include_max_results=False)
+    common = common_output_subparser(include_max_results=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("list", help="Lista profiles do config e status de credenciais.")
+    subparsers.add_parser("list", parents=[common], help="Lista profiles do config e status de credenciais.")
 
-    set_active = subparsers.add_parser("set-active", help="Define activeProfile no n8n-agent.json.")
+    set_active = subparsers.add_parser("set-active", parents=[common], help="Define activeProfile no n8n-agent.json.")
     set_active.add_argument("profile")
     set_active.add_argument("--host", help="Host público da instância para gravar no profile versionável.")
     return parser

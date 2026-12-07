@@ -16,20 +16,21 @@ TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
-from common.cli import add_common_output_args, emit_result
+from common.cli import add_common_output_args, common_output_subparser, emit_result
 from common.runtime import display_path, resolve_root
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Instala contexto opcional do n8n-agent.")
     add_common_output_args(parser, include_max_results=False)
+    common = common_output_subparser(include_max_results=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    install = subparsers.add_parser("install", help="Copia docs opcionais para context/n8n-agent.")
+    install = subparsers.add_parser("install", parents=[common], help="Copia docs opcionais para context/n8n-agent.")
     install.add_argument("--dir", default="context/n8n-agent")
     install.add_argument("--force", action="store_true")
 
-    show = subparsers.add_parser("show", help="Lista templates de contexto disponíveis.")
+    show = subparsers.add_parser("show", parents=[common], help="Lista templates de contexto disponíveis.")
     show.add_argument("--dir", default="context/n8n-agent")
     return parser
 

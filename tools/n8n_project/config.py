@@ -16,7 +16,7 @@ TOOLS_ROOT = Path(__file__).resolve().parents[1]
 if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
-from common.cli import add_common_output_args, emit_result
+from common.cli import add_common_output_args, common_output_subparser, emit_result
 from common.file_lock import FileLockError, atomic_write_text, root_lock
 from common.project_config import (
     active_profile,
@@ -39,9 +39,10 @@ from common.runtime import display_path, resolve_root
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gerencia config do projeto n8n-agent.")
     add_common_output_args(parser, include_max_results=False)
+    common = common_output_subparser(include_max_results=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    init = subparsers.add_parser("init", help="Cria n8n-agent.json.")
+    init = subparsers.add_parser("init", parents=[common], help="Cria n8n-agent.json.")
     init.add_argument("--name")
     init.add_argument("--id")
     init.add_argument("--profile", default="default")
@@ -51,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--sync-layout", choices=("flat", "by_tag", "by_tag_or_flat", "by_profile"), default="flat")
     init.add_argument("--force", action="store_true")
 
-    show = subparsers.add_parser("show", help="Mostra config resolvida.")
+    show = subparsers.add_parser("show", parents=[common], help="Mostra config resolvida.")
     show.add_argument("--profile")
     show.add_argument("--with-secrets-status", action="store_true")
     return parser
