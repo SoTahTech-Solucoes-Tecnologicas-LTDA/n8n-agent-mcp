@@ -641,3 +641,116 @@ def test_interactive_folder_choice_can_replace_previous_filter(sandbox, api, sel
     assert run({"root": sandbox})["status"] == "prepared"
     assert json.loads((sandbox / "n8n-agent.json").read_text())["profiles"]["default"]["remote"]["folderId"] == folder_id
     assert sum(method == "POST" for method, *_ in api.calls) == (1 if folder_id else 0)
+
+
+def test_detect_root_ignores_outer_git_repo_until_project_config_exists(sandbox, monkeypatch):
+    outer = sandbox
+    (outer / ".git").mkdir(parents=True)
+    sub = outer / "workspaces" / "client" / "proj"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    assert setup.detect_root(None) == sub.resolve()
+    result = run({"local_only": True, "name": "proj"})
+    assert result["status"] == "prepared"
+    assert (sub / "n8n-agent.json").is_file()
+    assert not (outer / "n8n-agent.json").exists() and not (outer / ".gitignore").exists()
+    monkeypatch.chdir(sub / "n8n-workflows")
+    assert setup.detect_root(None) == sub.resolve()
+
+
+def test_personal_folder_404_allows_real_id_replacement_or_empty_fallback(sandbox, api):
+    from common.api import NotFound
+
+    api.project_forbidden = True
+    original = api.get
+
+    def get(endpoint, **kwargs):
+        if endpoint == "/projects/personal/folders":
+            api.calls.append(("GET", endpoint, kwargs))
+            raise NotFound('Project with ID "personal" not found')
+        return original(endpoint, **kwargs)
+
+    api.get = get
+
+    # Interactive: replacing personal with real ID resolves folders cleanly.
+    res_real = run(
+        connected(sandbox, remote_project_id=None),
+        interactive=True,
+        prompt=lambda q: "p1" if q.startswith("ID real do projeto") else "",
+    )
+    assert res_real["status"] == "prepared"
+    assert res_real["resolved_project_id"] == "p1"
+    assert json.loads((sandbox / "n8n-agent.json").read_text())["profiles"]["default"]["remote"]["projectId"] == "p1"
+
+    # Interactive on a fresh repo: keeping personal with empty bootstrap succeeds without listing folders.
+    sub = sandbox / "sub"
+    sub.mkdir()
+    res_empty = run(
+        connected(sub, remote_project_id=None),
+        interactive=True,
+        prompt=lambda q: "" if not q.startswith("Pasta:") else pytest.fail("should not ask folder filter when 404"),
+    )
+    assert res_empty["status"] == "prepared"
+    assert res_empty["resolved_project_id"] is None
+    assert any("404" in p for p in res_empty["pending"])
+    assert json.loads((sub / "n8n-agent.json").read_text())["profiles"]["default"]["remote"] == {
+        "projectId": "personal", "folderId": None, "recursive": True, "archived": "exclude",
+    }
+
+    # Non-interactive: empty succeeds cleanly, while pull / folder selection / creation raise actionable 404 errors.
+    sub_ni = sandbox / "sub_ni"
+    assert run(connected(sub_ni, remote_project_id="personal", bootstrap="empty"))["status"] == "prepared"
+    for bad in (
+        {"bootstrap": "pull", "allow_all_scope": True},
+        {"remote_folder_id": "f1"},
+        {"new_folder": "Chosen", "apply_remote": True},
+    ):
+        with pytest.raises(setup.SetupError, match="not_found.*personal"):
+            run(connected(sub_ni, remote_project_id="personal", **bad))
+
+
+def test_interactive_numbered_menus_and_terminal_formatter(sandbox, api, monkeypatch):
+    from common.project_config import set_project_credentials
+    from n8n_project import setup_ui
+
+    set_project_credentials(sandbox, instance="alpha", host=api.host, api_key=api.api_key, link=False)
+    api.projects = [
+        {"id": "p_first", "name": "Alpha Team", "type": "team"},
+        {"id": "p_second", "name": "Beta Team", "type": "team"},
+    ]
+    api.folders = [
+        {"id": "f_beta", "name": "Beta", "homeProject": {"id": "p_second"}, "parentFolderId": "0"},
+        {"id": "f_child", "name": "Nested", "homeProject": {"id": "p_second"}, "parentFolderId": "f_alpha"},
+        {"id": "f_alpha", "name": "Alpha", "homeProject": {"id": "p_second"}, "parentFolderId": "0"},
+    ]
+    answers = {
+        "Modo": "2",
+        "Conexão": "1",
+        "Projeto:": "2",
+        "Pasta:": "2",  # ordered tree: [1] Alpha, [2] Nested, [3] Beta
+        "Conteúdo inicial": "1",
+        "Clientes": "1,2",
+    }
+    shown = []
+    result = setup.run_setup(
+        {"root": str(sandbox)},
+        interactive=True,
+        prompt=lambda q: next((v for k, v in answers.items() if q.startswith(k)), ""),
+        hidden=lambda _: pytest.fail("chave já salva na instância"),
+        display=shown.append,
+    )
+    assert result["status"] == "prepared"
+    assert result["instance"]["name"] == "alpha"
+    assert [r["client"] for r in result["registrations"]] == ["codex", "claude"]
+    config = json.loads((sandbox / "n8n-agent.json").read_text())
+    assert config["profiles"]["default"]["remote"]["projectId"] == "p_second"
+    assert config["profiles"]["default"]["remote"]["folderId"] == "f_child"
+
+    formatted = "\n".join(setup_ui.format_terminal_event(item) for item in shown)
+    assert "[1] alpha" in formatted and "Settings → n8n API" in formatted
+    assert "[2] Beta Team" in formatted
+    assert "[2] Nested  (id: f_child)" in formatted
+    assert "[1] codex" in formatted and "[2] claude" in formatted
+    assert setup_ui.resolve_instance_answer("0", [{"name": "alpha"}]) == "direta"
+    assert setup_ui.resolve_folder_answer("t", setup_ui.order_folders(api.folders)) == "todas"
+    assert setup_ui.resolve_clients_answer("todos", setup.CLIENTS) == list(setup.CLIENTS)

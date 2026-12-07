@@ -203,6 +203,28 @@ def test_project_status_is_not_invented(error, status_value, server):
     assert list_projects(server)["status"] == status_value
 
 
+@pytest.mark.parametrize(
+    ("error", "project_id", "status_value", "marker"),
+    [
+        (AuthError("secret"), "personal", "unauthenticated", ""),
+        (Forbidden("secret"), "personal", "forbidden", "folder:list"),
+        (NotFound("secret"), "personal", "not_found", "alias 'personal'"),
+        (NotFound("secret"), "p1", "not_found", "projectId"),
+    ],
+)
+def test_list_folders_distinguishes_http_errors(error, project_id, status_value, marker, server, monkeypatch):
+    def fail(endpoint, **kw):
+        raise error
+    monkeypatch.setattr(server, "get", fail)
+    result = list_folders(server, project_id)
+    assert not result["complete"] and not result["data"]
+    assert result["status"] == status_value
+    assert result["pagination"]["reason"] == status_value
+    assert "secret" not in json.dumps(result)
+    if marker:
+        assert marker in result["diagnostic"]
+
+
 def test_folders_offset_tree_create_move_rename_and_readback(server, project):
     server.page_size = 1
     result = list_folders(server, "personal")

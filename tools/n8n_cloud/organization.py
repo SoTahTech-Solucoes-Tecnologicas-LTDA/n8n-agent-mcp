@@ -39,6 +39,20 @@ def require_operation(report: dict[str, Any], method: str, endpoint: str) -> Non
         raise OrganizationError(f"Operação não comprovada pelo discovery ({state}, discovery={report['status']}); nenhuma mutação enviada. Use o gateway público explicitamente com o contrato da versão se necessário.")
 
 
+class _FirstPageClient:
+    """Serve an already-fetched first page once before delegating subsequent pages."""
+
+    def __init__(self, client: Any, first: Any):
+        self.client = client
+        self.first = first
+
+    def get(self, endpoint: str, **kwargs: Any) -> Any:
+        if self.first is not None:
+            response, self.first = self.first, None
+            return response
+        return self.client.get(endpoint, **kwargs)
+
+
 def list_projects(client: Any, *, max_pages: int = 1000) -> dict[str, Any]:
     # Fetch the first page directly to preserve 401/403/404 distinctions; collector
     # deliberately hides error bodies and cannot identify the cause of an empty list.
@@ -51,23 +65,56 @@ def list_projects(client: Any, *, max_pages: int = 1000) -> dict[str, Any]:
                 "diagnostic": "403 não identifica licença, scope ou permissão. Pastas aceitam o alias personal; não representa um projeto listado nem autoriza mutações team."}
     except NotFound:
         return {"data": [], "complete": False, "status": "unsupported", "fallback": {"projectId": "personal", "alias_only": True}}
-    class FirstPage:
-        def __init__(self): self.pending = True
-        def get(self, endpoint, **kwargs):
-            if self.pending:
-                self.pending = False
-                return first
-            return client.get(endpoint, **kwargs)
-    result = collect_pages(FirstPage(), "/projects", params={"limit": 100}, max_pages=max_pages)
+    result = collect_pages(_FirstPageClient(client, first), "/projects", params={"limit": 100}, max_pages=max_pages)
     # Do not return creator IDs or account/user metadata unnecessary to selection.
     result["data"] = [{k: item.get(k) for k in ("id", "name", "type")} for item in result["data"] if isinstance(item, dict)]
     result["status"] = "available" if result["complete"] else "incomplete"
     return result
 
 
+def _incomplete_folders(max_pages: int, status: str, *, diagnostic: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "data": [],
+        "collected": 0,
+        "complete": False,
+        "status": status,
+        "nextSkip": 0,
+        "pagination": {"mode": "offset", "pages": 0, "max_pages": max_pages, "reason": status, "starts_at_skip": 0},
+    }
+    if diagnostic:
+        payload["diagnostic"] = diagnostic
+    return payload
+
+
 def list_folders(client: Any, project_id: str, *, max_pages: int = 1000) -> dict[str, Any]:
+    if max_pages < 1:
+        raise ValueError("max_pages must be positive")
     project_id = resource_id(project_id, label="remote projectId")
-    result = collect_pages(client, f"/projects/{project_id}/folders", mode="offset", params={"take": 100}, max_pages=max_pages)
+    endpoint = f"/projects/{project_id}/folders"
+    # Fetch the first page directly to preserve 401/403/404 causes; collect_pages hides HTTP status codes.
+    first = None
+    try:
+        first = client.get(endpoint, params={"take": 100, "skip": 0})
+    except AuthError:
+        return _incomplete_folders(max_pages, "unauthenticated")
+    except PermissionError:
+        return _incomplete_folders(
+            max_pages,
+            "forbidden",
+            diagnostic="403 ao listar pastas não identifica scope (folder:list), permissão no projeto ou licença.",
+        )
+    except NotFound:
+        diagnostic = (
+            "404 ao listar pastas com o alias 'personal': esta versão do n8n não aceita 'personal' em GET /projects/{projectId}/folders (informe o ID real do projeto)."
+            if project_id == "personal"
+            else "404 ao listar pastas deste projectId: projeto não encontrado ou endpoint /folders indisponível nesta versão do n8n."
+        )
+        return _incomplete_folders(max_pages, "not_found", diagnostic=diagnostic)
+    except TRANSPORT_ERRORS:
+        first = None
+
+    source = _FirstPageClient(client, first) if first is not None else client
+    result = collect_pages(source, endpoint, mode="offset", params={"take": 100}, max_pages=max_pages)
     # No select: ['id','name','parentFolder'] is known to fail on 2.50.6.
     safe = []
     for folder in result["data"]:
@@ -84,6 +131,7 @@ def list_folders(client: Any, project_id: str, *, max_pages: int = 1000) -> dict
             item["tags"] = [{key: tag.get(key) for key in ("id", "name")} for tag in folder["tags"] if isinstance(tag, dict)]
         safe.append(item)
     result["data"] = safe
+    result["status"] = "available" if result["complete"] else "incomplete"
     return result
 
 
