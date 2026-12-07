@@ -298,7 +298,24 @@ n8n-agent doctor --format json
 
 Substitua `codex` por `claude`, `gemini` ou `copilot` (Copilot CLI). O primeiro comando mostra o plano, o segundo aplica a skill e a configuração MCP, preservando outras entradas. Recarregue o cliente e confira a descoberta da skill e do servidor. Consulte os [formatos, conflitos e escopos de registro](docs/REGISTRO_CLIENTES.md).
 
-**Depois da instalação:** a CLI não registra automaticamente MCP/skills em cada cliente. `.mcp.json` atende ao formato do Claude Code; Codex usa `.codex/config.toml` e Gemini CLI usa `.gemini/settings.json`. Veja o [guia de conexão por agente](docs/AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
+**Por que o projeto precisa ser inicializado antes:** instalar a CLI não registra automaticamente MCP nem skills nos clientes, e o servidor `n8n-agent mcp` recusa iniciar em pastas sem `n8n-agent.json` (`Root inválido para MCP`). Por isso, colocar `n8n-agent mcp` na configuração global sem `--root` faz o servidor falhar sempre que o cliente abrir um repositório que não seja n8n. Em uma pasta nova ou vazia:
+
+1. Inicialize o projeto com `n8n-agent project setup` (ou `n8n-agent project init`).
+2. Registre o cliente desejado no projeto (`n8n-agent project register --client <cliente> --scope project --apply`).
+3. Abra uma nova sessão (ou recarregue o MCP) dentro da pasta inicializada.
+
+Para que o agente conheça os comandos e consiga inicializar pastas novas via CLI antes de existir um MCP de projeto, instale apenas a skill no escopo pessoal (`--scope user --components skill --apply`).
+
+**Quando o MCP não aparece no `/mcp` ou exige aprovação por cliente:**
+
+- **Codex (`.codex/config.toml`)**: só lê o `.codex/config.toml` do projeto quando a pasta exata está marcada como confiável no `~/.codex/config.toml` do perfil ativo (`[projects."/caminho/do/projeto"]` com `trust_level = "trusted"`). Em containers ou montagens (como `/workspace/...` e `/ext/...`), o caminho confiável precisa ser o mesmo visto dentro daquele ambiente. Sem essa entrada, `codex mcp list` e `/mcp` ignoram o servidor do projeto.
+- **Claude Code (`.mcp.json`)**: detecta o arquivo do projeto, mas mantém o servidor em `Pending approval` até você aprová-lo na primeira execução interativa de `claude` naquela pasta. Recomenda-se também aplicar a proteção contra leitura de credenciais com `n8n-agent project register --client claude --scope user --components none --protect-secrets --apply`.
+- **Gemini CLI (`.gemini/settings.json`)**: lê o `.gemini/settings.json` do projeto em pastas confiáveis.
+- **Antigravity CLI (`agy`)**: lê `config/mcp_config.json` / `settings.json` globais (não usa `.gemini/settings.json` por projeto da mesma forma que o Gemini CLI); mesmo configurado globalmente, exige estar em uma pasta com `n8n-agent.json` para conectar.
+- **GitHub Copilot**: `--client copilot` grava `.github/mcp.json` para o **GitHub Copilot CLI** standalone (não configura a extensão Copilot do VS Code, que usa `.vscode/mcp.json`).
+- **Sessões já abertas**: clientes iniciados antes do registro ou da atualização do pacote continuam com a configuração/processo anteriores até abrir uma nova sessão ou recarregar os servidores MCP.
+
+Veja também o [guia de conexão por agente](docs/AGENTES_E_IDES.md#conectar-o-mcp-local-ao-agente).
 
 **Para melhorar a criação de nodes:** conecte também, opcionalmente, o MCP nativo da instância. Habilite **Settings → Instance-level MCP**, abra **Connect**, copie a URL terminada em `/mcp-server/http` e autentique por OAuth ou pelo token específico do MCP. A API key REST não substitui essa autenticação. O MCP nativo oferece busca de nodes, definições e validação conforme a versão; ele complementa o MCP local. Veja o [passo a passo](docs/AGENTES_E_IDES.md#conectar-também-o-mcp-nativo-do-n8n).
 
@@ -306,7 +323,7 @@ Substitua `codex` por `claude`, `gemini` ou `copilot` (Copilot CLI). O primeiro 
 
 Operações cloud e o servidor MCP exigem que o root resolvido aponte para uma pasta inicializada com `n8n-agent.json`. Isso evita que um MCP global iniciado no diretório errado opere no workspace pai ou em outro projeto.
 
-O registro de projeto gera `mcp --project-id ID`: procura o projeto no cwd e ancestrais, confere seu ID e continua portátil entre clones. Inicie o cliente dentro desse projeto.
+O registro de projeto gera `mcp --project-id ID`: procura o projeto no cwd e ancestrais, confere seu ID e continua portátil entre clones. Inicie o cliente dentro desse projeto (e, no Codex, confirme que o diretório está confiável no `config.toml`).
 
 O registro pessoal (`--scope user`) inclui `--root` absoluto e o ID. Se configurar manualmente por variável de ambiente, use o caminho absoluto quando o servidor começar fora do projeto:
 
