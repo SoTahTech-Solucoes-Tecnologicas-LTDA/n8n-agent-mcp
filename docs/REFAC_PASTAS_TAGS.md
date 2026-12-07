@@ -235,7 +235,7 @@ Interessante! Analisei a diferença entre o JSON antes e depois de você mover o
   foi surpreendente: o ID da pasta não aparece no corpo do JSON do workflow.
 
   O que mudou no JSON:
-   1. Metadados de Projeto: Surgiu um campo shared que detalha o projectId (Usp86Mfm516eX4cZ), que é o ID do projeto
+   1. Metadados de Projeto: Surgiu um campo shared que detalha o projectId (ex.: `proj_exemplo`), que é o ID do projeto
       que você enviou na URL.
    2. Campos de Auditoria: Campos como updatedAt, createdAt e versionCounter foram atualizados.
    3. Tags: Curiosamente, a tag que eu havia colocado (meu-projeto-n8n) não retornou no pull remoto, o que pode

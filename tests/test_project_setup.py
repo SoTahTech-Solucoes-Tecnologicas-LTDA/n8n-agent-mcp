@@ -676,7 +676,7 @@ def test_personal_folder_404_allows_real_id_replacement_or_empty_fallback(sandbo
     res_real = run(
         connected(sandbox, remote_project_id=None),
         interactive=True,
-        prompt=lambda q: "p1" if q.startswith("ID real do projeto") else "",
+        prompt=lambda q: "personal" if q.startswith("Projeto:") else ("p1" if q.startswith("ID real do projeto") else ""),
     )
     assert res_real["status"] == "prepared"
     assert res_real["resolved_project_id"] == "p1"
@@ -688,7 +688,7 @@ def test_personal_folder_404_allows_real_id_replacement_or_empty_fallback(sandbo
     res_empty = run(
         connected(sub, remote_project_id=None),
         interactive=True,
-        prompt=lambda q: "" if not q.startswith("Pasta:") else pytest.fail("should not ask folder filter when 404"),
+        prompt=lambda q: "personal" if q.startswith("Projeto:") else ("" if not q.startswith("Pasta:") else pytest.fail("should not ask folder filter when 404")),
     )
     assert res_empty["status"] == "prepared"
     assert res_empty["resolved_project_id"] is None
@@ -747,10 +747,54 @@ def test_interactive_numbered_menus_and_terminal_formatter(sandbox, api, monkeyp
     assert config["profiles"]["default"]["remote"]["folderId"] == "f_child"
 
     formatted = "\n".join(setup_ui.format_terminal_event(item) for item in shown)
+    assert "staging" in formatted and "prod" in formatted
     assert "[1] alpha" in formatted and "Settings → n8n API" in formatted
     assert "[2] Beta Team" in formatted
     assert "[2] Nested  (id: f_child)" in formatted
     assert "[1] codex" in formatted and "[2] claude" in formatted
     assert setup_ui.resolve_instance_answer("0", [{"name": "alpha"}]) == "direta"
+    assert setup_ui.resolve_project_answer("0", {"data": api.projects}) == "todos"
     assert setup_ui.resolve_folder_answer("t", setup_ui.order_folders(api.folders)) == "todas"
     assert setup_ui.resolve_clients_answer("todos", setup.CLIENTS) == list(setup.CLIENTS)
+
+
+def test_todos_mode_allows_operating_all_projects_and_pulling_flat_scope(sandbox, api):
+    api.project_forbidden = True
+    wf_a = {"id": "wa", "name": "Flow A", "nodes": [{"name": "Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}}], "connections": {}, "settings": {}, "shared": [{"projectId": "p_a"}], "tags": [{"name": "safe"}]}
+    wf_b = {"id": "wb", "name": "Flow B", "nodes": [{"name": "Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}}], "connections": {}, "settings": {}, "shared": [{"projectId": "p_b"}], "tags": [{"name": "safe"}]}
+    original = api.get
+
+    def get(endpoint, **kwargs):
+        if endpoint == "/workflows":
+            api.calls.append(("GET", endpoint, kwargs))
+            return {"data": [wf_a, wf_b], "nextCursor": None}
+        if endpoint == "/workflows/wa":
+            api.calls.append(("GET", endpoint, kwargs))
+            return wf_a
+        if endpoint == "/workflows/wb":
+            api.calls.append(("GET", endpoint, kwargs))
+            return wf_b
+        if endpoint.endswith("/folders"):
+            pytest.fail("todos mode must not query project folders")
+        return original(endpoint, **kwargs)
+
+    api.get = get
+    # Interactive default uses todos without hitting 404 folder lookup.
+    res = run(connected(sandbox, remote_project_id=None), interactive=True, prompt=lambda _: "")
+    assert res["status"] == "prepared"
+    assert res["remote_scope_mode"] == "all_projects"
+    assert json.loads((sandbox / "n8n-agent.json").read_text())["profiles"]["default"]["remote"] == {
+        "projectId": None, "folderId": None, "recursive": True, "archived": "exclude",
+    }
+    assert not any("ID real pessoal não comprovado" in item for item in res["pending"])
+
+    # Pull with todos pulls workflows across multiple projects in flat layout.
+    pulled = run(connected(sandbox, remote_project_id="todos", bootstrap="pull", tags=["safe"], apply_remote=True, indices=True))
+    assert pulled["status"] == "prepared"
+    assert pulled["sync"]["written"] == 2
+    assert pulled["artifacts"]["indices"] == 2
+    assert len(list((sandbox / "n8n-workflows").glob("*.json"))) == 2
+
+    # Combining todos with folder selection/creation fails cleanly before writes.
+    with pytest.raises(setup.SetupError, match="exige --remote-project-id específico"):
+        run(connected(sandbox, remote_project_id="todos", remote_folder_id="f1"))

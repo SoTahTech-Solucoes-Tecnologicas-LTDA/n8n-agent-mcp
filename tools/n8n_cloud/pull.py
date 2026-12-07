@@ -214,6 +214,64 @@ def _pull_one(args: argparse.Namespace, *, root: Path, client: object, remote: d
     return _apply_pull_plan(args, root, client, plan)
 
 
+def pull_selected_scope(
+    client: object,
+    root: Path,
+    *,
+    profile: str | None = None,
+    allow_all_scope: bool = False,
+    dry_run: bool = False,
+    max_results: int = 100,
+    args: argparse.Namespace | None = None,
+) -> dict[str, object]:
+    """Pull all remote workflows matching the configured scope (works across all projects when projectId is None)."""
+    args = args or argparse.Namespace(
+        root=str(root),
+        profile=profile,
+        dry_run=dry_run,
+        keep_meta=False,
+        include_operational_data=False,
+        path=None,
+        allow_external_path=False,
+        workflow_id=None,
+        max_results=max_results,
+        remote_project_id=None,
+        remote_folder_id=None,
+        recursive=None,
+        archived=None,
+        allow_all_scope=allow_all_scope,
+    )
+    assert_scope_is_safe_for_bulk_write(root, allow_all_scope=bool(allow_all_scope))
+    from common.remote_scope import fetch_selected_workflows
+    selected_catalog = fetch_selected_workflows(client, root, profile=profile, args=args)
+    remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
+    identity, host = _identity(client, profile, root), connection_host(client)
+    state = load_state(root, profile)
+    tracked, batch = state.get("workflows") or {}, list(dict.fromkeys(str(remote.get("id")) for remote in remote_workflows))
+    _refuse_shared(root, args, state, batch)  # antes de qualquer escrita, como os demais bloqueios do lote
+    blocked = [(wid, tracked[wid]) for wid in batch if _unproven(root, tracked.get(wid), identity, host)]
+    if blocked:
+        raise ValueError(_tracked_without_base(root, args, blocked))  # todos de uma vez, antes de qualquer escrita
+    # Preflight the entire batch, including existing files and diffs, before any
+    # write/state mutation. A later unsafe workflow cannot leave silent partial output.
+    reserved_paths: set[Path] = set()
+    plans = [_plan_pull_one(args, root=root, client=client, remote=remote, reserved_paths=reserved_paths,
+                            selection_context={"selectors": selected_catalog["selectors"], "listed": remote})
+             for remote in remote_workflows]
+    records = [_apply_pull_plan(args, root, client, plan) for plan in plans]
+    written = sum(1 for item in records if item.get("written"))
+    payload: dict[str, object] = {
+        "scope": scope_payload,
+        "workflows": records[:max_results],
+        "total": len(records),
+        "written": written,
+        "dry_run": bool(args.dry_run),
+    }
+    if scope_warnings:
+        payload["warnings"] = scope_warnings
+    return payload
+
+
 def collect_payload(args: argparse.Namespace) -> dict[str, object]:
     root = project_root(args)
     from n8n_cloud.remote_sync import tree_layout_enabled, sync_remote_tree
@@ -242,35 +300,15 @@ def collect_payload(args: argparse.Namespace) -> dict[str, object]:
         context = selected_workflow_context(client, root, args.workflow_id, profile=args.profile, args=args)
         return _pull_one(args, root=root, client=client, remote={"id": args.workflow_id}, selection_context=context)
 
-    assert_scope_is_safe_for_bulk_write(root, allow_all_scope=bool(args.allow_all_scope))
-    from common.remote_scope import fetch_selected_workflows
-    selected_catalog = fetch_selected_workflows(client, root, profile=args.profile, args=args)
-    remote_workflows, scope_payload, scope_warnings = maybe_filter_by_scope(root, selected_catalog["data"], enabled=True)
-    identity, host = _identity(client, args.profile, root), connection_host(client)
-    state = load_state(root, args.profile)
-    tracked, batch = state.get("workflows") or {}, list(dict.fromkeys(str(remote.get("id")) for remote in remote_workflows))
-    _refuse_shared(root, args, state, batch)  # antes de qualquer escrita, como os demais bloqueios do lote
-    blocked = [(wid, tracked[wid]) for wid in batch if _unproven(root, tracked.get(wid), identity, host)]
-    if blocked:
-        raise ValueError(_tracked_without_base(root, args, blocked))  # todos de uma vez, antes de qualquer escrita
-    # Preflight the entire batch, including existing files and diffs, before any
-    # write/state mutation. A later unsafe workflow cannot leave silent partial output.
-    reserved_paths: set[Path] = set()
-    plans = [_plan_pull_one(args, root=root, client=client, remote=remote, reserved_paths=reserved_paths,
-                            selection_context={"selectors": selected_catalog["selectors"], "listed": remote})
-             for remote in remote_workflows]
-    records = [_apply_pull_plan(args, root, client, plan) for plan in plans]
-    written = sum(1 for item in records if item.get("written"))
-    payload: dict[str, object] = {
-        "scope": scope_payload,
-        "workflows": records[: args.max_results],
-        "total": len(records),
-        "written": written,
-        "dry_run": bool(args.dry_run),
-    }
-    if scope_warnings:
-        payload["warnings"] = scope_warnings
-    return payload
+    return pull_selected_scope(
+        client,
+        root,
+        profile=args.profile,
+        allow_all_scope=bool(args.allow_all_scope),
+        dry_run=bool(args.dry_run),
+        max_results=args.max_results,
+        args=args,
+    )
 
 
 def render_text(payload: dict[str, object]) -> str:

@@ -85,11 +85,13 @@ def resolve_instance_answer(answer: str, listing: list[dict[str, Any]]) -> str:
 
 
 def resolve_project_answer(answer: str, projects: dict[str, Any]) -> str:
-    """Resolve numbered project choice (`1..N` -> project id) or explicit ID/personal/novo:NOME."""
+    """Resolve numbered project choice (`0`/`todos` -> all projects, `1..N` -> id) or explicit input."""
     value = answer.strip()
     data = [item for item in (projects.get("data") or []) if isinstance(item, dict) and item.get("id")]
     if any(str(item["id"]) == value for item in data):
         return value
+    if value == "0" or value.casefold() in {"todos", "all"}:
+        return "todos"
     if value.isdigit() and data:
         index = int(value)
         if 1 <= index <= len(data):
@@ -156,21 +158,23 @@ def _format_projects(projects: dict[str, Any]) -> str:
     data = [item for item in (projects.get("data") or []) if isinstance(item, dict)]
     if projects.get("status") == "available" and data:
         lines = [f"\nProjetos disponíveis no n8n ({len(data)}):"]
+        lines.append("  [0] todos  — manipular todos os projetos acessíveis (sem filtrar por um projeto)")
         for idx, item in enumerate(data, start=1):
             ptype = item.get("type") or "-"
             lines.append(f"  [{idx}] {item.get('name') or '(sem nome)'}  (id: {item.get('id')}, tipo: {ptype})")
-        lines.append(f"Dica: digite 1..{len(data)}, o ID, 'personal', ou 'novo:NOME' para criar projeto.")
+        lines.append(f"Dica: digite 0..{len(data)}, 'todos', o ID, 'personal', ou 'novo:NOME' para criar projeto.")
         lines.append("Onde confirmar no navegador: URL .../projects/<ID>/workflows")
         return "\n".join(lines)
     if projects.get("status") == "available":
-        return "\nNenhum projeto retornado pela API. Digite 'personal' ou 'novo:NOME' para criar um."
+        return "\nNenhum projeto específico listado pela API.\nOpções: 'todos' (todos os projetos acessíveis), 'personal' ou 'novo:NOME'."
     status = projects.get("status") or "indisponível"
     lines = [f"\nListagem de projetos indisponível ({status} — ex.: licença sem feat:projectRole:admin ou sem scope project:list)."]
     lines.extend([
         "Opções:",
-        "  • Digite o ID real do projeto (recomendado quando 'personal' não listar pastas)",
-        "  • Digite 'personal' (ou Enter) para tentar listar suas pastas pessoais",
-        "  • Digite 'novo:NOME' para criar projeto (se permitido pela licença)",
+        "  • todos       — manipular todos os projetos acessíveis (não exige projectId; Enter para usar este)",
+        "  • personal    — tentar listar pastas do seu projeto pessoal",
+        "  • <ID_REAL>   — restringir a um projeto específico (só precisa para filtrar por pasta ou layout remote_tree)",
+        "  • novo:NOME   — criar projeto (se permitido pela licença)",
         _PROJECT_ID_HINTS,
     ])
     return "\n".join(lines)
@@ -217,7 +221,9 @@ def _format_plan(plan: dict[str, Any]) -> str:
 def _format_sync_plan(sync_plan: dict[str, Any]) -> str:
     actions = sync_plan.get("actions") or []
     summary = sync_plan.get("summary") or {}
-    lines = [f"\nPlano de pull ({len(actions)} item(ns)):"]
+    total = sync_plan.get("total")
+    count = total if isinstance(total, int) else len(actions)
+    lines = [f"\nPlano de pull ({count} workflow(s)):"]
     if summary:
         lines.append("  " + ", ".join(f"{k}={v}" for k, v in summary.items()))
     return "\n".join(lines)
@@ -245,7 +251,7 @@ def format_terminal_event(raw: str) -> str:
             "\n=== Setup guiado n8n-agent ===\n"
             f"Pasta alvo: {payload['root']}\n"
             "Dicas:\n"
-            "  • 'Profile' separa conexões e estado no mesmo repositório (ex.: asimov, sotahtech, prod, dev).\n"
+            "  • 'Profile' separa conexões e estado no mesmo repositório (ex.: default, staging, prod, dev).\n"
             "  • 'Modo': [1] local-only (só arquivos locais) | [2] conectado (conecta na REST API do n8n)."
         )
     if "instances" in payload:
@@ -255,10 +261,12 @@ def format_terminal_event(raw: str) -> str:
     if "folders" in payload:
         return _format_folders(payload["folders"])
     if "bootstrap_options" in payload:
+        all_projects = bool(payload.get("all_projects")) if isinstance(payload, dict) else False
+        pull_note = "baixar workflows dos projetos acessíveis conforme escopo" if all_projects else "baixar workflows do projeto/pasta (exige ID real do projeto)"
         return (
             "\nConteúdo inicial dos workflows:\n"
             "  [1] empty — só estrutura local (recomendado para iniciar)\n"
-            "  [2] pull  — baixar workflows do n8n (exige ID real do projeto)\n"
+            f"  [2] pull  — {pull_note}\n"
             "Dica: no 'pull', tags são filtradas pelo nome exato (visível no topo do workflow no n8n)."
         )
     if "clients_menu" in payload:

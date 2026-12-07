@@ -763,6 +763,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
             options[key] = options[key].strip()
             if not options[key]:
                 options.pop(key)
+    if isinstance(options.get("remote_project_id"), str) and options["remote_project_id"].casefold() in {"todos", "all"}:
+        options["remote_project_id"] = "todos"
     discard = options.get("discard_uncertain") or []
     discard = [discard] if isinstance(discard, str) else discard
     if not isinstance(discard, list) or any(step not in _DISCARDABLE for step in discard):
@@ -773,6 +775,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
     for existing, new, label in (("remote_project_id", "new_project", "projeto"), ("remote_folder_id", "new_folder", "pasta")):
         if explicit.get(existing) and explicit.get(new):
             raise SetupError(f"Escolha --{existing.replace('_', '-')} ({label} existente) ou --{new.replace('_', '-')} (criação), não ambos; nenhuma ação executada.")
+    if explicit.get("remote_project_id") == "todos" and (explicit.get("remote_folder_id") or explicit.get("new_folder")):
+        raise SetupError("Filtro ou criação de pasta exige --remote-project-id específico (ID ou personal) ou --new-project; 'todos' opera em todos os projetos sem filtro de pasta.")
     if "instance" in explicit:
         explicit["instance"] = options["instance"] = _instance_name(explicit["instance"])
     root = detect_root(options.get("root"))
@@ -957,21 +961,23 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                 result["rest"] = {"authenticated": True, "discovery_status": report.get("status")}
                 projects = list_projects(client)
                 result["projects"] = projects
+                saved_remote = profile_data.get("remote") if isinstance(profile_data.get("remote"), dict) else {}
+                saved_project = saved_remote.get("projectId") or ("todos" if "projectId" in saved_remote else None)
                 if interactive:
                     display(json.dumps({"projects": projects}, ensure_ascii=False))
                     if not any(explicit.get(key) for key in _PROJECT_KEYS):
-                        # A resposta é escolha desta execução: o padrão retoma, novo:NOME substitui.
-                        current = options.get("remote_project_id") or ("novo:" + options["new_project"] if options.get("new_project") else profile_data.get("remote", {}).get("projectId") or "personal")
-                        selected = resolve_project_answer(_ask(prompt, "Projeto: ID, personal ou novo:NOME", str(current)), projects)
+                        # A resposta é escolha desta execução: o padrão retoma, todos abre para todos os projetos, novo:NOME substitui.
+                        current = options.get("remote_project_id") or ("novo:" + options["new_project"] if options.get("new_project") else saved_project or "todos")
+                        selected = resolve_project_answer(_ask(prompt, "Projeto: ID, personal, todos ou novo:NOME", str(current)), projects)
                         if selected.startswith("novo:") and not selected[5:].strip():
                             raise SetupError("Informe o nome do projeto após novo:; nenhuma mutação remota executada.")
                         choice = {"new_project": selected[5:].strip()} if selected.startswith("novo:") else {"remote_project_id": selected}
                         options, origin, resolving_project = _apply_project_choice(
                             state, explicit, options, choice, origin=origin, resolving=resolving_project, changed=selected != str(current)
                         )
-                # A seleção do profile só vale como fallback sem criação de projeto pendente.
-                project = options.get("remote_project_id") or (None if options.get("new_project") else profile_data.get("remote", {}).get("projectId"))
-                existing_remote = profile_data.get("remote", {})
+                # A seleção do profile só vale como fallback sem criação de projeto pendente; sem seleção, usa 'todos'.
+                project = options.get("remote_project_id") or (None if options.get("new_project") else saved_project or "todos")
+                existing_remote = saved_remote
                 if "remote_folder_id" not in options and not options.get("new_folder") and not options.get("new_project") and project == existing_remote.get("projectId"):
                     options["remote_folder_id"] = existing_remote.get("folderId")
                 if options.get("new_project") and not project:
@@ -983,9 +989,11 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                             options = _folder_answer(options, selection, explicit)
                     # All creates share the final explicit plan/authorization below.
                     _require_folder_in_new_project(options)
-                elif not project:
-                    raise SetupError("Escolha --remote-project-id ID (personal somente para pastas) ou --new-project NOME. 403 de projetos não comprova licença; personal pode ser usado explicitamente.")
-                if project:
+                elif project == "todos":
+                    if options.get("remote_folder_id") or options.get("new_folder"):
+                        raise SetupError("Filtro ou criação de pasta exige --remote-project-id específico (ID ou personal) ou --new-project; 'todos' opera em todos os projetos sem filtro de pasta.")
+                    options["remote_project_id"] = "todos"
+                if project and project != "todos":
                     project = chosen_project = resource_id(project, label="remote projectId")
                     folders = list_folders(client, project)
                     result["folders"] = folders
@@ -1066,12 +1074,17 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         _resolve_uncertain(journal_path, state, "create_folder", {"folder_id": folder_id, **({"resolved_project_id": project} if intent.get("project_id") != project else {})},
                                            result["pending"], same=bool(item and intent.get("name")) and in_project and _norm(item.get("name")) == _norm(intent.get("name")) and parent == intent.get("parent_id", "0"))
                 if interactive:
-                    display(json.dumps({"bootstrap_options": ["empty", "pull"]}, ensure_ascii=False))
+                    display(json.dumps({"bootstrap_options": ["empty", "pull"], "all_projects": project == "todos"}, ensure_ascii=False))
                     options["bootstrap"] = resolve_bootstrap_answer(_ask(prompt, "Conteúdo inicial (empty/pull)", options.get("bootstrap") or "empty"))
                     if options["bootstrap"] == "pull" and not any(options.get(k) for k in ("tags", "workflow_ids", "name_regex", "allow_all_scope")):
                         tags = _ask(prompt, "Tags do escopo separadas por vírgula (vazio preserva escopo atual)")
                         if tags:
                             options["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
+                        else:
+                            prior_scope = load_cloud_scope(root)["scope"]
+                            has_manifest = prior_scope.get("mode") == "manifest" and any(prior_scope.get(k) for k in ("tags", "workflowIds", "nameRegex"))
+                            if not has_manifest and _yes(prompt, "Nenhum filtro definido; puxar todos os workflows acessíveis (allow-all-scope)?"):
+                                options["allow_all_scope"] = True
                 if interactive and project == "personal" and options.get("bootstrap") == "pull" and not options.get("new_folder"):
                     identity = _ask(prompt, "ID real pessoal para pull (árvore vazia não prova identidade; vazio adia pull)")
                     if identity:
@@ -1114,6 +1127,8 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     result["next_commands"] = [f"n8n-agent project setup --root {str(root)!r} --profile {profile!r} --non-interactive --apply-remote"]
                     return result
                 if options.get("bootstrap") == "pull":
+                    if project == "todos" and load_project_config(root).get("sync", {}).get("layout") == "remote_tree":
+                        raise SetupError("Layout remote_tree exige projeto remoto específico (--remote-project-id ID ou personal com pastas); use layout 'flat' ou informe o ID do projeto.")
                     prior_scope = load_cloud_scope(root)["scope"]
                     selected_scope = any(options.get(k) for k in ("tags", "workflow_ids", "name_regex")) or (prior_scope.get("mode") == "manifest" and any(prior_scope.get(k) for k in ("tags", "workflowIds", "nameRegex")))
                     if not selected_scope and not options.get("allow_all_scope"):
@@ -1145,11 +1160,19 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                     options["remote_folder_id"] = created["folder_id"]
                     if project == "personal":
                         project = created.get("resolved_project_id") or project
-                result["resolved_project_id"] = project if project != "personal" else None
-                if project == "personal":
+                persisted_project = None if project == "todos" else project
+                result["resolved_project_id"] = persisted_project if persisted_project != "personal" else None
+                if persisted_project == "personal":
                     result["pending"].append("ID real pessoal não comprovado; informe --remote-project-id antes de filtrar/puxar workflows.")
-                prior_selectors = existing_remote if project == existing_remote.get("projectId") else {}
-                selectors = {"projectId": project, "folderId": options.get("remote_folder_id"), "recursive": options.get("recursive", prior_selectors.get("recursive", True)), "archived": options.get("archived", prior_selectors.get("archived", "exclude"))}
+                elif persisted_project is None and not options.get("new_project"):
+                    result["remote_scope_mode"] = "all_projects"
+                prior_selectors = existing_remote if persisted_project == existing_remote.get("projectId") else {}
+                selectors = {
+                    "projectId": persisted_project,
+                    "folderId": None if persisted_project is None else options.get("remote_folder_id"),
+                    "recursive": options.get("recursive", prior_selectors.get("recursive", True)),
+                    "archived": options.get("archived", prior_selectors.get("archived", "exclude")),
+                }
                 with root_lock(root):  # relê o config e altera só os seletores deste profile
                     raw = json.loads(path.read_text())
                     raw.setdefault("profiles", {}).setdefault(profile, {})["remote"] = selectors
@@ -1161,13 +1184,36 @@ def run_setup(options: dict[str, Any], *, interactive: bool = False, prompt: Cal
                         scope = {"mode": "all" if options.get("allow_all_scope") else "manifest", "tags": options.get("tags") or [], "workflowIds": options.get("workflow_ids") or [], "nameRegex": options.get("name_regex"), "includeInactive": True}
                         write_cloud_scope(root, scope)
                     _step(journal_path, state, "scope", "done")
-                if options.get("bootstrap") == "pull" and project != "personal":
-                    from n8n_cloud.remote_sync import build_sync_plan, sync_remote_tree
-                    kwargs = dict(profile=profile, selectors=selectors, scope=True, allow_all_scope=bool(options.get("allow_all_scope")), force=False)
-                    result["sync_plan"] = build_sync_plan(root, client, **kwargs)
-                    display(json.dumps({"sync_plan": result["sync_plan"]}, ensure_ascii=False))
-                    _step(journal_path, state, "pull", "intent")
-                    sync = sync_remote_tree(root, client, write=True, **kwargs)
+                if options.get("bootstrap") == "pull" and persisted_project != "personal":
+                    if persisted_project is None:
+                        from common.export_safety import ExportSafetyError
+                        from n8n_cloud.pull import pull_selected_scope
+                        try:
+                            sync_plan = pull_selected_scope(client, root, profile=profile, allow_all_scope=bool(options.get("allow_all_scope")), dry_run=True, max_results=10000)
+                            result["sync_plan"] = json.loads(json.dumps(sync_plan, ensure_ascii=False, default=str))
+                            display(json.dumps({"sync_plan": result["sync_plan"]}, ensure_ascii=False))
+                            _step(journal_path, state, "pull", "intent")
+                            pulled = pull_selected_scope(client, root, profile=profile, allow_all_scope=bool(options.get("allow_all_scope")), dry_run=False, max_results=10000)
+                        except ExportSafetyError:
+                            raise SetupError("Pull bloqueado por segurança: workflow contém possível segredo inline (use referências de credencial/env). Nenhum arquivo gravado.") from None
+                        actions = [
+                            {
+                                "id": str((item.get("workflow") or {}).get("id") or ""),
+                                "name": (item.get("workflow") or {}).get("name"),
+                                "action": "pull" if item.get("written") else "plan",
+                                "written": bool(item.get("written")),
+                                "to": Path(item["path"]).relative_to(root).as_posix(),
+                            }
+                            for item in pulled["workflows"]
+                        ]
+                        sync = {"mode": "flat_scope", "total": pulled["total"], "written": pulled["written"], "complete": True, "partial": False, "blocked": 0, "actions": actions}
+                    else:
+                        from n8n_cloud.remote_sync import build_sync_plan, sync_remote_tree
+                        kwargs = dict(profile=profile, selectors=selectors, scope=True, allow_all_scope=bool(options.get("allow_all_scope")), force=False)
+                        result["sync_plan"] = build_sync_plan(root, client, **kwargs)
+                        display(json.dumps({"sync_plan": result["sync_plan"]}, ensure_ascii=False))
+                        _step(journal_path, state, "pull", "intent")
+                        sync = sync_remote_tree(root, client, write=True, **kwargs)
                     result["sync"] = sync
                     _step(journal_path, state, "pull", "partial" if sync.get("partial") or sync.get("blocked") else "done")
                     if sync.get("partial") or sync.get("blocked") or not sync.get("complete"):

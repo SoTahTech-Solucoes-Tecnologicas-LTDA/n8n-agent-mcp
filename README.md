@@ -127,7 +127,7 @@ Salve credenciais fora do repositório. A chave vem de uma variável do shell qu
 read -rs CHAVE_N8N   # entrada oculta
 printf '%s' "$CHAVE_N8N" | n8n-agent project credentials set \
   --profile prod \
-  --host https://n8n.sotahtech.com/ \
+  --host https://n8n.exemplo.com/ \
   --api-key-stdin
 unset CHAVE_N8N
 ```
@@ -135,7 +135,7 @@ unset CHAVE_N8N
 Com um gerenciador de segredos, o store guarda só o comando, executado quando uma conexão precisa da chave. No setup, ele roda uma vez: o `doctor` do fim reaproveita a conexão, então o gerenciador pede uma única aprovação.
 
 ```bash
-n8n-agent project credentials set --profile prod --host https://n8n.sotahtech.com/ \
+n8n-agent project credentials set --profile prod --host https://n8n.exemplo.com/ \
   --api-key-command "op read op://Cofre/n8n-prod/credential"
 ```
 
